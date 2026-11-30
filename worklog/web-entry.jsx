@@ -9,7 +9,7 @@ export function mount(element, { view = 'worklog' } = {}) {
   const root = createRoot(element)
   style.onload = () => { if (!disposed) root.render(<Workspace view={view} embedded currentProject={new URLSearchParams(location.search).get('projectId') || ''} openSession={window.parent !== window ? sessionId => {
     const origin = document.referrer ? new URL(document.referrer).origin : location.origin
-    window.parent.postMessage({ type: '@lemoncat7/dsh-worklog/open-session', sessionId }, origin === 'null' ? '*' : origin)
+    window.parent.postMessage({ type: '@sibetlyf/dsh-worklog/open-session', sessionId }, origin === 'null' ? '*' : origin)
   } : undefined} />) }
   style.onerror = () => { if (!disposed) element.textContent = '工作记录样式加载失败，请切换工作区后重试。' }
   document.head.append(style)

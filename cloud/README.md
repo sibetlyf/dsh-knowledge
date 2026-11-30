@@ -81,7 +81,7 @@ npm pack
 得到类似：
 
 ```text
-lemoncat7-dsh-knowledge-2.22.10-custom.1.tgz
+dsh-knowledge-2.22.10-custom.1.tgz
 ```
 
 ### 2. 服务器安装 Node.js 24
@@ -99,7 +99,7 @@ node -v   # 应为 v24.x
 ```bash
 sudo mkdir -p /opt/team-kb/data /opt/team-kb/app
 sudo useradd --system --home /opt/team-kb --shell /usr/sbin/nologin teamkb || true
-sudo tar -xzf /tmp/lemoncat7-dsh-knowledge-2.22.10-custom.1.tgz \
+sudo tar -xzf /tmp/dsh-knowledge-2.22.10-custom.1.tgz \
   --strip-components=1 -C /opt/team-kb/app
 sudo chown -R teamkb:teamkb /opt/team-kb
 sudo -u teamkb npm install --prefix /opt/team-kb/app --omit=dev --ignore-scripts --no-audit --no-fund
@@ -111,7 +111,7 @@ sudo -u teamkb npm install --prefix /opt/team-kb/app --omit=dev --ignore-scripts
 /opt/team-kb/app/cloud/server.mjs
 ```
 
-有些部署把包放在 `node_modules/@lemoncat7/dsh-knowledge`；更新时必须替换 systemd `ExecStart` 实际指向的目录，仅 `git pull` 不会更新独立部署。
+有些部署把包放在 `node_modules/@sibetlyf/dsh-knowledge`；更新时必须替换 systemd `ExecStart` 实际指向的目录，仅 `git pull` 不会更新独立部署。
 
 ### 更新已部署服务
 
@@ -120,11 +120,11 @@ sudo -u teamkb npm install --prefix /opt/team-kb/app --omit=dev --ignore-scripts
 npm pack
 
 # 上传到服务器
-scp lemoncat7-dsh-knowledge-2.22.10-custom.1.tgz root@服务器:/tmp/
+scp dsh-knowledge-2.22.10-custom.1.tgz root@服务器:/tmp/
 
 # 服务器执行（自动备份、替换 /opt/team-kb/app、重启、健康检查，失败回滚）
 sudo bash /root/dsh-knowledge/cloud/deploy/update-app.sh \
-  /tmp/lemoncat7-dsh-knowledge-2.22.10-custom.1.tgz
+  /tmp/dsh-knowledge-2.22.10-custom.1.tgz
 ```
 
 更新后检查：

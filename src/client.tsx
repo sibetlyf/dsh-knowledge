@@ -42,7 +42,7 @@ import {
   type ThemeSnapshotLike,
 } from './theme-bridge.js'
 
-const PLUGIN_ID = '@lemoncat7/dsh-knowledge'
+const PLUGIN_ID = '@sibetlyf/dsh-knowledge'
 const STYLE_ID = `${PLUGIN_ID}/client`
 
 type SidebarActionProps = PropsRuntime<'sidebar.footer.action'>
@@ -160,7 +160,7 @@ function KnowledgeWritebackStatus({
   const summary = state.summary.replace(/^知识库回写\s*·\s*/u, '')
   return <div ref={container} className="dsh-knowledge-writeback-notice" data-status={state.status}>
     <div className="dsh-knowledge-writeback-summary" role="status" aria-atomic="true">
-      <span>知识库回写</span><strong>@lemoncat7/dsh-knowledge</strong><span title={state.error}>{summary}</span>
+      <span>知识库回写</span><strong>@sibetlyf/dsh-knowledge</strong><span title={state.error}>{summary}</span>
       {(state.buffered || state.status === 'failed' && state.retryable) && <button type="button" disabled={retrying} onClick={() => { void retry() }}>{retrying ? '处理中…' : state.buffered ? '立即回写' : '重试'}</button>}
       {state.status !== 'completed' && <button type="button" onClick={() => workspace.openDocument({ view: 'writeback', sessionId })}>管理回写</button>}
     </div>
@@ -751,7 +751,7 @@ function KnowledgeWorkspace({
       const expectedOrigin = frameOrigin(currentFrame)
       if (expectedOrigin !== undefined && event.origin !== expectedOrigin) return
       const data = event.data as { type?: unknown; version?: unknown; sessionId?: unknown } | null
-      if (data?.type === '@lemoncat7/dsh-worklog/open-session' && typeof data.sessionId === 'string' && data.sessionId.length > 0 && data.sessionId.length <= 256) {
+      if (data?.type === '@sibetlyf/dsh-worklog/open-session' && typeof data.sessionId === 'string' && data.sessionId.length > 0 && data.sessionId.length <= 256) {
         const navigation = client.get('uiWorkspace') as { openSession(id: string): void } | undefined
         if (navigation) { navigation.openSession(data.sessionId); activatePluginWorkspace('conversation') }
       }

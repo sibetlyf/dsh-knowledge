@@ -1,6 +1,6 @@
 import { KNOWLEDGE_PALETTE, type KnowledgeColorScheme } from './design-tokens.js'
-export const KNOWLEDGE_THEME_MESSAGE = '@lemoncat7/dsh-knowledge/host-theme'
-export const KNOWLEDGE_THEME_READY_MESSAGE = '@lemoncat7/dsh-knowledge/host-theme-ready'
+export const KNOWLEDGE_THEME_MESSAGE = '@sibetlyf/dsh-knowledge/host-theme'
+export const KNOWLEDGE_THEME_READY_MESSAGE = '@sibetlyf/dsh-knowledge/host-theme-ready'
 export const KNOWLEDGE_THEME_PROTOCOL_VERSION = 1
 
 export type { KnowledgeColorScheme } from './design-tokens.js'

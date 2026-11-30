@@ -1,5 +1,5 @@
 {
-  "name": "@lemoncat7/dsh-knowledge",
+  "name": "@sibetlyf/dsh-knowledge",
   "version": "2.22.10-custom.1",
   "description": "Local and remote knowledge bases for DeepSeek Harness, with scoped recall, controlled write-back, and a Web management console",
   "keywords": [
@@ -172,10 +172,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lemoncat7/dsh-knowledge.git"
+    "url": "git+https://github.com/sibetlyf/dsh-knowledge.git"
   },
   "bugs": {
-    "url": "https://github.com/lemoncat7/dsh-knowledge/issues"
+    "url": "https://github.com/sibetlyf/dsh-knowledge/issues"
   },
-  "homepage": "https://github.com/lemoncat7/dsh-knowledge#readme"
+  "homepage": "https://github.com/sibetlyf/dsh-knowledge#readme"
 }

@@ -1,6 +1,6 @@
 # 发布说明维护
 
-[返回项目介绍](../../README.md) · [GitHub Releases](https://github.com/lemoncat7/dsh-knowledge/releases)
+[返回项目介绍](../../README.md) · [GitHub Releases](https://github.com/sibetlyf/dsh-knowledge/releases)
 
 README 只维护当前功能、安装方法、适用边界和文档入口，不逐版追加更新日志。详细配置放在使用文档中。
 

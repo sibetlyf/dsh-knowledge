@@ -1,3 +1,4 @@
+// Host workspace event protocol; this is not this package's npm identity.
 const WORKSPACE_ACTIVATE_EVENT = '@lemoncat7/dsh-plugin-ui/workspace-activate'
 
 interface WorkspaceActivateDetail {

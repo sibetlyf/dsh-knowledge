@@ -1,5 +1,5 @@
-const HOST_THEME_MESSAGE = '@lemoncat7/dsh-knowledge/host-theme'
-const HOST_THEME_READY_MESSAGE = '@lemoncat7/dsh-knowledge/host-theme-ready'
+const HOST_THEME_MESSAGE = '@sibetlyf/dsh-knowledge/host-theme'
+const HOST_THEME_READY_MESSAGE = '@sibetlyf/dsh-knowledge/host-theme-ready'
 const HOST_THEME_PROTOCOL_VERSION = 1
 const COLOR_TOKENS = new Set([
   '--bg', '--surface', '--surface-raised', '--surface-soft', '--surface-hover', '--dialog-surface',

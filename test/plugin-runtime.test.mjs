@@ -323,20 +323,20 @@ test('conservative write-back accepts durable source-backed GitHub research with
         extractionRequest = request
         yield { type: 'text-delta', text: JSON.stringify({ candidates: [
           { group: '测试分组',
-            action: 'create', knowledgeBaseId: 'default', documentTitle: 'lemoncat7/dsh-remote-settings-compat',
+            action: 'create', knowledgeBaseId: 'default', documentTitle: 'example/dsh-remote-settings-compat',
             sectionTitle: '仓库与用途',
-            body: '仓库：https://github.com/lemoncat7/dsh-remote-settings-compat\n\n用于解决 DSH 远程浏览器设置访问兼容问题。',
+            body: '仓库：https://github.com/example/dsh-remote-settings-compat\n\n用于解决 DSH 远程浏览器设置访问兼容问题。',
             type: 'fact', tags: ['github', 'dsh'], scope: { kind: 'global' }, confidence: .92,
             retention: { durable: true, evidence: 'inferred' }, reason: '带来源的仓库用途。',
           },
           { group: '测试分组',
-            action: 'create', knowledgeBaseId: 'default', documentTitle: 'lemoncat7/dsh-remote-settings-compat',
+            action: 'create', knowledgeBaseId: 'default', documentTitle: 'example/dsh-remote-settings-compat',
             sectionTitle: 'License 与维护状态', body: '采用 MIT License，最近仍有维护。',
             type: 'fact', tags: ['license', '维护状态'], scope: { kind: 'global' }, confidence: .93,
             retention: { durable: true, evidence: 'verified' }, reason: '补充授权和维护状态。',
           },
           { group: '测试分组',
-            action: 'create', knowledgeBaseId: 'default', documentTitle: 'lemoncat7/dsh-remote-settings-compat',
+            action: 'create', knowledgeBaseId: 'default', documentTitle: 'example/dsh-remote-settings-compat',
             sectionTitle: '风险与结论', body: '适合解决受信任反向代理下的远程设置兼容问题，部署前仍应限制可信来源。',
             type: 'fact', tags: ['风险', '结论'], scope: { kind: 'global' }, confidence: .91,
             retention: { durable: true, evidence: 'inferred' }, reason: '补充风险和采用结论。',
@@ -376,7 +376,7 @@ test('conservative write-back accepts durable source-backed GitHub research with
       { type: 'user/message', seq: 1, data: { id: 'u-github', role: 'user', content: [{ type: 'text', text: '帮我搜索并评估这个 GitHub 项目。' }], source: { kind: 'user' } } },
       { type: 'assistant/message', seq: 2, data: { turn: 1, message: {
         id: 'a-github', role: 'assistant',
-        content: [{ type: 'text', text: '已查询 https://github.com/lemoncat7/dsh-remote-settings-compat 。项目采用 MIT License，下面是维护状态、风险和适用建议。' }],
+        content: [{ type: 'text', text: '已查询 https://github.com/example/dsh-remote-settings-compat 。项目采用 MIT License，下面是维护状态、风险和适用建议。' }],
         source: { kind: 'model', provider: 'mock', model: 'research-model' },
       } } },
     ],
@@ -386,12 +386,12 @@ test('conservative write-back accepts durable source-backed GitHub research with
 
   await waitForJob(observer, 'github-session:1')
   const payload = JSON.parse(extractionRequest.messages[0].content[0].text)
-  assert.deepEqual(payload.sourceReferences, ['https://github.com/lemoncat7/dsh-remote-settings-compat'])
+  assert.deepEqual(payload.sourceReferences, ['https://github.com/example/dsh-remote-settings-compat'])
   assert.match(extractionRequest.system, /Do not reject a durable source-backed research result/)
   assert.equal((await observer.listCandidates('approved', 10)).length, 1)
   const entries = (await observer.list({ knowledgeBaseId: 'default', status: 'active', limit: 10 })).items
   assert.equal(entries.length, 1)
-  assert.match(entries[0].body, /github\.com\/lemoncat7/)
+  assert.match(entries[0].body, /github\.com\/example/)
   assert.match(entries[0].body, /## 仓库与用途/)
   assert.match(entries[0].body, /## License 与维护状态/)
   assert.match(entries[0].body, /## 风险与结论/)

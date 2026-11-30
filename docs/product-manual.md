@@ -542,7 +542,7 @@ action=call                执行
 推荐预构建包，不需要本地编译：
 
 ```bash
-dsh plugin --profile web remove @lemoncat7/dsh-knowledge
+dsh plugin --profile web remove @sibetlyf/dsh-knowledge
 dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-knowledge/main/release/dsh-knowledge-2.22.10-custom.1.tgz"
 ```
 

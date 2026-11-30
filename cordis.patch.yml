@@ -2,7 +2,7 @@
 # patch may replace this row to select remote mode or expose the local API.
 - insert:
     - id: knowledge
-      name: '@lemoncat7/dsh-knowledge'
+      name: '@sibetlyf/dsh-knowledge'
       config:
         backend: local
         exposeApi: false

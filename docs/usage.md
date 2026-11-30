@@ -3,8 +3,8 @@
 # 使用与配置
 
 
-[![npm](https://img.shields.io/npm/v/%40lemoncat7%2Fdsh-knowledge)](https://www.npmjs.com/package/@lemoncat7/dsh-knowledge)
-[![GitHub Release](https://img.shields.io/github/v/release/lemoncat7/dsh-knowledge)](https://github.com/lemoncat7/dsh-knowledge/releases/latest)
+[![npm](https://img.shields.io/npm/v/%40sibetlyf%2Fdsh-knowledge)](https://www.npmjs.com/package/@sibetlyf/dsh-knowledge)
+[![GitHub Release](https://img.shields.io/github/v/release/sibetlyf/dsh-knowledge)](https://github.com/sibetlyf/dsh-knowledge/releases/latest)
 [![awesome · DSH plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 
 `dsh-knowledge` 是面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的知识库插件。它不修改 DSH Agent Loop，同一个插件既能使用本地 SQLite，也能连接远程中央知识库。
@@ -72,25 +72,25 @@
 从 npm 安装正式版：
 
 ```bash
-dsh plugin --profile web add @lemoncat7/dsh-knowledge
+dsh plugin --profile web add @sibetlyf/dsh-knowledge
 ```
 
 需要固定版本时，将 `<version>` 替换为对应的发布版本：
 
 ```bash
-dsh plugin --profile web add @lemoncat7/dsh-knowledge@<version>
+dsh plugin --profile web add @sibetlyf/dsh-knowledge@<version>
 ```
 
-也可以从 [GitHub Releases](https://github.com/lemoncat7/dsh-knowledge/releases) 下载对应版本的完整预构建包后安装：
+也可以从 [GitHub Releases](https://github.com/sibetlyf/dsh-knowledge/releases) 下载对应版本的完整预构建包后安装：
 
 ```bash
-dsh plugin --profile web add ./lemoncat7-dsh-knowledge-<version>.tgz
+dsh plugin --profile web add ./dsh-knowledge-<version>.tgz
 ```
 
 卸载：
 
 ```bash
-dsh plugin --profile web remove @lemoncat7/dsh-knowledge
+dsh plugin --profile web remove @sibetlyf/dsh-knowledge
 ```
 
 插件是标准 DSH profile bundle：`package.json` 的 `dsh.bundle.patch` 指向 `cordis.patch.yml`。安装后不需要单独运行知识库容器。
@@ -103,7 +103,7 @@ pnpm dsh web
 
 ## DSH 插件商店
 
-本仓库符合 DSH 社区目录的安装要求：声明了 `dsh.bundle`、发布了 npm 预构建包，并使用 GitHub `dsh-plugin` Topic。目录收录完成后，可在 DSH 的插件市场搜索 `dsh-knowledge` 或“知识库”，安装源为 `@lemoncat7/dsh-knowledge`。
+本仓库符合 DSH 社区目录的安装要求：声明了 `dsh.bundle`、发布了 npm 预构建包，并使用 GitHub `dsh-plugin` Topic。目录收录完成后，可在 DSH 的插件市场搜索 `dsh-knowledge` 或“知识库”，安装源为 `@sibetlyf/dsh-knowledge`。
 
 插件商店的数据来自 [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com)，不是单靠 npm 标签自动生成。若商店尚未刷新，可先使用上面的 npm 命令安装。
 
@@ -113,7 +113,7 @@ pnpm dsh web
 
 ```yaml
 - id: knowledge
-  name: '@lemoncat7/dsh-knowledge'
+  name: '@sibetlyf/dsh-knowledge'
   config:
     backend: local
     databasePath: !!js dshHomePath('knowledge/knowledge.sqlite')
@@ -263,7 +263,7 @@ pnpm dsh web
 
 ```yaml
 - id: knowledge
-  name: '@lemoncat7/dsh-knowledge'
+  name: '@sibetlyf/dsh-knowledge'
   config:
     backend: remote
     remoteUrl: 'https://knowledge.example.com/knowledge-api/v1'

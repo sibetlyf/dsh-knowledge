@@ -13,10 +13,10 @@ try {
   if (process.env.KNOWLEDGE_LOCAL_BUNDLE === '1') {
     const bundle = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
     await page.route('**/plugins/**', async route => {
-      if (!route.request().url().includes('@lemoncat7/dsh-knowledge/client.js')) return route.continue()
+      if (!route.request().url().includes('@sibetlyf/dsh-knowledge/client.js')) return route.continue()
       const response = await route.fetch()
       const body = await response.text()
-      const start = body.indexOf('window.__ModuleLoader__.load({ id: "@lemoncat7/dsh-knowledge"')
+      const start = body.indexOf('window.__ModuleLoader__.load({ id: "@sibetlyf/dsh-knowledge"')
       const footer = 'return module.exports; } });'
       const end = body.indexOf(footer, start)
       assert.ok(start >= 0 && end > start, 'knowledge bundle boundary not found')

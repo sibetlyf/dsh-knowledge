@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 安全更新独立团队知识库的 /opt/team-kb/app，保留 data 与 /etc/team-kb.env。
-# 用法：sudo bash cloud/deploy/update-app.sh /tmp/lemoncat7-dsh-knowledge-*.tgz
+# 用法：sudo bash cloud/deploy/update-app.sh /tmp/dsh-knowledge-*.tgz
 set -euo pipefail
 
 TARBALL="${1:?用法: update-app.sh <package.tgz>}"
