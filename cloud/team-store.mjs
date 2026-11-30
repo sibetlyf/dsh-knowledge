@@ -158,6 +158,14 @@ export class TeamStore {
         status TEXT NOT NULL DEFAULT 'idle',
         error TEXT,
         last_synced_at TEXT,
+        sync_mode TEXT NOT NULL DEFAULT 'import',
+        auto_export INTEGER NOT NULL DEFAULT 0,
+        export_prefix TEXT NOT NULL DEFAULT 'dsh-knowledge',
+        export_scope TEXT NOT NULL DEFAULT 'base',
+        export_files INTEGER NOT NULL DEFAULT 1,
+        last_export_at TEXT,
+        export_status TEXT NOT NULL DEFAULT 'idle',
+        export_error TEXT,
         created_by TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -168,6 +176,14 @@ export class TeamStore {
         path TEXT NOT NULL,
         document_id TEXT NOT NULL,
         sha256 TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(source_id, path)
+      );
+      CREATE TABLE IF NOT EXISTS source_exports (
+        source_id TEXT NOT NULL REFERENCES data_sources(id) ON DELETE CASCADE,
+        path TEXT NOT NULL,
+        sha TEXT,
+        content_hash TEXT,
         updated_at TEXT NOT NULL,
         PRIMARY KEY(source_id, path)
       );
@@ -214,6 +230,15 @@ export class TeamStore {
     if (!summaryColumns.includes('keywords')) this.db.exec("ALTER TABLE worklog_summaries ADD COLUMN keywords TEXT NOT NULL DEFAULT '[]'")
     if (!summaryColumns.includes('wiki_page_id')) this.db.exec('ALTER TABLE worklog_summaries ADD COLUMN wiki_page_id TEXT')
     if (!summaryColumns.includes('document_id')) this.db.exec('ALTER TABLE worklog_summaries ADD COLUMN document_id TEXT')
+    const sourceColumns = this.db.prepare('PRAGMA table_info(data_sources)').all().map(column => column.name)
+    if (!sourceColumns.includes('sync_mode')) this.db.exec("ALTER TABLE data_sources ADD COLUMN sync_mode TEXT NOT NULL DEFAULT 'import'")
+    if (!sourceColumns.includes('auto_export')) this.db.exec('ALTER TABLE data_sources ADD COLUMN auto_export INTEGER NOT NULL DEFAULT 0')
+    if (!sourceColumns.includes('export_prefix')) this.db.exec("ALTER TABLE data_sources ADD COLUMN export_prefix TEXT NOT NULL DEFAULT 'dsh-knowledge'")
+    if (!sourceColumns.includes('export_scope')) this.db.exec("ALTER TABLE data_sources ADD COLUMN export_scope TEXT NOT NULL DEFAULT 'base'")
+    if (!sourceColumns.includes('export_files')) this.db.exec('ALTER TABLE data_sources ADD COLUMN export_files INTEGER NOT NULL DEFAULT 1')
+    if (!sourceColumns.includes('last_export_at')) this.db.exec('ALTER TABLE data_sources ADD COLUMN last_export_at TEXT')
+    if (!sourceColumns.includes('export_status')) this.db.exec("ALTER TABLE data_sources ADD COLUMN export_status TEXT NOT NULL DEFAULT 'idle'")
+    if (!sourceColumns.includes('export_error')) this.db.exec('ALTER TABLE data_sources ADD COLUMN export_error TEXT')
   }
 
   close() {
@@ -413,12 +438,21 @@ export class TeamStore {
   }
 
   listDataSources(baseId) {
-    return this.db.prepare(`SELECT id,base_id,provider,name,owner,repo,ref,include_pattern,source_group,status,error,last_synced_at,created_by,created_at,updated_at
+    return this.db.prepare(`SELECT id,base_id,provider,name,owner,repo,ref,include_pattern,source_group,status,error,last_synced_at,
+      sync_mode,auto_export,export_prefix,export_scope,export_files,last_export_at,export_status,export_error,created_by,created_at,updated_at
       FROM data_sources WHERE base_id=? ORDER BY updated_at DESC`).all(baseId).map(row => ({
       ...row,
       includePattern: row.include_pattern,
       sourceGroup: row.source_group,
       lastSyncedAt: row.last_synced_at,
+      syncMode: row.sync_mode,
+      autoExport: row.auto_export === 1,
+      exportPrefix: row.export_prefix,
+      exportScope: row.export_scope,
+      exportFiles: row.export_files === 1,
+      lastExportAt: row.last_export_at,
+      exportStatus: row.export_status,
+      exportError: row.export_error,
       hasToken: this.db.prepare('SELECT token FROM data_sources WHERE id=?').get(row.id)?.token !== null,
     }))
   }
@@ -427,24 +461,29 @@ export class TeamStore {
     return this.db.prepare('SELECT * FROM data_sources WHERE id=?').get(id)
   }
 
-  createDataSource({ baseId, provider, name, owner, repo, ref = '', token = null, includePattern = '', sourceGroup = '', createdBy = null }) {
+  createDataSource({ baseId, provider, name, owner, repo, ref = '', token = null, includePattern = '', sourceGroup = '', createdBy = null, syncMode = 'import', autoExport = false, exportPrefix = 'dsh-knowledge', exportScope = 'base', exportFiles = true }) {
     const id = randomUUID()
     const now = new Date().toISOString()
     this.db.prepare(`INSERT INTO data_sources
-      (id,base_id,provider,name,owner,repo,ref,token,include_pattern,source_group,status,created_by,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,'idle',?,?,?)`)
-      .run(id, baseId, provider, name, owner, repo, ref, token, includePattern, sourceGroup, createdBy, now, now)
+      (id,base_id,provider,name,owner,repo,ref,token,include_pattern,source_group,status,sync_mode,auto_export,export_prefix,export_scope,export_files,created_by,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,'idle',?,?,?,?,?,?,?,?)`)
+      .run(id, baseId, provider, name, owner, repo, ref, token, includePattern, sourceGroup, syncMode, autoExport ? 1 : 0, exportPrefix, exportScope, exportFiles ? 1 : 0, createdBy, now, now)
     return this.getDataSource(id)
   }
 
-  updateDataSource(id, { name, ref, token, includePattern, sourceGroup, status, error, lastSyncedAt }) {
+  updateDataSource(id, { name, ref, token, includePattern, sourceGroup, status, error, lastSyncedAt, syncMode, autoExport, exportPrefix, exportScope, exportFiles, lastExportAt, exportStatus, exportError }) {
     const source = this.getDataSource(id)
     if (source === undefined) throw new TeamError('数据源不存在', 404)
     this.db.prepare(`UPDATE data_sources SET name=COALESCE(?,name), ref=COALESCE(?,ref), token=COALESCE(?,token),
       include_pattern=COALESCE(?,include_pattern), source_group=COALESCE(?,source_group), status=COALESCE(?,status),
-      error=?, last_synced_at=COALESCE(?,last_synced_at), updated_at=? WHERE id=?`)
+      error=?, last_synced_at=COALESCE(?,last_synced_at), sync_mode=COALESCE(?,sync_mode),
+      auto_export=COALESCE(?,auto_export), export_prefix=COALESCE(?,export_prefix), export_scope=COALESCE(?,export_scope),
+      export_files=COALESCE(?,export_files), last_export_at=COALESCE(?,last_export_at),
+      export_status=COALESCE(?,export_status), export_error=?, updated_at=? WHERE id=?`)
       .run(name ?? null, ref ?? null, token ?? null, includePattern ?? null, sourceGroup ?? null, status ?? null,
-        error ?? null, lastSyncedAt ?? null, new Date().toISOString(), id)
+        error ?? null, lastSyncedAt ?? null, syncMode ?? null, autoExport === undefined ? null : autoExport ? 1 : 0,
+        exportPrefix ?? null, exportScope ?? null, exportFiles === undefined ? null : exportFiles ? 1 : 0,
+        lastExportAt ?? null, exportStatus ?? null, exportError ?? null, new Date().toISOString(), id)
     return this.getDataSource(id)
   }
 
@@ -466,6 +505,21 @@ export class TeamStore {
 
   listSourceItems(sourceId) {
     return this.db.prepare('SELECT * FROM source_items WHERE source_id=? ORDER BY path').all(sourceId)
+  }
+
+  getSourceExport(sourceId, path) {
+    return this.db.prepare('SELECT * FROM source_exports WHERE source_id=? AND path=?').get(sourceId, path)
+  }
+
+  setSourceExport({ sourceId, path, sha = null, contentHash = null }) {
+    this.db.prepare(`INSERT INTO source_exports (source_id,path,sha,content_hash,updated_at)
+      VALUES (?,?,?,?,?)
+      ON CONFLICT(source_id,path) DO UPDATE SET sha=excluded.sha,content_hash=excluded.content_hash,updated_at=excluded.updated_at`)
+      .run(sourceId, path, sha, contentHash, new Date().toISOString())
+  }
+
+  countSourceExports(sourceId) {
+    return this.db.prepare('SELECT count(*) AS count FROM source_exports WHERE source_id=?').get(sourceId).count
   }
 
   upsertWorklog({ baseId, userName, day, revision = 0, markdown, source = 'worklog' }) {

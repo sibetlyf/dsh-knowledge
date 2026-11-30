@@ -199,6 +199,27 @@ TEAM_ADMIN_NAME=管理员
 - Token 只保存在服务端数据库，API 不返回明文
 - 已从仓库删除的文件不会自动删除本地文档
 
+#### 反向导出到仓库
+
+数据源可选择 `仅导入`、`仅导出` 或 `双向`。导出使用可写 Token，把云端数据写到仓库的 `导出前缀目录`：
+
+```text
+dsh-knowledge/
+  knowledge/<知识库>/<分组>/<标题>.md
+  wiki/<知识库>/<页面>.md
+  worklogs/<知识库>/<汇总日期>.md
+  worklogs/<知识库>/members/<成员>/<日期>.md
+  files/<知识库>/<上传人>/<文件名>
+```
+
+- 导出范围可选当前知识库或全部知识库。
+- 文件库附件默认一起导出；单文件上限 30 MiB，超过的跳过。
+- 开启 `自动定时导出` 后，服务端按 `TEAM_SOURCE_EXPORT_INTERVAL_MINUTES` 周期执行；也可点「导出到仓库」立即执行。
+- **本地数据**：终端侧知识文档、工作日报会先经现有云端同步上传；云端成为完整数据源后再导出到仓库。未上传到云端的纯本地数据不会被云端看到。
+- **冲突保护**：仓库已有同名文件但不在导出记录中时跳过，不覆盖手工文件；纳入导出后又发现远端 SHA 变化时标记冲突并保留远端。
+- 导出提交带 `[skip ci]`，避免知识库导出触发仓库自身的构建任务。
+- 删除云端文档不会自动删除仓库文件，避免误删。
+
 当前首批连接器是 GitHub 和 Gitee；数据源 registry 的设计允许后续增加 GitLab、通用 Git、WebDAV 等。
 
 ### 自动 Wiki 与团队日报汇总
@@ -213,6 +234,8 @@ TEAM_ADMIN_NAME=管理员
 ```text
 TEAM_AUTO_WIKI=1
 TEAM_AUTO_WORKLOG=1
+TEAM_AUTO_SOURCE_EXPORT=1
+TEAM_SOURCE_EXPORT_INTERVAL_MINUTES=30
 TEAM_WORKLOG_BASE=default
 TEAM_WORKLOG_SUMMARY_HOUR=19
 TEAM_AUTO_INTERVAL_MINUTES=30

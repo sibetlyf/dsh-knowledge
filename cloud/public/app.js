@@ -485,11 +485,26 @@ function openSourceForm(source = null) {
   const includeInput = h('input', { value: source?.includePattern ?? '', placeholder: '路径包含，例如 docs/ 或 .md', maxlength: '200' })
   const groupInput = h('input', { value: source?.sourceGroup ?? '', placeholder: '默认 数据源/provider/owner/repo', maxlength: '160' })
   const tokenInput = h('input', { type: 'password', value: '', placeholder: source?.hasToken ? '已保存 Token；留空保持不变' : '私有仓库 Token（可选）', autocomplete: 'new-password' })
+  const modeInput = h('select', {},
+    h('option', { value: 'import', selected: source?.syncMode === 'import', text: '仅导入：仓库 → 云端' }),
+    h('option', { value: 'export', selected: source?.syncMode === 'export', text: '仅导出：云端 → 仓库' }),
+    h('option', { value: 'both', selected: source?.syncMode === 'both', text: '双向：导入后导出' }))
+  const autoExportInput = h('input', { type: 'checkbox', checked: source?.autoExport === true })
+  const exportPrefixInput = h('input', { value: source?.exportPrefix ?? 'dsh-knowledge', placeholder: 'dsh-knowledge', maxlength: '120' })
+  const exportScopeInput = h('select', {},
+    h('option', { value: 'base', selected: source?.exportScope !== 'all', text: '当前知识库' }),
+    h('option', { value: 'all', selected: source?.exportScope === 'all', text: '全部知识库' }))
+  const exportFilesInput = h('input', { type: 'checkbox', checked: source?.exportFiles !== false })
   const close = () => document.querySelector('.modal-backdrop')?.remove()
   const save = async event => {
     event.preventDefault()
     try {
-      const body = { baseId: state.baseId, provider: providerInput.value, name: nameInput.value, owner: ownerInput.value, repo: repoInput.value, ref: refInput.value, token: tokenInput.value, includePattern: includeInput.value, group: groupInput.value }
+      const body = {
+        baseId: state.baseId, provider: providerInput.value, name: nameInput.value, owner: ownerInput.value, repo: repoInput.value,
+        ref: refInput.value, token: tokenInput.value, includePattern: includeInput.value, group: groupInput.value,
+        syncMode: modeInput.value, autoExport: autoExportInput.checked, exportPrefix: exportPrefixInput.value,
+        exportScope: exportScopeInput.value, exportFiles: exportFilesInput.checked,
+      }
       const result = source
         ? await api(`/api/sources/${encodeURIComponent(source.id)}`, { method: 'PUT', body: JSON.stringify(body) })
         : await api('/api/sources', { method: 'POST', body: JSON.stringify(body) })
@@ -511,6 +526,12 @@ function openSourceForm(source = null) {
         h('label', {}, '路径过滤', includeInput),
         h('label', {}, '文档分组', groupInput),
         h('label', {}, 'Token', tokenInput),
+        h('label', {}, '同步方向', modeInput),
+        h('label', {}, '导出前缀目录', exportPrefixInput),
+        h('label', {}, '导出范围', exportScopeInput),
+        h('label', { class: 'note' }, exportFilesInput, ' 同时导出文件库附件'),
+        h('label', { class: 'note' }, autoExportInput, ' 自动定时导出到仓库'),
+        h('p', { class: 'note', text: '导出需要可写 Token。默认只写当前知识库；选择全部知识库会导出所有云端知识库。仓库已有同名文件但无导出记录时会跳过，避免覆盖手工内容。' }),
         h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onClick: close, text: '取消' }), h('button', { type: 'submit', class: 'btn primary', text: '保存' })))))
   document.body.append(modal)
   nameInput.focus()
@@ -525,6 +546,18 @@ async function syncSource(source) {
     state.source = result.source
     render()
     toast(`同步完成：新增 ${result.created}，更新 ${result.updated}，失败 ${result.failed}`)
+  } catch (error) { toast(error.message, 'error') }
+}
+
+async function exportSource(source) {
+  try {
+    state.source = { ...source, exportStatus: 'exporting' }
+    render()
+    const result = await api(`/api/sources/${encodeURIComponent(source.id)}/export`, { method: 'POST', body: '{}' })
+    await loadSources()
+    state.source = result.source
+    render()
+    toast(`导出完成：新建 ${result.created}，更新 ${result.updated}，冲突 ${result.conflicts}，失败 ${result.failed}`)
   } catch (error) { toast(error.message, 'error') }
 }
 
@@ -545,18 +578,25 @@ function renderSourceDetail() {
     h('header', { class: 'source-head' },
       h('div', {}, h('p', { class: 'eyebrow', text: `${source.provider} · 数据源` }), h('h1', { text: source.name }), h('p', { class: 'source-repo', text: `${source.owner}/${source.repo}${source.ref ? ` @ ${source.ref}` : ''}` })),
       h('div', { class: 'doc-actions' },
-        state.me.canEdit ? h('button', { type: 'button', class: 'btn primary', onClick: () => void syncSource(source), text: source.status === 'syncing' ? '同步中…' : '立即同步' }) : null,
+        state.me.canEdit && source.syncMode !== 'export' ? h('button', { type: 'button', class: 'btn primary', onClick: () => void syncSource(source), text: source.status === 'syncing' ? '同步中…' : '从仓库导入' }) : null,
+        state.me.canEdit && source.syncMode !== 'import' ? h('button', { type: 'button', class: 'btn primary', onClick: () => void exportSource(source), text: source.exportStatus === 'exporting' ? '导出中…' : '导出到仓库' }) : null,
         state.me.canEdit ? h('button', { type: 'button', class: 'btn', onClick: () => openSourceForm(source), text: '编辑' }) : null,
         state.me.canEdit ? h('button', { type: 'button', class: 'btn danger', onClick: () => void deleteSource(source), text: '删除' }) : null)),
     h('div', { class: 'file-metadata' },
-      h('span', {}, h('small', { text: '状态' }), h('strong', {}, h('span', { class: `parse-badge is-${source.status === 'synced' ? 'parsed' : source.status === 'error' ? 'failed' : 'pending'}`, text: sourceStatusLabel(source.status) }))),
+      h('span', {}, h('small', { text: '方向' }), h('strong', { text: { import: '仓库 → 云端', export: '云端 → 仓库', both: '双向' }[source.syncMode] ?? '仓库 → 云端' })),
+      h('span', {}, h('small', { text: '导入状态' }), h('strong', {}, h('span', { class: `parse-badge is-${source.status === 'synced' ? 'parsed' : source.status === 'error' ? 'failed' : 'pending'}`, text: sourceStatusLabel(source.status) }))),
+      h('span', {}, h('small', { text: '导出状态' }), h('strong', { text: source.exportStatus ? sourceStatusLabel(source.exportStatus) : '未导出' })),
       h('span', {}, h('small', { text: '上次同步' }), h('strong', { text: source.lastSyncedAt ? new Date(source.lastSyncedAt).toLocaleString() : '从未同步' })),
+      h('span', {}, h('small', { text: '上次导出' }), h('strong', { text: source.lastExportAt ? new Date(source.lastExportAt).toLocaleString() : '从未导出' })),
+      h('span', {}, h('small', { text: '导出前缀' }), h('strong', { text: source.exportPrefix || 'dsh-knowledge' })),
       h('span', {}, h('small', { text: '路径过滤' }), h('strong', { text: source.includePattern || '全部文本文件' })),
       h('span', {}, h('small', { text: '文档分组' }), h('strong', { text: source.sourceGroup || `数据源/${source.provider}/${source.owner}/${source.repo}` }))),
     source.error ? h('p', { class: 'parse-error', text: source.error }) : null,
+    source.exportError ? h('p', { class: 'parse-error', text: source.exportError }) : null,
     h('div', { class: 'source-note' },
-      h('p', { text: '同步规则：读取仓库中的 Markdown、文本、PDF、DOCX、XLSX、PPTX、EPUB 文件，按路径映射到文档；重复同步会更新已有文档，不会无限创建。已删除的仓库文件不会自动删掉本地文档。' }),
-      h('p', { text: '公开仓库无需 Token；私有仓库填写 Token。Token 只保存在服务端数据库，不会从接口返回。' })))
+      h('p', { text: '导入：读取仓库中的 Markdown、文本和 Office/PDF 文件，按路径映射到文档。导出：把云端知识文档、Wiki、团队日报和文件库写入仓库前缀目录；默认不覆盖仓库中已有但未纳入导出记录的手工文件。' }),
+      h('p', { text: '导出需要可写 Token；自动导出按服务端定时任务执行。公开仓库无需 Token；私有仓库 Token 只保存在服务端数据库，不会从接口返回。' }),
+      h('p', { text: '本地终端文档和日报需先通过云端同步上传，云端成为完整数据源后才会被导出；未上传的纯本地数据不会进入仓库。' })))
 }
 
 async function generateWiki() {
@@ -923,7 +963,7 @@ function parseBadge(status) {
 }
 
 function sourceStatusLabel(status) {
-  return { synced: '已同步', syncing: '同步中', partial: '部分失败', error: '同步失败', idle: '未同步' }[status] || status || '未同步'
+  return { synced: '已同步', syncing: '同步中', exported: '已导出', exporting: '导出中', partial: '部分完成', error: '失败', idle: '未同步' }[status] || status || '未同步'
 }
 
 async function openAdmin() {

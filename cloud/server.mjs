@@ -12,6 +12,7 @@ import { extractText } from './ingest.mjs'
 import { chatCompletion, llmConfig } from './llm.mjs'
 import { applyStoredModelSettings, modelSettingsStatus, saveModelSettings } from './model-settings.mjs'
 import { syncRepositorySource } from './sources.mjs'
+import { exportRepositorySource } from './sources-export.mjs'
 import { TeamError, TeamStore } from './team-store.mjs'
 import { renderAppPage, renderErrorPage, renderInvitePage, renderLoginPage, renderSetupPage, roleLabel } from './views.mjs'
 
@@ -66,7 +67,7 @@ function readBuildInfo() {
     buildId: `${version}-${hash}`,
     buildHash: hash,
     commit: process.env.TEAM_BUILD_COMMIT?.trim() || '',
-    features: ['files', 'sync-v1', 'search-v1', 'qa-citations-v1', 'wiki-review-v1', 'worklogs-v1', 'automation-v1', 'sources-v1', 'model-settings-v1'],
+    features: ['files', 'sync-v1', 'search-v1', 'qa-citations-v1', 'wiki-review-v1', 'worklogs-v1', 'automation-v1', 'sources-v1', 'source-export-v1', 'model-settings-v1'],
   }
 }
 
@@ -774,12 +775,41 @@ async function runAutomation({ force = false, tasks = {} } = {}) {
   return result
 }
 
+let sourceExportRunning = false
+
+async function runSourceExports() {
+  if (process.env.TEAM_AUTO_SOURCE_EXPORT === '0') return { skipped: true, sources: 0 }
+  if (sourceExportRunning) return { skipped: true, sources: 0 }
+  sourceExportRunning = true
+  let sources = 0
+  try {
+    const bases = (await provider.listKnowledgeBases()).filter(base => base.status === 'active')
+    for (const base of bases) {
+      for (const source of team.listDataSources(base.id)) {
+        if (!source.autoExport || source.hasToken !== true || source.syncMode === 'import') continue
+        if (source.exportStatus === 'exporting') continue
+        sources += 1
+        try {
+          await exportRepositorySource({ source: team.getDataSource(source.id), provider, team, dataDir })
+        } catch (error) {
+          console.error(`[team-kb] source export failed ${source.owner}/${source.repo}:`, error instanceof Error ? error.message : error)
+        }
+      }
+    }
+  } finally {
+    sourceExportRunning = false
+  }
+  return { skipped: false, sources }
+}
+
 function automationStatus() {
   return {
     autoWiki: process.env.TEAM_AUTO_WIKI !== '0',
     autoWorklog: process.env.TEAM_AUTO_WORKLOG !== '0',
+    autoSourceExport: process.env.TEAM_AUTO_SOURCE_EXPORT !== '0',
     summaryHour: Number(process.env.TEAM_WORKLOG_SUMMARY_HOUR ?? 19),
     intervalMinutes: Math.max(1, Number(process.env.TEAM_AUTO_INTERVAL_MINUTES ?? 30)),
+    sourceExportIntervalMinutes: Math.max(1, Number(process.env.TEAM_SOURCE_EXPORT_INTERVAL_MINUTES ?? 30)),
     lastWiki: team.getAutomationState('auto-wiki:default') ?? null,
     lastWorklog: team.getAutomationState(`worklog-summary:${new Date().toISOString().slice(0, 10)}`) ?? null,
   }
@@ -1140,12 +1170,17 @@ async function handle(req, res) {
       includePattern: String(body.includePattern ?? '').trim().slice(0, 200),
       sourceGroup: String(body.group ?? '').trim().slice(0, 160),
       createdBy: session.user.id,
+      syncMode: ['import', 'export', 'both'].includes(body.syncMode) ? body.syncMode : 'import',
+      autoExport: body.autoExport === true,
+      exportPrefix: String(body.exportPrefix ?? 'dsh-knowledge').trim().replace(/^\/+|\/+$/gu, '').slice(0, 120) || 'dsh-knowledge',
+      exportScope: body.exportScope === 'all' ? 'all' : 'base',
+      exportFiles: body.exportFiles !== false,
     })
     team.audit(session.user.id, 'source.create', source.id, `${providerName} ${owner}/${repo}`)
     return sendJson(res, 201, { source: team.listDataSources(baseId).find(item => item.id === source.id) })
   }
 
-  const sourceMatch = /^\/api\/sources\/([a-f0-9-]{36})(?:\/sync)?$/u.exec(path)
+  const sourceMatch = /^\/api\/sources\/([a-f0-9-]{36})(?:\/(sync|export))?$/u.exec(path)
   if (sourceMatch !== null) {
     const id = sourceMatch[1]
     const source = team.getDataSource(id)
@@ -1159,6 +1194,11 @@ async function handle(req, res) {
         token: body.token === undefined || String(body.token).trim() === '' ? source.token : String(body.token).trim(),
         includePattern: body.includePattern === undefined ? source.include_pattern : String(body.includePattern).trim().slice(0, 200),
         sourceGroup: body.group === undefined ? source.source_group : String(body.group).trim().slice(0, 160),
+        syncMode: ['import', 'export', 'both'].includes(body.syncMode) ? body.syncMode : source.sync_mode,
+        autoExport: body.autoExport === undefined ? source.auto_export === 1 : body.autoExport === true,
+        exportPrefix: body.exportPrefix === undefined ? source.export_prefix : String(body.exportPrefix).trim().replace(/^\/+|\/+$/gu, '').slice(0, 120) || 'dsh-knowledge',
+        exportScope: body.exportScope === undefined ? source.export_scope : body.exportScope === 'all' ? 'all' : 'base',
+        exportFiles: body.exportFiles === undefined ? source.export_files === 1 : body.exportFiles !== false,
       })
       return sendJson(res, 200, { source: team.listDataSources(source.base_id).find(item => item.id === id) ?? updated })
     }
@@ -1172,7 +1212,21 @@ async function handle(req, res) {
       requireRole(session, ['admin', 'editor'])
       try {
         const result = await syncRepositorySource({ source, provider, team })
+        if (source.sync_mode === 'both') {
+          const exported = await exportRepositorySource({ source, provider, team, dataDir })
+          Object.assign(result, { exported })
+        }
         team.audit(session.user.id, 'source.sync', id, JSON.stringify({ created: result.created, updated: result.updated, failed: result.failed }))
+        return sendJson(res, 200, { ...result, source: team.listDataSources(source.base_id).find(item => item.id === id) })
+      } catch (error) {
+        throw new HttpError(502, error instanceof Error ? error.message : String(error))
+      }
+    }
+    if (method === 'POST' && path.endsWith('/export')) {
+      requireRole(session, ['admin', 'editor'])
+      try {
+        const result = await exportRepositorySource({ source, provider, team, dataDir })
+        team.audit(session.user.id, 'source.export', id, JSON.stringify({ created: result.created, updated: result.updated, conflicts: result.conflicts, failed: result.failed }))
         return sendJson(res, 200, { ...result, source: team.listDataSources(source.base_id).find(item => item.id === id) })
       } catch (error) {
         throw new HttpError(502, error instanceof Error ? error.message : String(error))
@@ -1388,13 +1442,20 @@ server.listen(port, host, () => {
   console.log(`[team-kb] knowledge=${kbDbPath}`)
   console.log(`[team-kb] team=${teamDbPath}`)
   const intervalMinutes = Math.max(1, Number(process.env.TEAM_AUTO_INTERVAL_MINUTES ?? 30))
+  const sourceExportMinutes = Math.max(1, Number(process.env.TEAM_SOURCE_EXPORT_INTERVAL_MINUTES ?? 30))
   const run = () => {
     if (closing) return
     void runAutomation().catch(error => console.error('[team-kb] automation failed:', error))
   }
+  const runExports = () => {
+    if (closing) return
+    void runSourceExports().catch(error => console.error('[team-kb] source export failed:', error))
+  }
   setTimeout(run, 15_000).unref()
   setInterval(run, intervalMinutes * 60_000).unref()
-  console.log(`[team-kb] automation interval=${intervalMinutes}m wiki=${process.env.TEAM_AUTO_WIKI !== '0' ? 'on' : 'off'} worklog=${process.env.TEAM_AUTO_WORKLOG !== '0' ? 'on' : 'off'}`)
+  setTimeout(runExports, 25_000).unref()
+  setInterval(runExports, sourceExportMinutes * 60_000).unref()
+  console.log(`[team-kb] automation interval=${intervalMinutes}m wiki=${process.env.TEAM_AUTO_WIKI !== '0' ? 'on' : 'off'} worklog=${process.env.TEAM_AUTO_WORKLOG !== '0' ? 'on' : 'off'} sourceExport=${process.env.TEAM_AUTO_SOURCE_EXPORT !== '0' ? 'on' : 'off'}/${sourceExportMinutes}m`)
 })
 
 async function shutdown(signal) {
