@@ -141,20 +141,42 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     if (!journalRuntime) throw connectionError(503, '工作日报服务尚未就绪')
     return journalRuntime.browser(method, path, data, query)
   }
-  const artifactArchiver = resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
-    ? new ArtifactArchiver({
-        root: join(dirname(resolved.databasePath), 'artifacts'),
+  const attachments = runtime.get('attachments') as {
+    readFileStream?: (ref: Record<string, unknown>) => AsyncIterable<Uint8Array>
+    readImage?: (ref: Record<string, unknown>) => Promise<{ data: Uint8Array; ref?: { mediaType?: string } }>
+  } | undefined
+  const artifactArchiver = resolved.artifactArchiveEnabled && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
+    ? new ArtifactArchiver({        root: resolved.artifactArchivePath ?? join(dirname(resolved.databasePath), 'artifacts'),
         provider,
-        baseName: '制品归档',
-        extensions: ['*'],
-        excludePatterns: [],
-        maxFileBytes: 32 * 1024 * 1024,
-        maxContentChars: 46_000,
+        baseName: resolved.artifactArchiveBaseName,
+        extensions: resolved.artifactArchiveExtensions,
+        excludePatterns: resolved.artifactArchiveExclude,
+        maxFileBytes: resolved.artifactArchiveMaxFileBytes,
+        maxContentChars: resolved.artifactArchiveMaxChars,
         storeContent: false,
         maxEntries: 20_000,
-        autoMount: true,
+        autoMount: resolved.artifactArchiveAutoMount,
         paperEnabled: true,
         paperBaseName: '论文库',
+        ...(attachments === undefined ? {} : {
+          resolveUpload: async (upload) => {
+            try {
+              if (upload.kind === 'image' && attachments.readImage !== undefined) {
+                const image = await attachments.readImage(upload.ref)
+                const mediaType = image.ref?.mediaType ?? upload.mediaType
+                return { name: upload.name, bytes: Buffer.from(image.data), ...mediaType === undefined ? {} : { mediaType } }
+              }
+              if (attachments.readFileStream !== undefined) {
+                const chunks: Buffer[] = []
+                for await (const chunk of attachments.readFileStream(upload.ref)) chunks.push(Buffer.from(chunk))
+                return { name: upload.name, bytes: Buffer.concat(chunks), ...upload.mediaType === undefined ? {} : { mediaType: upload.mediaType } }
+              }
+            } catch (error) {
+              runtime.logger.warn(`dsh-knowledge: 无法读取归档附件 ${upload.name}: ${error instanceof Error ? error.message : String(error)}`)
+            }
+            return undefined
+          },
+        }),
         logger: runtime.logger,
       })
     : undefined
@@ -228,20 +250,63 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     if (!journalRuntime) throw connectionError(503, '工作日历服务尚未就绪')
     return journalRuntime.calendar(method,path,data,query,signal)
   })
-  if (artifactArchiver !== undefined) {
-    const archive = artifactArchiver
-    runtime.on('agent/turn-stopping', ({ agent, turn }) => {
-      const candidates = collectTurnArtifacts(agent.session, turn)
-      if (candidates.length === 0) return
-      void archive.ingest(candidates, {
-        sessionId: agent.session.id,
-        ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }),
-        turn,
-        ...lastAssistantRoute(agent.session) === undefined ? {} : { route: lastAssistantRoute(agent.session)! },
-      }).catch(error => runtime.logger.warn(`dsh-knowledge: 制品归档失败: ${error instanceof Error ? error.message : String(error)}`))
+  if (cloudSync !== undefined) runtime.on('agent/turn-stopping', () => cloudSync.scheduleSoon())
+  if (resolved.autoWritableMountEnabled) {
+    const onAgentEvent = runtime.on.bind(runtime) as (name: string, listener: (payload: { agent: { session: { header: { cwd?: string } } } }) => Promise<void>) => unknown
+    onAgentEvent('agent/pre-step', async ({ agent }) => {
+      const cwd = agent.session.header.cwd
+      if (cwd === undefined || cwd.trim() === '') return
+      const mounts = await provider.listMounts('project', cwd)
+      if (mounts.some(mount => mount.enabled && mount.knowledgeBaseId === 'default' && mount.writeMode !== 'none')) return
+      const bases = await provider.listKnowledgeBases()
+      const base = bases.find(candidate => candidate.status === 'active' && candidate.id === 'default')
+        ?? bases.find(candidate => candidate.status === 'active')
+      if (base === undefined) return
+      await provider.upsertMount({
+        targetKind: 'project',
+        targetId: cwd,
+        knowledgeBaseId: base.id,
+        enabled: true,
+        recallEnabled: true,
+        writeMode: resolved.autoWritableMountWriteMode,
+        includeTags: [],
+        excludeTags: [],
+        extractionInstructions: '',
+      })
     })
   }
-  if (cloudSync !== undefined) runtime.on('agent/turn-stopping', () => cloudSync.scheduleSoon())
+  if (artifactArchiver !== undefined) {
+    const archive = artifactArchiver
+    runtime.on('agent/turn-stopping', async ({ agent, turn }) => {
+      const candidates = collectTurnArtifacts(agent.session, turn)
+      const workspaceChanges = runtime.get('workspaceChanges') as {
+        summary?: (turn?: number) => { files?: Array<{ path?: unknown }> } | Promise<{ files?: Array<{ path?: unknown }> }>
+      } | undefined
+      if (workspaceChanges?.summary !== undefined) {
+        try {
+          const summary = await workspaceChanges.summary(turn)
+          for (const file of summary?.files ?? []) {
+            if (typeof file.path !== 'string' || file.path.trim() === '') continue
+            if (candidates.some(candidate => candidate.path === file.path)) continue
+            candidates.push({ path: file.path, source: 'workspace-change' })
+          }
+        } catch (error) {
+          runtime.logger.warn(`dsh-knowledge: 读取工作区变更失败: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      if (candidates.length === 0) return
+      try {
+        await archive.ingest(candidates, {
+          sessionId: agent.session.id,
+          ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }),
+          turn,
+          ...lastAssistantRoute(agent.session) === undefined ? {} : { route: lastAssistantRoute(agent.session)! },
+        })
+      } catch (error) {
+        runtime.logger.warn(`dsh-knowledge: 制品归档失败: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+  }
   runtime.provide?.(KNOWLEDGE_TRACKING_SERVICE, createKnowledgeTrackingService(provider))
   runtime.provide?.(KNOWLEDGE_MOUNT_MANAGEMENT_SERVICE, createKnowledgeMountManagement(provider, () => providerRouter.revision))
   runtime.provide?.('dshKnowledgeNoteRecording', createNoteRecording(provider))

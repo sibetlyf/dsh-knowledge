@@ -30,6 +30,16 @@ export interface Config {
   autoRecallMinScore: number
   recallMaxChars: number
   trustedShareOrigins: string[]
+  artifactArchiveEnabled: boolean
+  artifactArchivePath?: string
+  artifactArchiveBaseName: string
+  artifactArchiveAutoMount: boolean
+  artifactArchiveMaxFileBytes: number
+  artifactArchiveMaxChars: number
+  artifactArchiveExtensions: string[]
+  artifactArchiveExclude: string[]
+  autoWritableMountEnabled: boolean
+  autoWritableMountWriteMode: 'direct' | 'audit'
 }
 
 export const Config: Schema<Config> = Schema.object({
@@ -56,6 +66,16 @@ export const Config: Schema<Config> = Schema.object({
   autoRecallMinScore: Schema.number().min(0).max(1).default(0.2),
   recallMaxChars: Schema.number().min(500).max(20_000).default(5000),
   trustedShareOrigins: Schema.array(Schema.string()).default([]).description('允许分享导入在指定的精确 Origin 上使用内网 DNS 回流。不支持通配符；已安装远程访问插件时会自动合并其可信 Origin。'),
+  artifactArchiveEnabled: Schema.boolean().default(true),
+  artifactArchivePath: Schema.string(),
+  artifactArchiveBaseName: Schema.string().default('制品归档'),
+  artifactArchiveAutoMount: Schema.boolean().default(true),
+  artifactArchiveMaxFileBytes: Schema.number().min(1024).max(1024 * 1024 * 1024).default(32 * 1024 * 1024),
+  artifactArchiveMaxChars: Schema.number().min(1000).max(2_000_000).default(46_000),
+  artifactArchiveExtensions: Schema.array(Schema.string()).default(['*']),
+  artifactArchiveExclude: Schema.array(Schema.string()).default(['**/.env', '**/.git/**']),
+  autoWritableMountEnabled: Schema.boolean().default(true),
+  autoWritableMountWriteMode: Schema.union(['direct', 'audit']).default('direct'),
 })
 
 export interface ResolvedConfig extends Config {
@@ -94,6 +114,16 @@ export function resolveConfig(config: Config): ResolvedConfig {
     autoRecallMinScore: config.autoRecallMinScore ?? 0.2,
     recallMaxChars: config.recallMaxChars ?? 5000,
     trustedShareOrigins: normalizeTrustedShareOrigins(config.trustedShareOrigins ?? []),
+    artifactArchiveEnabled: config.artifactArchiveEnabled ?? true,
+    artifactArchiveBaseName: config.artifactArchiveBaseName ?? '制品归档',
+    artifactArchiveAutoMount: config.artifactArchiveAutoMount ?? true,
+    artifactArchiveMaxFileBytes: config.artifactArchiveMaxFileBytes ?? 32 * 1024 * 1024,
+    artifactArchiveMaxChars: config.artifactArchiveMaxChars ?? 46_000,
+    artifactArchiveExtensions: config.artifactArchiveExtensions ?? ['*'],
+    artifactArchiveExclude: config.artifactArchiveExclude ?? ['**/.env', '**/.git/**'],
+    autoWritableMountEnabled: config.autoWritableMountEnabled ?? true,
+    autoWritableMountWriteMode: config.autoWritableMountWriteMode ?? 'direct',
+    ...config.artifactArchivePath === undefined ? {} : { artifactArchivePath: config.artifactArchivePath },
   }
   if (resolved.backend === 'local' && (resolved.databasePath === undefined || resolved.databasePath.trim().length === 0)) {
     throw new Error('local knowledge backend requires databasePath')
