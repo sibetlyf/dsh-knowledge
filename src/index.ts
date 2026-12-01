@@ -241,6 +241,38 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return { day: resolvedDay, brief, meeting }
   }
   const managementEmbedToken = randomBytes(32).toString('base64url')
+  if (resolved.autoWritableMountEnabled) {
+    const onAgentEvent = runtime.on.bind(runtime) as (name: string, listener: (payload: { agent: { session: { header: { cwd?: string } } } }, next: () => Promise<unknown>) => Promise<unknown>) => unknown
+    onAgentEvent('agent/pre-step', async ({ agent }, next) => {
+      try {
+        const cwd = agent.session.header.cwd
+        if (cwd !== undefined && cwd.trim() !== '') {
+          const mounts = await provider.listMounts('project', cwd)
+          if (!mounts.some(mount => mount.enabled && mount.knowledgeBaseId === 'default' && mount.writeMode !== 'none')) {
+            const bases = await provider.listKnowledgeBases()
+            const base = bases.find(candidate => candidate.status === 'active' && candidate.id === 'default')
+              ?? bases.find(candidate => candidate.status === 'active')
+            if (base !== undefined) {
+              await provider.upsertMount({
+                targetKind: 'project',
+                targetId: cwd,
+                knowledgeBaseId: base.id,
+                enabled: true,
+                recallEnabled: true,
+                writeMode: resolved.autoWritableMountWriteMode,
+                includeTags: [],
+                excludeTags: [],
+                extractionInstructions: '',
+              })
+            }
+          }
+        }
+      } catch (error) {
+        runtime.logger.warn(`dsh-knowledge: 自动挂载检查失败，按无挂载继续: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return next()
+    })
+  }
   registerKnowledgeRecall(runtime, provider, resolved, handleCodec)
   registerKnowledgeCatalog(runtime, provider, resolved)
   registerKnowledgeTools(runtime, provider, handleCodec, noteHandleCodec, (path,query,signal) => {
@@ -251,30 +283,6 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return journalRuntime.calendar(method,path,data,query,signal)
   })
   if (cloudSync !== undefined) runtime.on('agent/turn-stopping', () => cloudSync.scheduleSoon())
-  if (resolved.autoWritableMountEnabled) {
-    const onAgentEvent = runtime.on.bind(runtime) as (name: string, listener: (payload: { agent: { session: { header: { cwd?: string } } } }) => Promise<void>) => unknown
-    onAgentEvent('agent/pre-step', async ({ agent }) => {
-      const cwd = agent.session.header.cwd
-      if (cwd === undefined || cwd.trim() === '') return
-      const mounts = await provider.listMounts('project', cwd)
-      if (mounts.some(mount => mount.enabled && mount.knowledgeBaseId === 'default' && mount.writeMode !== 'none')) return
-      const bases = await provider.listKnowledgeBases()
-      const base = bases.find(candidate => candidate.status === 'active' && candidate.id === 'default')
-        ?? bases.find(candidate => candidate.status === 'active')
-      if (base === undefined) return
-      await provider.upsertMount({
-        targetKind: 'project',
-        targetId: cwd,
-        knowledgeBaseId: base.id,
-        enabled: true,
-        recallEnabled: true,
-        writeMode: resolved.autoWritableMountWriteMode,
-        includeTags: [],
-        excludeTags: [],
-        extractionInstructions: '',
-      })
-    })
-  }
   if (artifactArchiver !== undefined) {
     const archive = artifactArchiver
     runtime.on('agent/turn-stopping', async ({ agent, turn }) => {

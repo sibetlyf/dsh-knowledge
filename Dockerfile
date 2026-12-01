@@ -15,6 +15,7 @@ COPY scripts ./scripts
 COPY src ./src
 COPY test ./test
 COPY worklog ./worklog
+COPY cloud ./cloud
 
 RUN npm test \
   && mkdir /out \
