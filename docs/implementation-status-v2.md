@@ -124,3 +124,47 @@ node --test test/wiki-{recall,tools,skill,skill-flow}.test.mjs test/tool-entry.t
 - **Office 双向桥**（`office/open`/`accept`）与 `doc_office_bridges` 表。
 - **Wiki 自动入库接线**：`runWikiIngest` 已有引擎，但还没有挂在文档创建/导入之后调用。
 - **技能进化 UI 与评测器**：引擎已备，缺真实验证集与审核面板。
+
+---
+
+## 6. 第三轮：Wiki 自动生成接入会话（可交付闭环）
+
+| 模块 | 文件 | 能力 |
+|---|---|---|
+| 分节 | `src/wiki/sections.ts` | 按 `##`/`###` 切节，带 chunk id；无标题整篇一节；超长按段切到 ≤1200 字 |
+| 提供者能力 | `src/provider.ts` / `src/local-provider.ts` | `buildWikiForEntry(entryId, {callModel, maxPages, budgetTokens})`；**幂等键含版本号**（改过内容后可重建） |
+| 工具 | `src/tools.ts` | `wiki_build { id }` 单篇；`wiki_build { knowledgeBaseId, limit }` 批量；**模型路由取当前会话最近一条 assistant 消息**，没有就明确拒绝 |
+
+### 会话里的用法
+
+```
+# 1) 先查
+knowledge.call wiki_search { query: "发布流程" }
+# 2) 生成/更新 Wiki（用当前会话模型）
+knowledge.call wiki_build { id: "<entryId>" }
+# 3) 批量给某个知识库补 Wiki
+knowledge.call wiki_build { knowledgeBaseId: "default", limit: 5 }
+# 4) 读页面
+knowledge.call wiki_read { slug: "发布流程 · 准备" }
+# 5) 改文档（带版本，锚点必须唯一）
+knowledge.call doc_read { id: "<entryId>" }
+knowledge.call doc_apply_edit { id, expectedVersion, edits: [{ target, content }] }
+```
+
+### 验收（真实库 + 假模型，端到端）
+
+```
+node --test test/wiki-build.test.mjs        # 3 例：分节 / 生成后可检索 / 无模型路由拒绝
+node --test test/wiki-*.test.mjs test/tool-entry.test.mjs test/retrieval-index.test.mjs test/extraction-search.test.mjs
+ℹ tests 80   ℹ pass 80   ℹ fail 0
+部署入口 import 自检：index/tools/recall/local-provider/wiki* 全部 ok
+```
+
+### 现状边界（诚实清单）
+
+| 已完成并可运行 | 未完成 |
+|---|---|
+| Wiki 编译/五道门/版本回滚/检索/自动召回 | 右侧栏**预览与编辑器 UI**（`EditorAdapter` + `@moraya/core`、`@open-file-viewer/core`） |
+| `wiki_build`（单篇/批量、会话模型）/ `wiki_search` / `wiki_read` | **Office 双向桥**（`office/open`/`accept`，需宿主 Univer 面板） |
+| `doc_read` / `doc_apply_edit`（锚点 + 版本 + 冲突拒绝） | 技能进化审核面板与真实评测集 |
+| 技能引擎（schema/propose/gate/store/evolve）与 v16/v17 表 | 自动触发：文档写入后**自动**调 wiki（当前需显式 `wiki_build`，或由 agent 在会话里发起） |

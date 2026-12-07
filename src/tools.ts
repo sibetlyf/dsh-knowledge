@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { KnowledgeProvider } from './provider.js'
 import {
   normalizeTags,
@@ -68,6 +69,7 @@ export function registerKnowledgeTools(
   register(wikiReadTool(provider))
   register(docReadTool(provider))
   register(docApplyEditTool(provider))
+  register(wikiBuildTool(ctx, provider))
   ctx.tools.register(knowledgeEntry(operations))
 }
 
@@ -547,4 +549,103 @@ function docApplyEditTool(provider: KnowledgeProvider): ToolDefinitionLike {
       ].join('\n')
     },
   }
+}
+
+
+/**
+ * 为一篇知识条目生成/更新 Wiki。
+ *
+ * 模型路由来自**当前会话最近一条 assistant 消息**的 provider/model ——
+ * 与 DSH「设置 → 模型」完全一致，插件不另存模型配置。
+ * 没有可用路由时明确报错，而不是偷偷用别的模型。
+ */
+function wikiBuildTool(ctx: RuntimeContextLike, provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'wiki_build',
+    description: 'Compile one knowledge entry into Wiki pages (ingest-time Wiki). Uses the current session model; fails clearly when the session has no resolved model route yet.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: { type: 'string', description: 'Knowledge entry id to compile (single mode).' },
+        knowledgeBaseId: { type: 'string', description: 'Batch mode: compile up to limit entries of this knowledge base.' },
+        limit: { type: 'integer', description: 'Batch mode entry cap, default 5, maximum 10.' },
+        maxPages: { type: 'integer', description: 'Maximum pages to generate, default 6, maximum 12.' },
+        budgetTokens: { type: 'integer', description: 'Token budget for this build, default 8000.' },
+      },
+      required: [],
+    },
+    output: textOutput,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      const agent = requireAgent(exec)
+      const args = asRecord(raw)
+      const singleId = typeof args.id === 'string' && args.id.trim().length > 0 ? args.id.trim() : undefined
+      const baseId = typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim().length > 0 ? args.knowledgeBaseId.trim() : undefined
+      if (singleId === undefined && baseId === undefined) throw new Error('wiki_build needs either id or knowledgeBaseId')
+      const maxPages = optionalInteger(args.maxPages, 'maxPages', 1, 12) ?? 6
+      const budgetTokens = optionalInteger(args.budgetTokens, 'budgetTokens', 500, 60_000) ?? 8000
+      if (provider.buildWikiForEntry === undefined) return 'This knowledge provider does not support Wiki compilation.'
+
+      const route = resolveSessionModelRoute(agent)
+      if (route === undefined) {
+        return 'Cannot build Wiki: this session has no resolved model route yet. Send one message in this session (so the model is known), then retry.'
+      }
+
+      const callModel = async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
+        let text = ''
+        for await (const chunk of ctx.llm.stream({
+          provider: route.provider,
+          model: route.model,
+          system: request.system,
+          messages: [{ id: randomUUID(), role: 'user', content: [{ type: 'text', text: request.user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:wiki' } }],
+          maxTokens: request.maxTokens,
+          temperature: 0,
+          signal: exec.signal,
+        })) {
+          if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') {
+            text += (chunk as { text: string }).text
+          }
+        }
+        return text
+      }
+
+      if (singleId !== undefined) {
+        const result = await provider.buildWikiForEntry(singleId, { callModel, maxPages, budgetTokens }, exec.signal)
+        return [
+          'Wiki build ' + result.status + '（' + route.provider + '/' + route.model + '）',
+          'pages: ' + result.pages + ' · tokens≈' + result.tokensEst,
+          result.reason ? 'reason: ' + result.reason : '',
+        ].filter(line => line.length > 0).join('\n')
+      }
+
+      const limit = optionalInteger(args.limit, 'limit', 1, 10) ?? 5
+      const listed = await provider.list({ ...(baseId === undefined ? {} : { knowledgeBaseId: baseId }), limit, status: 'active' }, exec.signal)
+      const lines: string[] = ['Batch Wiki build（' + route.provider + '/' + route.model + '，上限 ' + limit + ' 条）']
+      for (const item of listed.items.slice(0, limit)) {
+        try {
+          const result = await provider.buildWikiForEntry(item.id, { callModel, maxPages, budgetTokens }, exec.signal)
+          lines.push('- ' + item.title + ' → ' + result.status + '（' + result.pages + ' 页）')
+        } catch (error) {
+          lines.push('- ' + item.title + ' → 失败：' + (error instanceof Error ? error.message.slice(0, 120) : 'unknown'))
+        }
+      }
+      return lines.join('\n')
+    },
+  }
+}
+
+/** 会话最近一条 assistant 消息的模型路由（与 DSH 设置一致，不另存配置）。 */
+function resolveSessionModelRoute(agent: { session: { snapshotEvents(): readonly { type: string; data: Record<string, unknown> }[] } }): { provider: string; model: string } | undefined {
+  const events = agent.session.snapshotEvents()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'assistant/message') continue
+    const data = event.data as { source?: { provider?: unknown; model?: unknown } }
+    const provider = data.source?.provider
+    const model = data.source?.model
+    if (typeof provider === 'string' && typeof model === 'string' && provider.length > 0 && model.length > 0) {
+      return { provider, model }
+    }
+  }
+  return undefined
 }

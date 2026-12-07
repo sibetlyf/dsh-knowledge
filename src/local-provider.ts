@@ -56,6 +56,8 @@ import { markdownHash, renderKnowledgeMarkdown } from './documents/markdown.js'
 import { knowledgeDocumentPath } from './documents/path.js'
 import { KnowledgeDocumentStore } from './documents/store.js'
 import { WikiSkillService } from './wiki/service.js'
+import { runWikiIngest } from './wiki/ingest.js'
+import { splitEntrySections } from './wiki/sections.js'
 import { searchWikiPages, type WikiSearchHit } from './wiki/search.js'
 import type { WikiPageRecord } from './wiki/store.js'
 import { enqueueDocumentProjection } from './documents/projection-queue.js'
@@ -1660,6 +1662,40 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.db.prepare('DELETE FROM api_tokens WHERE id = ?').run(id)
   }
 
+  /** 把一条知识条目的正文编译成 Wiki：按 Markdown 标题分节，每节独立成一个页面草稿。 */
+  async buildWikiForEntry(
+    entryId: string,
+    options: {
+      callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>
+      budgetTokens?: number
+      maxPages?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<{ status: string; pages: number; tokensEst: number; reason: string }> {
+    signal?.throwIfAborted()
+    const entry = await this.get(entryId)
+    if (entry === undefined) throw new Error(`knowledge entry ${entryId} was not found`)
+    const sections = splitEntrySections(entry.body)
+    const run = await runWikiIngest(
+      {
+        store: this.wikiServiceInstance().wiki,
+        callModel: options.callModel,
+        ...(options.budgetTokens === undefined ? {} : { budgetTokens: options.budgetTokens }),
+        ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
+        promptHash: `wiki-build:${entry.version}`,
+      },
+      {
+        kbId: entry.knowledgeBaseId,
+        // 版本入键：同一版本幂等跳过，改过内容后重新编译
+        documentId: `${entry.id}@v${entry.version}`,
+        documentHash: entry.version + ":" + entry.updatedAt,
+        documentTitle: entry.title,
+        sections,
+        ...(signal === undefined ? {} : { enabled: true }),
+      },
+    )
+    return { status: run.status, pages: run.pages, tokensEst: run.tokensEst, reason: run.reason }
+  }
   /** Wiki 检索：本地库直接跑加权匹配，远程端不实现（调用方降级）。 */
   async searchWiki(
     query: string,

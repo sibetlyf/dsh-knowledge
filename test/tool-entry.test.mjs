@@ -36,8 +36,8 @@ test('one public registration, complete lazy catalog and no document/provider di
   const listed = await f.entry.execute({ action: 'list' }, f.exec)
   assert.doesNotMatch(listed, /PRIVATE BODY|private title/)
   const operations = JSON.parse(listed).operations
-  // 22 个原有操作 + wiki_search/wiki_read/doc_read/doc_apply_edit
-  assert.equal(operations.length, 26)
+  // 22 个原有操作 + wiki_search/wiki_read/doc_read/doc_apply_edit/wiki_build
+  assert.equal(operations.length, 27)
   assert.ok(operations.every(item => !('parameters' in item)))
   let expanded = 0
   for (const operation of operations) {
