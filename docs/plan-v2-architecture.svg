@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="980" viewBox="0 0 1360 980" font-family="'Microsoft YaHei','PingFang SC',Arial,sans-serif">
+  <defs>
+    <marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#4b5563"/></marker>
+    <marker id="ag" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#16a34a"/></marker>
+    <marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#c0392b"/></marker>
+  </defs>
+  <rect width="1360" height="980" fill="#ffffff"/>
+  <text x="30" y="38" font-size="21" font-weight="700" fill="#111">dsh-knowledge 计划 v2：模型管理二级页 × 入库即 Wiki</text>
+  <text x="30" y="60" font-size="12" fill="#4b5563">多模态与向量一律"可选、跟随 DSH 模型目录"；Wiki 在每次入库时生成，正确性优先（失败不影响入库）</text>
+
+  <!-- ============ 左：模型管理二级页 ============ -->
+  <text x="30" y="96" font-size="13" font-weight="700" fill="#4b7bec">① 模型管理（/knowledge/settings/models · 二级页）</text>
+  <rect x="30" y="106" width="620" height="330" rx="10" fill="#f8faff" stroke="#4b7bec"/>
+
+  <text x="46" y="130" font-size="12" font-weight="700" fill="#1e3a8a">任务分配（feature → 模型）</text>
+  <g font-size="10.5">
+    <rect x="46" y="138" width="588" height="112" rx="6" fill="#ffffff" stroke="#c7d2fe"/>
+    <text x="58" y="158" fill="#374151">知识抽取</text><text x="150" y="158" fill="#16a34a">跟随会话</text><text x="250" y="158" fill="#6b7280">deepseek/xxx · 文本</text>
+    <text x="58" y="176" fill="#374151">Wiki 编译</text><text x="150" y="176" fill="#16a34a">跟随会话</text><text x="250" y="176" fill="#6b7280">默认开（本计划核心）</text>
+    <text x="58" y="194" fill="#374151">技能提案</text><text x="150" y="194" fill="#9ca3af">未配置</text><text x="250" y="194" fill="#9ca3af">→ 关闭（不影响检索与入库）</text>
+    <text x="58" y="212" fill="#374151">技能评判</text><text x="150" y="212" fill="#9ca3af">未配置</text><text x="250" y="212" fill="#9ca3af">→ 自动门控关闭，仅人工审核</text>
+    <text x="58" y="230" fill="#374151">向量 / 重排 / 图像</text><text x="150" y="230" fill="#9ca3af">未配置</text><text x="250" y="230" fill="#9ca3af">→ 语义检索/重排/OCR 关闭且可见</text>
+  </g>
+
+  <text x="46" y="274" font-size="12" font-weight="700" fill="#1e3a8a">可选能力开关（默认：只开 Wiki）</text>
+  <g font-size="10.5" fill="#374151">
+    <rect x="46" y="282" width="588" height="44" rx="6" fill="#ffffff" stroke="#c7d2fe"/>
+    <text x="58" y="302">☑ 入库生成 Wiki　　☐ 向量检索　　☐ 重排　　☐ 图像 OCR</text>
+    <text x="58" y="318" fill="#6b7280">☐ 技能提案　　☐ 自动门控（judge）　　每一项都写明"关掉时用户看到什么"</text>
+  </g>
+
+  <text x="46" y="350" font-size="12" font-weight="700" fill="#1e3a8a">能力矩阵（真实探测，非猜测）＋ 用量预算</text>
+  <g font-size="10.5" fill="#374151">
+    <rect x="46" y="358" width="588" height="62" rx="6" fill="#ffffff" stroke="#c7d2fe"/>
+    <text x="58" y="376">provider/model ｜ 模态(text/image) ｜ 上下文 ｜ reasoning/temp 位图 ｜ 最近结果</text>
+    <text x="58" y="394" fill="#16a34a">✓ deepseek/xxx ｜ text ｜ 128k ｜ ✓✓ ｜ ok</text>
+    <text x="58" y="410" fill="#c0392b">✗ xxx/yyy ｜ text+image ｜ 64k ｜ ✗✓ ｜ 403 欠费（点此看详情）</text>
+  </g>
+  <text x="46" y="436" font-size="10.5" fill="#6b7280">今日：抽取 12 次/8.4k tok　Wiki 6 次/21k tok　上限 300k/日 [可改]　超限：仅保留抽取</text>
+
+  <!-- 页面与 DSH 的关系 -->
+  <rect x="30" y="452" width="620" height="88" rx="9" fill="#eef4ff" stroke="#4b7bec"/>
+  <g font-size="10.5" fill="#1e3a8a">
+    <text x="46" y="472" font-weight="700">跟随 DSH 的三条硬规则</text>
+    <text x="46" y="492">① 模型只从 llm.listProviders()/listModels() 里选，不提供手填 baseUrl/key</text>
+    <text x="46" y="510">② 能力看模型声明：inputModalities 含 image 才允许选"图像识别"；contextWindow 直接用于预算</text>
+    <text x="46" y="528">③ 密钥/代理/路由全部沿用 DSH「设置 → 模型」；本页只做"功能 → 模型"的映射</text>
+  </g>
+
+  <!-- ============ 右：入库即 Wiki ============ -->
+  <text x="676" y="96" font-size="13" font-weight="700" fill="#16a34a">② 入库即 Wiki（每次入库都跑，正确性优先）</text>
+  <rect x="676" y="106" width="654" height="434" rx="10" fill="#f7fdf9" stroke="#16a34a"/>
+
+  <g>
+    <rect x="694" y="122" width="180" height="46" rx="6" fill="#ffffff" stroke="#16a34a"/>
+    <text x="706" y="142" font-size="11" font-weight="700" fill="#14532d">① 入库</text>
+    <text x="706" y="158" font-size="10" fill="#166534">拖拽/监听/附件/同步</text>
+
+    <rect x="894" y="122" width="180" height="46" rx="6" fill="#ffffff" stroke="#16a34a"/>
+    <text x="906" y="142" font-size="11" font-weight="700" fill="#14532d">② 解析 + 分块</text>
+    <text x="906" y="158" font-size="10" fill="#166534">带 source_locators</text>
+
+    <rect x="1094" y="122" width="218" height="46" rx="6" fill="#ffffff" stroke="#16a34a"/>
+    <text x="1106" y="142" font-size="11" font-weight="700" fill="#14532d">③ Wiki 任务入队</text>
+    <text x="1106" y="158" font-size="10" fill="#166534">同文档串行 · 幂等键去重</text>
+
+    <rect x="694" y="186" width="206" height="58" rx="6" fill="#ffffff" stroke="#16a34a"/>
+    <text x="706" y="206" font-size="11" font-weight="700" fill="#14532d">④ Map（按章节）</text>
+    <text x="706" y="222" font-size="10" fill="#166534">每页 ≤30 行，强制 citations</text>
+    <text x="706" y="238" font-size="10" fill="#166534">单文档 ≤2 次调用</text>
+
+    <rect x="916" y="186" width="196" height="58" rx="6" fill="#ffffff" stroke="#16a34a"/>
+    <text x="928" y="206" font-size="11" font-weight="700" fill="#14532d">⑤ Reduce</text>
+    <text x="928" y="222" font-size="10" fill="#166534">去重 / 合并 / 建双链</text>
+    <text x="928" y="238" font-size="10" fill="#166534">相似度 &gt;0.9 合并</text>
+
+    <rect x="1128" y="186" width="184" height="58" rx="6" fill="#ffffff" stroke="#16a34a"/>
+    <text x="1140" y="206" font-size="11" font-weight="700" fill="#14532d">⑥ 写入</text>
+    <text x="1140" y="222" font-size="10" fill="#166534">wiki_pages + revisions</text>
+    <text x="1140" y="238" font-size="10" fill="#166534">+ 反向链接 + 索引</text>
+  </g>
+
+  <!-- 五道校验门 -->
+  <text x="694" y="276" font-size="12" font-weight="700" fill="#b91c1c">五道校验门（全过才叫 done）</text>
+  <rect x="694" y="286" width="618" height="126" rx="7" fill="#fff5f5" stroke="#c0392b"/>
+  <g font-size="10.5" fill="#7f1d1d">
+    <text x="708" y="306">① 结构：frontmatter/标题层级/slug 唯一/双链语法　→ 不过：拒该页（structure_invalid）</text>
+    <text x="708" y="326">② 引用：每段 ≥1 个 citation(chunk_id)，且 chunk 存在　→ 不过：该段 needs_review</text>
+    <text x="708" y="346">③ 覆盖：文档每个一级章节至少被一页覆盖；缺的生成"待补充"　→ 整体 partial</text>
+    <text x="708" y="366">④ 去重：与已有页相似度 &gt;0.9 合并（记录来源）　→ 不新建重复页</text>
+    <text x="708" y="386">⑤ 幂等：document_hash + pipeline_version + prompt_hash 相同 → 跳过</text>
+    <text x="708" y="404" fill="#9a3412">任何一项不过都不写"完整"状态；页面顶部显示原因与未覆盖章节列表。</text>
+  </g>
+
+  <!-- 状态与失败语义 -->
+  <rect x="694" y="424" width="618" height="100" rx="7" fill="#fefce8" stroke="#ca8a04"/>
+  <g font-size="10.5" fill="#713f12">
+    <text x="708" y="444" font-weight="700">失败语义（这条比"多生成几页"重要）</text>
+    <text x="708" y="464">Wiki 失败不回滚入库：文档照常可检索，Wiki 状态为 failed(reason)/partial，页面可一键重试。</text>
+    <text x="708" y="482">成本上限：单文档 8k token（超限 → 只出目录页+章节摘要，标 partial: budget）；每日每 KB 300k。</text>
+    <text x="708" y="500">未配置模型：Wiki 状态 skipped(未启用)，入库照常，不排队、不重试。</text>
+    <text x="708" y="516" fill="#9a3412">绝不写半成品页冒充完成——错的 Wiki 会污染检索与后续技能。</text>
+  </g>
+
+  <!-- ============ 底部：分期 ============ -->
+  <text x="30" y="576" font-size="13" font-weight="700" fill="#111">③ 分期（模型管理页与"入库即 Wiki"是两个一等交付）</text>
+  <g font-size="10.5">
+    <rect x="30" y="588" width="248" height="88" rx="7" fill="#eef4ff" stroke="#4b7bec"/>
+    <text x="42" y="608" font-weight="700" fill="#1e3a8a">P0 类型对齐 + 模型管理页</text>
+    <text x="42" y="628" fill="#1e40af">扩 GenerateOptionsLike（tools/image）</text>
+    <text x="42" y="646" fill="#1e40af">route / capability / ledger 三模块</text>
+    <text x="42" y="664" fill="#1e40af">二级页四块 UI + 关闭态可解释</text>
+
+    <rect x="292" y="588" width="248" height="88" rx="7" fill="#f0fdf4" stroke="#16a34a"/>
+    <text x="304" y="608" font-weight="700" fill="#14532d">P1 解析 + 分块 + 定位</text>
+    <text x="304" y="628" fill="#166534">PDF 逐页 / DOCX 合并格 / XLSX / PPTX</text>
+    <text x="304" y="646" fill="#166534">父子块 + source_locators</text>
+    <text x="304" y="664" fill="#166534">纯模型无关，可离线验收</text>
+
+    <rect x="554" y="588" width="248" height="88" rx="7" fill="#f7fdf9" stroke="#22c55e"/>
+    <text x="566" y="608" font-weight="700" fill="#14532d">P2 入库即 Wiki</text>
+    <text x="566" y="628" fill="#166534">Map-Reduce + 五道校验门</text>
+    <text x="566" y="646" fill="#166534">wiki_pages/revisions/ingest_runs</text>
+    <text x="566" y="664" fill="#166534">Wiki 页签 + 状态角标 + 引用跳原文</text>
+
+    <rect x="816" y="588" width="248" height="88" rx="7" fill="#f5f3ff" stroke="#7c3aed"/>
+    <text x="828" y="608" font-weight="700" fill="#4c1d95">P3 可选向量 + 重排</text>
+    <text x="828" y="628" fill="#5b21b6">默认关；世代化向量表</text>
+    <text x="828" y="646" fill="#5b21b6">Recall@5 +15pp 才建议开</text>
+    <text x="828" y="664" fill="#5b21b6">换模型=新世代，不混用</text>
+
+    <rect x="1078" y="588" width="252" height="88" rx="7" fill="#fdecea" stroke="#c0392b"/>
+    <text x="1090" y="608" font-weight="700" fill="#7f1d1d">P4 技能自进化</text>
+    <text x="1090" y="628" fill="#991b1b">文档→技能草稿（人审）</text>
+    <text x="1090" y="646" fill="#991b1b">轨迹 → 提案 → 双轨门控 → 回滚</text>
+    <text x="1090" y="664" fill="#991b1b">judge 独立路由</text>
+  </g>
+
+  <!-- 红线 -->
+  <text x="30" y="716" font-size="13" font-weight="700" fill="#111">④ 红线</text>
+  <rect x="30" y="726" width="1300" height="96" rx="8" fill="#fff5f5" stroke="#c0392b"/>
+  <g font-size="11" fill="#7f1d1d">
+    <text x="44" y="748">① 不自己管 Key：模型、密钥、代理、路由全部沿用 DSH「设置 → 模型」；本插件只存"功能 → 模型"映射。</text>
+    <text x="44" y="770">② 未配置/KB 不支持 → 功能关闭且可见（向量→仅关键词、OCR→只存图、重排→标注未重排），不允许"打开即报错"。</text>
+    <text x="44" y="792">③ 图片输入在 DSH 类型层已声明（inputModalities: image），但本插件尚未透传 —— P0 用真实图片验一次，成功前该项不可选。</text>
+    <text x="44" y="814">④ Wiki 必须带 citations；缺引用/缺章节一律 partial，不写"完整"；错的 Wiki 比没有 Wiki 更糟。</text>
+  </g>
+
+  <text x="30" y="852" font-size="11" fill="#6b7280">事实依据：dsh-llm 的 GenerateOptions 含 tools/toolHistory/stop；ModelModalityMap = { text, image }；GenerateOptionsLike 在 dsh-knowledge/src/runtime.ts:81-91 为旧垫片（缺 tools/stop，attachment 为 unknown）。</text>
+
+  <!-- 箭头 -->
+  <g stroke="#4b5563" stroke-width="1.3" fill="none" marker-end="url(#a)">
+    <path d="M874,145 L894,145"/><path d="M1074,145 L1094,145"/>
+    <path d="M1203,168 L1203,186"/>
+    <path d="M900,215 L916,215"/><path d="M1112,215 L1128,215"/>
+    <path d="M1220,244 L1220,286"/>
+  </g>
+</svg>
