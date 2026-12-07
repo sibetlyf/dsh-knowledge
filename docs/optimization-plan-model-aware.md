@@ -1,3 +1,5 @@
+> ⚠️ **已被 v2 取代**：本文中「DSH 没有 tools / 不能喂图」的判断已被源码推翻，且新版把「模型管理二级页」与「入库即 Wiki」列为一等交付。请以 [plan-v2-model-management-and-ingest-wiki.md](./plan-v2-model-management-and-ingest-wiki.md) 为准；本文仅作历史记录。
+
 # dsh-knowledge 优化方案（面向 DeepSeek Harness，模型层优先）
 
 > 输入：`weknora_dsh_wikiskill_blueprint.md`（WeKnora v0.9.1 + WikiSkill 蓝图）+ 本仓库源码审计。
