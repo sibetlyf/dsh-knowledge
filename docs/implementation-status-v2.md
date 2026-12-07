@@ -1,0 +1,83 @@
+# 实现状态：入库即 Wiki 与技能进化（v2 计划第一刀）
+
+> 本轮把「自动 Wiki」到「技能进化」的**核心引擎与存储**全部落地并通过测试；尚未接线的是 HTTP API 与控制台二级页（见文末清单）。
+> 代码提交：`78abd18`（15 文件 / +2761 行）。测试：新增 44 个用例全绿；仓库原有套件在 Windows 上有 4 个**与本次改动无关**的历史失败（见 §4）。
+
+---
+
+## 1. 已完成（可运行、有测试）
+
+| 模块 | 文件 | 能力 | 测试 |
+|---|---|---|---|
+| 模型路由 | `src/models/route.ts` | feature → 路由解析（显式/挂载/会话/旧字段/默认）、参数降级序列（reasoning → temperature → tools → maxTokens）、错误归类、token 估算与截断 | `wiki-skill.test.mjs` 8 例 |
+| 能力位图 | `src/models/capability.ts` | `(provider, model, field) → supported/unsupported/unknown`，7 天 TTL，真实调用回写 | 3 例 |
+| Wiki 编译 | `src/wiki/compile.ts` | frontmatter/小节/引用解析、五道校验（结构·引用·覆盖·去重·幂等）、合并、渲染、slug | 12 例 |
+| Wiki 存储 | `src/wiki/store.ts` | `wiki_pages / wiki_revisions / wiki_ingest_runs`，版本与回滚，入库幂等 | 1 例（含回滚） |
+| **入库即 Wiki** | `src/wiki/ingest.ts` | 逐章节 Map → 校验 → 合并 → 落库；预算截断；单章失败不污染其它章；全失败=failed；重复入库跳过 | 7 例 |
+| 技能格式 | `src/skills/schema.ts` | SKILL.md 解析/渲染/校验（kebab-case、描述、正文）、`model_scope` 过滤、唯一锚点补丁 | 6 例 |
+| 技能提案 | `src/skills/propose.ts` | 提示词组装、JSON 解析、create/update/no_action 收敛、打补丁后复检 | 5 例 |
+| 技能门控 | `src/skills/gate.ts` | 三档判定（accept / pending_review / reject）、保护集零回归、提案指纹、大小上限 | 2 例 |
+| 技能存储 | `src/skills/store.ts` | `skill_items / skill_revisions / skill_proposals`，候选→激活、按模型过滤、提案去重、回滚、下线 | 1 例 |
+| **技能进化** | `src/skills/evolve.ts` | 提案 → 落盘材料化 → 指纹去重 → 评测 → 门控 → accept 才 active；被拒只留账本 | 6 例 |
+| 服务门面 | `src/wiki/service.ts` | 一个入口给 API/工具/页面：wiki 列表/回滚/入库、技能列表/进化/提案、模型管理概览 | 间接（被上两层覆盖） |
+| 类型垫片 | `src/runtime.ts` | 补 `tools / toolHistory / stop`，模型信息补 `inputModalities / contextWindow` | 1 例（断言 d.ts 字段） |
+| Schema | `src/storage/migrations.ts` | v16：建 Wiki/技能/能力三组表；版本上限提到 16；幂等 | 迁移测试沿用原套件 |
+
+### 关键语义（都已写成断言）
+
+1. **Wiki 只有 done 才叫完成**：缺引用 → `needs_review`；章节没覆盖 → `partial`；预算不够 → `partial` 并列出跳过的章节；全失败 → `failed`。
+2. **Wiki 失败不影响文档**：入库照常，状态可查、可重试。
+3. **重复入库不重复烧钱**：同文档已 done/partial 直接幂等返回，测试断言第二次**不再调用模型**。
+4. **技能不自动发布**：只有 `accept` 才 `activate: true`；`pending_review` 落 `candidate`；`reject` 只写 `skill_proposals` 账本。
+5. **同一提案只提一次**：指纹 `(name, baseVersion(update), action, content)`；create 不含版本（内容已决定）。
+6. **负迁移防线**：`model_scope` 不匹配 → `listForModel` 不返回。
+
+---
+
+## 2. 与计划 v2 的对应
+
+| 计划条目 | 状态 |
+|---|---|
+| P0 类型垫片对齐（tools/stop/模态） | ✅ 完成 |
+| P0 模型路由 / 能力探测 / 预算 | ✅ 完成（账本表 `model_capabilities` + `model_calls` 尚未建，见 §3） |
+| P2 入库即 Wiki（Map-Reduce + 五道门） | ✅ 引擎完成（Reduce 目前是"按小节合并"，非跨页聚类） |
+| P2 wiki_pages / revisions / ingest_runs | ✅ 完成 |
+| P4 技能提案 + 门控 + 回滚 | ✅ 完成（评测器由调用方注入） |
+| P1 解析（PDF/DOCX/XLSX/PPTX 结构） | ⬜ 未做 |
+| P3 向量检索 / 重排 | ⬜ 未做（保持关闭，符合"可选配置"） |
+| 模型管理二级页 UI + HTTP API | ⬜ 未接线（数据已备好：`service.modelOverview()`） |
+| `knowledge` 工具 facade 新操作 | ⬜ 未接线 |
+
+---
+
+## 3. 下一步（按风险从低到高）
+
+1. **HTTP API**（约 150 行）：`GET /api/knowledge/wiki/pages`、`GET /api/knowledge/wiki/pages/:slug`、`POST /api/knowledge/wiki/:slug/rollback`、`GET /api/knowledge/skills`、`POST /api/knowledge/skills/propose`、`GET /api/knowledge/models`、`POST /api/knowledge/models/assign`。全部走 `WikiSkillService`，不直接碰 SQL。
+2. **`model_calls` 账本表**：在 `runFeatureCall` 包装里写一行（feature/provider/model/route_source/tokens_est/latency/error_class）。
+3. **模型管理二级页**：沿用现有设置页骨架，四块：任务分配 / 可选能力开关 / 能力矩阵 / 用量预算；未配置项必须显示关闭原因。
+4. **评测器**：把真实失败会话转成 10–15 个 case，接 `evolve` 的 `evaluate`；此前只能人工审核（`pending_review`）。
+5. **解析层**：PDF 逐页 / DOCX 合并格 / XLSX 合并格 / PPTX 备注——纯模型无关，可独立验收。
+
+---
+
+## 4. 诚实说明：仓库原有的 4 个失败
+
+在本机（Windows）跑全量套件，有 4 个用例失败：
+
+```
+iCloud synchronization is opt-in…            （calendar-automation）
+workday choices survive reopening…           （calendar-workdays）
+goals persist separately from reports…       （calendar.test）
+order is day-specific, survives reopening…   （calendar.test）
+```
+
+已用 **不包含本轮改动的 HEAD（1691baf）干净 worktree** 复跑同样的用例：**4 个全部同样失败**，错误都是 `EPERM, Permission denied: …\Temp\calendar-*`（Windows 上 `rmSync` 删不掉仍被 SQLite 打开的临时库）。
+结论：**与本轮改动无关**，是 Windows 清理顺序问题（Linux 上删除打开中的文件不报错）。修复方向是让 `t.after` 先 `store.close()` 再 `rm`，或改用 `fs.rmSync(..., { maxRetries: 5 })`。
+
+本轮新增测试的命令与结果：
+
+```
+npx tsc -p tsconfig.json            # 无错误
+node --test test/wiki-skill.test.mjs test/wiki-skill-flow.test.mjs
+ℹ tests 44   ℹ pass 44   ℹ fail 0
+```
