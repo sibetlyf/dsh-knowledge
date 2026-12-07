@@ -1,6 +1,7 @@
 import type { ResolvedConfig } from './config.js'
 import type { KnowledgeProvider } from './provider.js'
 import { usageRecorder } from './recall-usage.js'
+import { formatWikiHits } from './wiki/search.js'
 import {
   formatAutomaticRecall,
   formatMountCatalog,
@@ -125,4 +126,24 @@ function shouldRecall(query: string): boolean {
   const normalized = query.normalize('NFKC').trim().toLocaleLowerCase('zh-CN')
   if (normalized.length < 2) return false
   return !/^(?:你好|您好|嗨|哈喽|hello|hi|hey|谢谢|感谢|ok|okay|好的|在吗)[!！,.，。?？\s]*$/iu.test(normalized)
+}
+
+
+/**
+ * Wiki 自动召回：与知识召回并列的一路。
+ * 失败必须 fail-open（返回空串），不能让一次 wiki 查询把整个召回打断。
+ */
+async function automaticWikiRecall(
+  provider: KnowledgeProvider,
+  query: string,
+  maxChars: number,
+  signal: AbortSignal,
+): Promise<string> {
+  if (provider.searchWiki === undefined) return ''
+  try {
+    const hits = await provider.searchWiki(query, { limit: 3 }, signal)
+    return formatWikiHits(hits, maxChars)
+  } catch {
+    return ''
+  }
 }

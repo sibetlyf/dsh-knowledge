@@ -55,6 +55,9 @@ import type { KnowledgeProvider } from './provider.js'
 import { markdownHash, renderKnowledgeMarkdown } from './documents/markdown.js'
 import { knowledgeDocumentPath } from './documents/path.js'
 import { KnowledgeDocumentStore } from './documents/store.js'
+import { WikiSkillService } from './wiki/service.js'
+import { searchWikiPages, type WikiSearchHit } from './wiki/search.js'
+import type { WikiPageRecord } from './wiki/store.js'
 import { enqueueDocumentProjection } from './documents/projection-queue.js'
 import { applyKnowledgeTextEdits, mergeKnowledgeBodies } from './knowledge-merge.js'
 import { normalizeFinalizationChange } from './document-lifecycle.js'
@@ -1657,6 +1660,45 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.db.prepare('DELETE FROM api_tokens WHERE id = ?').run(id)
   }
 
+  /** Wiki 检索：本地库直接跑加权匹配，远程端不实现（调用方降级）。 */
+  async searchWiki(
+    query: string,
+    options: { kbIds?: string[]; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<WikiSearchHit[]> {
+    signal?.throwIfAborted()
+    const service = this.wikiServiceInstance()
+    const kbIds = options.kbIds
+    const ids = kbIds !== undefined && kbIds.length > 0
+      ? kbIds
+      : (this.db.prepare('SELECT DISTINCT kb_id FROM wiki_pages').all() as SqlRow[]).map(row => String(row.kb_id ?? '')).filter(id => id.length > 0)
+    const pages = ids.flatMap(kbId => service.listWikiPages(kbId))
+    return searchWikiPages(
+      pages.map(page => ({
+        slug: page.slug,
+        kbId: page.kbId,
+        title: page.title,
+        summary: page.summary,
+        contentMd: page.contentMd,
+        status: page.status,
+      })),
+      query,
+      Math.max(1, Math.min(options.limit ?? 5, 20)),
+    )
+  }
+
+  /** 读取单个 Wiki 页（自动召回 / 工具 / 页面共用） */
+  async getWikiPage(slug: string, signal?: AbortSignal): Promise<WikiPageRecord | undefined> {
+    signal?.throwIfAborted()
+    return this.wikiServiceInstance().getWikiPage(slug)
+  }
+
+  private wikiServiceCache: WikiSkillService | undefined
+
+  private wikiServiceInstance(): WikiSkillService {
+    this.wikiServiceCache ??= new WikiSkillService(this.db)
+    return this.wikiServiceCache
+  }
   async close(): Promise<void> {
     if (this.closed) return
     await this.documentsReady

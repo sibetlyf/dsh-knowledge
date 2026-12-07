@@ -1,6 +1,8 @@
 import type {
   KnowledgeDocumentGroup,
 } from './document-groups.js'
+import type { WikiSearchHit } from './wiki/search.js'
+import type { WikiPageRecord } from './wiki/store.js'
 import type {
   CandidateProposal,
   CandidateBatchReviewResult,
@@ -106,4 +108,12 @@ export interface KnowledgeProvider {
   resetExtraction(sourceKey: string, signal?: AbortSignal): Promise<void>
   extractionJob(sourceKey: string, signal?: AbortSignal): Promise<ExtractionJobRecord | undefined>
   close(): Promise<void>
+
+  /**
+   * Wiki 检索（可选能力）。本地提供者实现；远程端未提供时调用方必须能降级。
+   * 返回按相关性排序的命中，不含正文全文，只有摘要与片段。
+   */
+  searchWiki?(query: string, options: { kbIds?: string[]; limit?: number }, signal?: AbortSignal): Promise<WikiSearchHit[]>
+  /** 读取单个 Wiki 页（可选能力） */
+  getWikiPage?(slug: string, signal?: AbortSignal): Promise<WikiPageRecord | undefined>
 }

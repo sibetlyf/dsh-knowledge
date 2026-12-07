@@ -81,3 +81,46 @@ npx tsc -p tsconfig.json            # 无错误
 node --test test/wiki-skill.test.mjs test/wiki-skill-flow.test.mjs
 ℹ tests 44   ℹ pass 44   ℹ fail 0
 ```
+
+---
+
+## 5. 第二轮落地（会话可调用 + Wiki 自动召回）
+
+按"knowledge 也是插件、会话要能自动查知识库和 Wiki"的要求，本轮补了四块：
+
+| 模块 | 文件 | 能力 | 测试 |
+|---|---|---|---|
+| Wiki 检索 | `src/wiki/search.ts` | 中文二元组切分、标题3/摘要2/正文1 加权、非 done 页降权、片段定位、预算裁剪 | `wiki-recall.test.mjs` 6 例 |
+| 自动召回 | `src/recall.ts` | 知识命中之后**并列追加 Wiki 命中**（同一预算，失败 fail-open 不影响知识召回） | 同上（格式化断言） |
+| 提供者能力 | `src/provider.ts` / `src/local-provider.ts` | `searchWiki` / `getWikiPage`（可选方法，远程端可缺失，调用方降级） | 同上（真库集成） |
+| 工具操作 | `src/tools.ts` | `wiki_search` · `wiki_read` · `doc_read` · `doc_apply_edit`（模型可在会话里直接调用） | `wiki-tools.test.mjs` 4 例 |
+| 锚点编辑 | `src/documents/anchored-edit.ts` | 锚点唯一命中才应用，缺失/重复/空串整份拒绝；行级 diff 摘要 | `wiki-recall.test.mjs` 2 例 |
+
+### 关键语义（都已断言）
+
+1. **自动召回是两路并列**：知识条目 + Wiki 页；Wiki 查询失败只返回空串，不影响知识召回。
+2. **会话可以直接调插件**：`wiki_search` → `wiki_read` → `doc_read` → `doc_apply_edit` 构成"查 → 读 → 改"闭环。
+3. **改文件必须带版本**：`doc_apply_edit` 要求 `expectedVersion`；版本不符返回"文档已被修改，请重新读取并合并后保存"（不覆盖）。
+4. **锚点全有或全无**：任一锚点缺失/重复，整份拒绝并明确告知"Nothing was written"。
+
+### 本轮之后的工具清单
+
+`knowledge` 门面从 22 个操作增加到 **26 个**：新增 `wiki_search`、`wiki_read`、`doc_read`、`doc_apply_edit`。
+既有测试 `tool-entry.test.mjs` 的操作数断言已同步（22 → 26）。
+
+### 验证
+
+```
+npx tsc -p tsconfig.json                       # 无错误
+node --test test/wiki-{recall,tools,skill,skill-flow}.test.mjs test/tool-entry.test.mjs \
+            test/retrieval-index.test.mjs test/extraction-search.test.mjs
+ℹ tests 77   ℹ pass 77   ℹ fail 0
+部署入口 import 自检：index/tools/recall/local-provider/wiki* 全部 ok
+```
+
+### 仍未完成（下一轮）
+
+- **编辑器与预览面板**（`EditorAdapter` + `@moraya/core`、`@open-file-viewer/core` 右侧栏）——纯前端，尚未接线。
+- **Office 双向桥**（`office/open`/`accept`）与 `doc_office_bridges` 表。
+- **Wiki 自动入库接线**：`runWikiIngest` 已有引擎，但还没有挂在文档创建/导入之后调用。
+- **技能进化 UI 与评测器**：引擎已备，缺真实验证集与审核面板。

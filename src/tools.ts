@@ -26,6 +26,8 @@ import { documentGroupTools } from './document-group-tools.js'
 import { recallIncidentTool } from './recall-incident-tool.js'
 import { usageRecorder } from './recall-usage.js'
 import { knowledgeEntry } from './tool-entry.js'
+import { applyDocEdits, summarizeDiff } from './documents/anchored-edit.js'
+import { formatWikiHits } from './wiki/search.js'
 import { calendarTools } from './calendar-tools.js'
 import { worklogTools } from './worklog-tools.js'
 import type { JournalRuntime } from './worklog-runtime.js'
@@ -62,6 +64,10 @@ export function registerKnowledgeTools(
   registerKnowledgeNoteReferenceTools(ctx, provider, codec, noteCodec, register)
   for (const tool of worklogTools(readWorklog)) register(tool)
   for (const tool of calendarTools(calendar)) register(tool)
+  register(wikiSearchTool(provider))
+  register(wikiReadTool(provider))
+  register(docReadTool(provider))
+  register(docApplyEditTool(provider))
   ctx.tools.register(knowledgeEntry(operations))
 }
 
@@ -380,4 +386,165 @@ function optionalStringArray(
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > maxItems) throw new Error(`${name} must be an array with at most ${maxItems} items`)
   return value.map((item, index) => requireNonEmptyString(item, `${name}[${index}]`, maxLength))
+}
+
+
+/**
+ * Wiki 检索：会话里"我记得知识库里有一页讲 X"时用它。
+ * 与自动召回共用 provider.searchWiki，因此打分与页面一致。
+ */
+function wikiSearchTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'wiki_search',
+    description: 'Search the knowledge-base Wiki (the structured pages compiled on ingest). Use when you need a topic-level summary rather than a raw snippet; then read the page with wiki_read.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        query: { type: 'string', description: 'Topic or question keywords.' },
+        limit: { type: 'integer', description: 'Maximum pages, default 5, maximum 10.' },
+      },
+      required: ['query'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const args = asRecord(raw)
+      const query = requireNonEmptyString(args.query, 'query', 2000)
+      const limit = optionalInteger(args.limit, 'limit', 1, 10) ?? 5
+      if (provider.searchWiki === undefined) return 'This knowledge provider does not support Wiki search.'
+      const hits = await provider.searchWiki(query, { limit }, exec.signal)
+      if (hits.length === 0) return 'No Wiki page matched. Try knowledge_base_search for raw documents.'
+      return formatWikiHits(hits, 6000)
+    },
+  }
+}
+
+function wikiReadTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'wiki_read',
+    description: 'Read one Wiki page by slug (from wiki_search). Returns its status, citations and Markdown body.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { slug: { type: 'string', description: 'Page slug returned by wiki_search.' } },
+      required: ['slug'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const slug = requireNonEmptyString(asRecord(raw).slug, 'slug', 200)
+      if (provider.getWikiPage === undefined) return 'This knowledge provider does not support Wiki pages.'
+      const page = await provider.getWikiPage(slug, exec.signal)
+      if (page === undefined) return 'No Wiki page with slug "' + slug + '".'
+      const head = ['# ' + page.title, 'slug: ' + page.slug + ' · status: ' + page.status + ' · version(pipeline): ' + page.pipelineVersion]
+      if (page.reason) head.push('note: ' + page.reason)
+      return [...head, '', page.contentMd].join('\n')
+    },
+  }
+}
+
+/** 读一条知识条目（文档的"可编辑正文"就是它），带 version 供后续条件写。 */
+function docReadTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'doc_read',
+    description: 'Read one knowledge document/entry by id, including its editable body and current version. Use the returned version as expectedVersion when calling doc_apply_edit.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { id: { type: 'string', description: 'Knowledge entry id.' } },
+      required: ['id'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const id = requireNonEmptyString(asRecord(raw).id, 'id', 200)
+      const entry = await provider.get(id, exec.signal)
+      if (entry === undefined) return 'No knowledge entry with id "' + id + '".'
+      return [
+        '# ' + entry.title,
+        'id: ' + entry.id + ' · version: ' + entry.version + ' · type: ' + entry.type + ' · status: ' + entry.status,
+        'tags: ' + entry.tags.join(', '),
+        '',
+        entry.body,
+      ].join('\n')
+    },
+  }
+}
+
+/**
+ * 对正文做锚点替换并以版本号做乐观并发。
+ * 锚点必须唯一命中；expectedVersion 不符则拒绝，绝不覆盖别人刚改的内容。
+ */
+function docApplyEditTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'doc_apply_edit',
+    description: 'Apply anchor-based edits to a knowledge entry body. Each edit.target must appear exactly once in the current body. Fails without writing when expectedVersion does not match the current version.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: { type: 'string', description: 'Knowledge entry id (from doc_read).' },
+        expectedVersion: { type: 'integer', description: 'Version returned by doc_read. Required.' },
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              target: { type: 'string', description: 'Exact text that must appear exactly once.' },
+              content: { type: 'string', description: 'Replacement text (empty string deletes).' },
+            },
+            required: ['target', 'content'],
+          },
+        },
+      },
+      required: ['id', 'expectedVersion', 'edits'],
+    },
+    output: textOutput,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const args = asRecord(raw)
+      const id = requireNonEmptyString(args.id, 'id', 200)
+      const expectedVersion = optionalInteger(args.expectedVersion, 'expectedVersion', 1, 1_000_000)
+      if (expectedVersion === undefined) throw new Error('expectedVersion is required')
+      if (!Array.isArray(args.edits) || args.edits.length === 0) throw new Error('edits must be a non-empty array')
+      const edits = args.edits.map((item, index) => {
+        const record = asRecord(item)
+        return {
+          target: requireNonEmptyString(record.target, 'edits[' + index + '].target', 20_000),
+          content: typeof record.content === 'string' ? record.content : (() => { throw new Error('edits[' + index + '].content must be a string') })(),
+        }
+      })
+
+      const entry = await provider.get(id, exec.signal)
+      if (entry === undefined) return 'No knowledge entry with id "' + id + '".'
+      const applied = applyDocEdits(entry.body, edits)
+      if (!applied.ok) {
+        const failed = applied.failed
+        const reason = failed?.reason === 'ambiguous' ? 'appears more than once' : failed?.reason === 'missing' ? 'was not found' : 'was empty'
+        return 'Edit rejected: target #' + ((failed?.index ?? 0) + 1) + ' ' + reason + '. Nothing was written.'
+      }
+      const draft = {
+        knowledgeBaseId: entry.knowledgeBaseId,
+        title: entry.title,
+        body: applied.text,
+        type: entry.type,
+        tags: entry.tags,
+        scope: entry.scope,
+        confidence: entry.confidence,
+      }
+      const updated = await provider.update(id, draft, exec.signal, expectedVersion)
+      return [
+        'Updated "' + updated.title + '" → version ' + updated.version,
+        'diff: ' + summarizeDiff(entry.body, applied.text),
+        'anchors applied: ' + applied.applied,
+      ].join('\n')
+    },
+  }
 }
