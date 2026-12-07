@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="960" viewBox="0 0 1360 960" font-family="'Microsoft YaHei','PingFang SC',Arial,sans-serif">
+  <defs>
+    <marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#4b5563"/></marker>
+    <marker id="ag" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#16a34a"/></marker>
+    <marker id="ap" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#7c3aed"/></marker>
+  </defs>
+  <rect width="1360" height="960" fill="#ffffff"/>
+  <text x="30" y="38" font-size="21" font-weight="700" fill="#111">知识库右侧栏：预览 · 编辑 · AI 协作</text>
+  <text x="30" y="60" font-size="12" fill="#4b5563">看：复用 @open-file-viewer/core　写：复用插件已有编辑器　改：复用 edit-plan + 行级 diff + 版本回滚</text>
+
+  <!-- 右侧栏三态 -->
+  <text x="30" y="94" font-size="13" font-weight="700" fill="#4b7bec">① DSH 右侧栏（三个 tab，同一份文档）</text>
+  <rect x="30" y="104" width="820" height="238" rx="10" fill="#f8faff" stroke="#4b7bec"/>
+
+  <rect x="46" y="120" width="256" height="206" rx="8" fill="#eef4ff" stroke="#4b7bec"/>
+  <text x="60" y="142" font-size="12" font-weight="700" fill="#1e3a8a">预览（只读）</text>
+  <g font-size="10.5" fill="#1e40af">
+    <text x="60" y="164">@open-file-viewer/core 渲染</text>
+    <text x="60" y="182">PDF · Word · Excel · PPT</text>
+    <text x="60" y="200">图片 · 音视频 · 压缩包</text>
+    <text x="60" y="218">脑图 · 3D · CAD · GIS</text>
+    <text x="60" y="242">工具栏：缩放 / 旋转 /</text>
+    <text x="60" y="258">全文搜索 / 下载</text>
+    <text x="60" y="282" fill="#6b7280">字节走 readBytes 分页（2 MiB）</text>
+    <text x="60" y="300" fill="#6b7280">pdfjs 内置，无 CDN 依赖</text>
+  </g>
+
+  <rect x="312" y="120" width="256" height="206" rx="8" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="326" y="142" font-size="12" font-weight="700" fill="#14532d">编辑（Markdown）</text>
+  <g font-size="10.5" fill="#166534">
+    <text x="326" y="164">三种模式：可视 / 源码 / 分栏</text>
+    <text x="326" y="182">复用 createMarkdownEditor</text>
+    <text x="326" y="200">脏标记 · ⌘S · 自动保存(默认关)</text>
+    <text x="326" y="218">保存：PUT text + If-Match</text>
+    <text x="326" y="242">冲突：版本不匹配 → 409</text>
+    <text x="326" y="260">版本链：knowledge_versions</text>
+    <text x="326" y="284" fill="#6b7280">只有文本类可编辑；</text>
+    <text x="326" y="300" fill="#6b7280">二进制一律只读（UI 明示）</text>
+  </g>
+
+  <rect x="578" y="120" width="256" height="206" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+  <text x="592" y="142" font-size="12" font-weight="700" fill="#4c1d95">AI 协作（人机）</text>
+  <g font-size="10.5" fill="#5b21b6">
+    <text x="592" y="164">选区上下文 + 指令输入</text>
+    <text x="592" y="182">流式输出（可中断）</text>
+    <text x="592" y="200">行级 diff（+绿 / −红）</text>
+    <text x="592" y="218">动作：替换 / 插入 / 追加 / 复制</text>
+    <text x="592" y="236">接受 → 新版本；放弃 → 归档</text>
+    <text x="592" y="260">锚点不唯一 → 禁止应用</text>
+    <text x="592" y="284" fill="#6b7280">参考 moraya：流式侧栏 +</text>
+    <text x="592" y="300" fill="#6b7280">插入/替换/复制四件套</text>
+  </g>
+
+  <!-- 协议层 -->
+  <text x="30" y="382" font-size="13" font-weight="700" fill="#0f766e">② 协议（插件自己的 HTTP 前缀 /knowledge-api/v1）</text>
+  <rect x="30" y="392" width="820" height="154" rx="9" fill="#ecfdf5" stroke="#0f766e"/>
+  <g font-size="10.5" fill="#064e3b">
+    <text x="46" y="414">GET  /docs/:id            元数据（标题/类型/版本/大小/可编辑/mime）</text>
+    <text x="46" y="434">GET  /docs/:id/raw        原始字节，支持 Range（分页读）</text>
+    <text x="46" y="454">GET  /docs/:id/text       文本 + version（ETag）</text>
+    <text x="46" y="474">PUT  /docs/:id/text       保存，必须带 If-Match: version（不等→409）</text>
+    <text x="46" y="494">POST /ai/edits            生成建议（SSE 流式）→ proposal{edits, preview, diff, hash}</text>
+    <text x="46" y="514">POST /ai/edits/:hash/apply  落地：replace / insert / append → 新版本</text>
+    <text x="46" y="534" fill="#0f766e">GET  /docs/:id/versions · POST /docs/:id/restore（人工与 AI 共用版本链）</text>
+  </g>
+
+  <!-- 存储层 -->
+  <text x="30" y="590" font-size="13" font-weight="700" fill="#b45309">③ 存储与执行（只留一个写入口）</text>
+  <rect x="30" y="600" width="820" height="126" rx="9" fill="#fffbeb" stroke="#d97706"/>
+  <g font-size="10.5" fill="#78350f">
+    <text x="46" y="622">KnowledgeDocumentStore.writeDocument / updateDocument（原子写 + manifest）</text>
+    <text x="46" y="642">planNoteContentUpdate：锚点全命中才应用（全有或全无），返回 preview + locations</text>
+    <text x="46" y="662">createLineDiff / createReviewChange：行级 diff 与审核视图（复用现有实现）</text>
+    <text x="46" y="682">schema v17：doc_edit_proposals（建议去重/续审）+ doc_edit_audit（谁改的、什么模型）</text>
+    <text x="46" y="704" fill="#92400e">AI 不能绕开这个入口；一律 docId 寻址，禁止任意路径读写</text>
+  </g>
+
+  <!-- 右：护栏与分期 -->
+  <text x="884" y="94" font-size="13" font-weight="700" fill="#c0392b">④ 护栏</text>
+  <rect x="884" y="104" width="446" height="238" rx="9" fill="#fdecea" stroke="#c0392b"/>
+  <g font-size="10.5" fill="#5a1410">
+    <text x="900" y="126" font-weight="700">路径</text>
+    <text x="916" y="144">仅知识库目录与制品 blobs；resolve 后前缀校验，防 ../</text>
+    <text x="900" y="170" font-weight="700">可编辑白名单</text>
+    <text x="916" y="188">md / txt / json / yaml / toml / csv / 代码；二进制 PUT → 403</text>
+    <text x="900" y="214" font-weight="700">大小与并发</text>
+    <text x="916" y="232">预览 2 MiB 分页；编辑 &gt;2 MiB 只读；If-Match 防覆盖</text>
+    <text x="900" y="258" font-weight="700">敏感与出网</text>
+    <text x="916" y="276">secret 内容禁止出网；协作栏调用记 token 账本</text>
+    <text x="900" y="302" font-weight="700">AI 失败语义</text>
+    <text x="916" y="320">模型不可用/欠费要显示具体原因，不静默失败</text>
+    <text x="900" y="338">不改宿主、不接管文件树（那是 better-sidebar 的地盘）</text>
+  </g>
+
+  <text x="884" y="382" font-size="13" font-weight="700" fill="#111">⑤ 分期</text>
+  <g font-size="10.5">
+    <rect x="884" y="392" width="446" height="52" rx="7" fill="#eef4ff" stroke="#4b7bec"/>
+    <text x="898" y="412" font-weight="700" fill="#1e3a8a">P0 预览</text>
+    <text x="898" y="430" fill="#1e40af">右侧栏 tab + core 接入 + /docs/:id/raw（Range）；20 种格式不白屏</text>
+
+    <rect x="884" y="452" width="446" height="52" rx="7" fill="#f0fdf4" stroke="#16a34a"/>
+    <text x="898" y="472" font-weight="700" fill="#14532d">P1 编辑</text>
+    <text x="898" y="490" fill="#166534">三态 + PUT text（If-Match）+ 版本列表/回滚；并发保存 409</text>
+
+    <rect x="884" y="512" width="446" height="52" rx="7" fill="#f5f3ff" stroke="#7c3aed"/>
+    <text x="898" y="532" font-weight="700" fill="#4c1d95">P2 AI 协作栏</text>
+    <text x="898" y="550" fill="#5b21b6">SSE 建议 + diff + apply/undo + 审计；冲突与锚点不唯一都拒绝</text>
+
+    <rect x="884" y="572" width="446" height="52" rx="7" fill="#fff7ed" stroke="#c2410c"/>
+    <text x="898" y="592" font-weight="700" fill="#7c2d12">P3 Office 深度</text>
+    <text x="898" y="610" fill="#9a3412">Excel 多 sheet、表格→Markdown、PPT 备注；结构无损</text>
+
+    <rect x="884" y="632" width="446" height="52" rx="7" fill="#f9fafb" stroke="#9ca3af"/>
+    <text x="898" y="652" font-weight="700" fill="#374151">P4 打磨</text>
+    <text x="898" y="670" fill="#4b5563">自动保存、大纲、查找替换、快捷键、暗色主题对齐</text>
+  </g>
+
+  <!-- 底部：参考与取舍 -->
+  <rect x="30" y="756" width="1300" height="120" rx="9" fill="#f9fafb" stroke="#9ca3af"/>
+  <text x="46" y="780" font-size="12" font-weight="700" fill="#111">参考仓库各自贡献了什么</text>
+  <g font-size="11" fill="#374151">
+    <text x="46" y="804">dsh-open-file-viewer：右侧栏 tab 注册（sidebarRightTabs + slots）、dsh-resource 认领、@open-file-viewer/core 0.1.49、readBytes 2 MiB 分页 —— 只取"看"的引擎与挂载方式。</text>
+    <text x="46" y="826">moraya：三态编辑（可视/源码/分栏）、流式 AI 侧栏的"插入/替换/复制/追加"四件套、每库一份行为规则文件 —— 取交互范式，不搬 Svelte 单体与 Typst。</text>
+    <text x="46" y="848">solomd：文档是"可被 agent 改的对象"，改动必须留痕可回滚 —— 落到 doc_edit_audit + 版本链。</text>
+    <text x="46" y="870" fill="#6b7280">明确不做：Office 在线编辑（交给宿主 Univer 插件）、浏览器内 Typst 编译、接管 DSH 文件树。</text>
+  </g>
+
+  <!-- 箭头 -->
+  <g stroke="#4b5563" stroke-width="1.3" fill="none" marker-end="url(#a)">
+    <path d="M174,342 L174,392"/><path d="M440,342 L440,392"/><path d="M600,342 L600,392"/>
+    <path d="M440,546 L440,600"/>
+  </g>
+  <g stroke="#16a34a" stroke-width="1.3" fill="none" marker-end="url(#ag)">
+    <path d="M174,726 L174,756"/>
+  </g>
+</svg>
