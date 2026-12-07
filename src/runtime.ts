@@ -78,6 +78,25 @@ export type StreamChunkLike =
   | { type: 'finish'; reason: { kind: string; failure?: { message?: string; code?: string } } }
   | { type: string }
 
+/** 工具声明（与 DSH `GenerateOptions.tools` 对齐，供技能提案等可调用工具的链路使用） */
+export interface ToolSchemaLike {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+/** 保留了发生过的工具声明历史（DSH 的 toolHistory 语义，插件侧只透传） */
+export interface ToolHistoryLike {
+  readonly tools: readonly ToolSchemaLike[]
+  readonly updates: readonly unknown[]
+}
+
+/**
+ * 与 DSH `@deepseek-ai/dsh-llm` 的 `GenerateOptions` 对齐的最小垫片。
+ *
+ * 注意：字段缺失会让新能力（tools / stop / 图片附件）无法透传，
+ * `test/model-boundary.test.mjs` 会断言这里覆盖了 DSH 的关键字段，防止再次落后。
+ */
 export interface GenerateOptionsLike {
   provider: string
   model: string
@@ -86,6 +105,12 @@ export interface GenerateOptionsLike {
   maxTokens?: number
   temperature?: number
   reasoningEffort?: 'low' | 'medium' | 'high'
+  /** 工具声明：适配器映射到 provider 的 tools 字段 */
+  tools?: readonly ToolSchemaLike[]
+  /** 已发生的工具声明历史（仅透传，插件不解释） */
+  toolHistory?: ToolHistoryLike
+  /** 停止序列 */
+  stop?: readonly string[]
   signal?: AbortSignal
   sessionId?: string
 }
@@ -93,8 +118,8 @@ export interface GenerateOptionsLike {
 export interface LlmLike {
   stream(options: GenerateOptionsLike): AsyncIterable<StreamChunkLike>
   listProviders(): Array<{ id: string; name: string }>
-  listModels(provider: string): Promise<Array<{ provider: string; id: string; name: string; description?: string }>>
-  resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<{ provider: string; id: string; name: string }>
+  listModels(provider: string): Promise<Array<{ provider: string; id: string; name: string; description?: string; inputModalities?: readonly string[]; contextWindow?: number; maxTokens?: number }>>
+  resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<{ provider: string; id: string; name: string; inputModalities?: readonly string[] }>
 }
 
 export interface WebServerLike {

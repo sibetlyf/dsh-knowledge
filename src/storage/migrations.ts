@@ -1,12 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { NoteStore } from '../notes/store.js'
 import { DEFAULT_KNOWLEDGE_BASE_ID, nowIso } from '../domain.js'
+import { WikiStore } from '../wiki/store.js'
+import { SkillStore } from '../skills/store.js'
+import { CapabilityCache } from '../models/capability.js'
+
 type SqlRow = Record<string, unknown>
 
 /** Versioned upgrades preserve the provider's database and transaction boundaries. */
 export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): void {
   let version = Number((db.prepare('PRAGMA user_version').get() as SqlRow).user_version ?? 0)
-  if (version > 15) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
+  if (version > 16) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
   if (version === 0) db.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE knowledge_entries (
@@ -301,6 +305,23 @@ export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): vo
   // Clear only that exact placeholder so existing user-authored descriptions stay untouched.
   db.prepare("UPDATE knowledge_bases SET description='' WHERE id=? AND description=?")
     .run(DEFAULT_KNOWLEDGE_BASE_ID, '由 0.2 版本迁移的知识。')
+
+  if (version <= 15) {
+    // v16：自动 Wiki / 技能库 / 模型能力位图。
+    // 表结构由各自 store 的构造器负责（CREATE TABLE IF NOT EXISTS），迁移只建表并推进版本号，
+    // 因此重复执行为幂等；任一建表失败整事务回滚，不会留下半个 schema。
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      new WikiStore(db)
+      new SkillStore(db)
+      new CapabilityCache(db)
+      db.exec('PRAGMA user_version = 16; COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    version = 16
+  }
 }
 
 function backfillLegacyNoteReferences(db: DatabaseSync, notes: NoteStore): void {
