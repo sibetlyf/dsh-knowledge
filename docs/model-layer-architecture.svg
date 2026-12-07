@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="900" viewBox="0 0 1320 900" font-family="'Microsoft YaHei','PingFang SC',Arial,sans-serif">
+  <defs>
+    <marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#4b5563"/></marker>
+  </defs>
+  <rect width="1320" height="900" fill="#ffffff"/>
+  <text x="32" y="38" font-size="21" font-weight="700" fill="#111">dsh-knowledge 模型层设计：路由 → 能力探测 → 预算 → 调用 → 账本</text>
+  <text x="32" y="60" font-size="12" fill="#4b5563">每个 AI 功能（extract / embed / rerank / wiki / skill / judge / ocr）只声明 feature，不自己传 model</text>
+
+  <!-- 左：功能 -->
+  <text x="32" y="96" font-size="12.5" font-weight="700" fill="#4b7bec">① 功能声明（feature）</text>
+  <g>
+    <rect x="32" y="106" width="150" height="34" rx="6" fill="#eef4ff" stroke="#4b7bec"/><text x="46" y="128" font-size="11.5" fill="#123">extract 知识抽取</text>
+    <rect x="32" y="146" width="150" height="34" rx="6" fill="#eef4ff" stroke="#4b7bec"/><text x="46" y="168" font-size="11.5" fill="#123">embed 向量化</text>
+    <rect x="32" y="186" width="150" height="34" rx="6" fill="#eef4ff" stroke="#4b7bec"/><text x="46" y="208" font-size="11.5" fill="#123">rerank 重排</text>
+    <rect x="32" y="226" width="150" height="34" rx="6" fill="#eef4ff" stroke="#4b7bec"/><text x="46" y="248" font-size="11.5" fill="#123">wiki 编译</text>
+    <rect x="32" y="266" width="150" height="34" rx="6" fill="#eef4ff" stroke="#4b7bec"/><text x="46" y="288" font-size="11.5" fill="#123">skill-propose 提案</text>
+    <rect x="32" y="306" width="150" height="34" rx="6" fill="#fef3c7" stroke="#d97706"/><text x="46" y="328" font-size="11.5" fill="#78350f">judge 评判（独立）</text>
+    <rect x="32" y="346" width="150" height="34" rx="6" fill="#f3f4f6" stroke="#9ca3af" stroke-dasharray="4 3"/><text x="46" y="368" font-size="11.5" fill="#374151">ocr 视觉（暂不可用）</text>
+  </g>
+
+  <!-- 路由 -->
+  <text x="212" y="96" font-size="12.5" font-weight="700" fill="#0f766e">② resolveFeatureRoute()</text>
+  <rect x="212" y="106" width="252" height="274" rx="8" fill="#ecfdf5" stroke="#0f766e"/>
+  <g font-size="11" fill="#064e3b">
+    <text x="226" y="128">优先级（高→低）：</text>
+    <text x="226" y="150">1. config.features[feature]</text>
+    <text x="226" y="170">2. mount.base.writeback*</text>
+    <text x="226" y="190">3. sessionRoute(agent.session)</text>
+    <text x="226" y="210">4. config.extraction*（兼容）</text>
+    <text x="226" y="230">5. defaultRoute()</text>
+    <text x="226" y="258" fill="#0f766e">每次都记 route_source</text>
+    <text x="226" y="278" fill="#0f766e">judge 不继承 extract</text>
+    <text x="226" y="298" fill="#0f766e">embed/rerank 缺省 → fts-only</text>
+    <text x="226" y="322" fill="#7a4b00">读：</text>
+    <text x="226" y="340" fill="#7a4b00">llm.listProviders</text>
+    <text x="226" y="356" fill="#7a4b00">llm.listModels / resolveModelInfo</text>
+  </g>
+
+  <!-- 能力探测 -->
+  <text x="492" y="96" font-size="12.5" font-weight="700" fill="#b45309">③ 能力探测 + 参数降级</text>
+  <rect x="492" y="106" width="270" height="274" rx="8" fill="#fffbeb" stroke="#d97706"/>
+  <g font-size="11" fill="#78350f">
+    <text x="506" y="128">尝试序列（首个成功即停）：</text>
+    <text x="520" y="150">full（含 reasoning/temperature）</text>
+    <text x="520" y="170">minusReasoning</text>
+    <text x="520" y="190">minusTemperature</text>
+    <text x="520" y="210">minusMaxTokens</text>
+    <text x="506" y="238">失败分类：</text>
+    <text x="520" y="258">unsupported_param → 置位并继续</text>
+    <text x="520" y="278">rate_limit → 退避重试</text>
+    <text x="520" y="298">account → 立即停并提示用户</text>
+    <text x="520" y="318">timeout → 重试 1 次</text>
+    <text x="520" y="338">empty / json_invalid → 修复 1 次</text>
+    <text x="506" y="362" fill="#92400e">能力位图缓存 7 天；一次成功即写回</text>
+  </g>
+
+  <!-- 预算 -->
+  <text x="790" y="96" font-size="12.5" font-weight="700" fill="#7c3aed">④ 预算（按功能，不按全局）</text>
+  <rect x="790" y="106" width="238" height="274" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+  <g font-size="11" fill="#4c1d95">
+    <text x="804" y="128">单次 maxTokens：</text>
+    <text x="818" y="148">extract 1200 / wiki 2400</text>
+    <text x="818" y="166">skill-propose 3000 / judge 600</text>
+    <text x="804" y="192">单轮调用：≤6 次</text>
+    <text x="804" y="212">每日：每 KB 可配（默认 300k）</text>
+    <text x="804" y="232">并发：全局 ≤2</text>
+    <text x="804" y="258">超限行为：</text>
+    <text x="818" y="278">只保留 extract</text>
+    <text x="818" y="296">wiki/skill 暂停并排队</text>
+    <text x="818" y="314">UI 明示降级原因</text>
+    <text x="804" y="340" fill="#5b21b6">token 只能估算：</text>
+    <text x="818" y="358" fill="#5b21b6">中文×0.6 / 英文÷4，字段带 _est</text>
+  </g>
+
+  <!-- 调用 -->
+  <text x="1056" y="96" font-size="12.5" font-weight="700" fill="#16a085">⑤ ctx.llm.stream</text>
+  <rect x="1056" y="106" width="232" height="150" rx="8" fill="#e8f6f3" stroke="#16a085"/>
+  <g font-size="10.5" fill="#053">
+    <text x="1068" y="128">provider · model</text>
+    <text x="1068" y="146">messages · system</text>
+    <text x="1068" y="164">maxTokens · temperature</text>
+    <text x="1068" y="182">reasoningEffort: low|medium|high</text>
+    <text x="1068" y="200">signal · sessionId</text>
+    <text x="1068" y="224" fill="#0f766e">没有 tools / 没有 image /</text>
+    <text x="1068" y="240" fill="#0f766e">没有 embed / 没有 rerank</text>
+  </g>
+  <rect x="1056" y="270" width="232" height="110" rx="8" fill="#fdecea" stroke="#c0392b"/>
+  <g font-size="10.5" fill="#5a1410">
+    <text x="1068" y="292" font-weight="700">本方案的替代路径</text>
+    <text x="1068" y="312">embed/rerank → provider.http 或本地 ONNX</text>
+    <text x="1068" y="330">视觉 OCR → 本地 tesseract/onnx（先不接 VLM）</text>
+    <text x="1068" y="348">ReAct → JSON 协议 + 白名单 + 修复重试</text>
+    <text x="1068" y="366">全部不可用 → FTS5 并标注 semantic:false</text>
+  </g>
+
+  <!-- 账本 -->
+  <text x="32" y="428" font-size="12.5" font-weight="700" fill="#c2410c">⑥ 账本 model_calls（每次调用一行，可回答“谁提炼的”）</text>
+  <rect x="32" y="438" width="1256" height="66" rx="8" fill="#fff7ed" stroke="#c2410c"/>
+  <text x="46" y="462" font-size="11" fill="#7c2d12">id · kb_id · feature · provider · model · route_source · prompt_hash · tokens_in_est · tokens_out_est · latency_ms · finish_reason · error_class · created_at</text>
+  <text x="46" y="486" font-size="11" fill="#9a3412">error_class ∈ unsupported_param | rate_limit | account | timeout | empty_output | json_invalid | context_overflow  → 面板聚合，欠费/限流一眼可见</text>
+
+  <!-- 阶段 -->
+  <text x="32" y="548" font-size="12.5" font-weight="700" fill="#111">⑦ 分期（模型风险前置）</text>
+  <g font-size="11">
+    <rect x="32" y="560" width="238" height="74" rx="7" fill="#fef3c7" stroke="#d97706"/>
+    <text x="44" y="580" font-weight="700" fill="#78350f">P0 模型层（先做）</text>
+    <text x="44" y="600" fill="#92400e">路由 + 能力探测 + 账本</text>
+    <text x="44" y="618" fill="#92400e">只接 extract，验降级链路</text>
+
+    <rect x="286" y="560" width="238" height="74" rx="7" fill="#dcfce7" stroke="#16a34a"/>
+    <text x="298" y="580" font-weight="700" fill="#14532d">P1 解析 + 分块</text>
+    <text x="298" y="600" fill="#166534">纯模型无关，可离线验证</text>
+    <text x="298" y="618" fill="#166534">检索先 FTS5，向量表预留</text>
+
+    <rect x="540" y="560" width="238" height="74" rx="7" fill="#eef4ff" stroke="#4b7bec"/>
+    <text x="552" y="580" font-weight="700" fill="#1e3a8a">P2 embed/rerank</text>
+    <text x="552" y="600" fill="#1e40af">provider.http 或本地 ONNX</text>
+    <text x="552" y="618" fill="#1e40af">混合检索 + 评测脚本</text>
+
+    <rect x="794" y="560" width="238" height="74" rx="7" fill="#f5f3ff" stroke="#7c3aed"/>
+    <text x="806" y="580" font-weight="700" fill="#4c1d95">P3 Auto-Wiki</text>
+    <text x="806" y="600" fill="#5b21b6">Map-Reduce + token 预算</text>
+    <text x="806" y="618" fill="#5b21b6">未配模型则跳过并标注</text>
+
+    <rect x="1048" y="560" width="240" height="74" rx="7" fill="#fdecea" stroke="#c0392b"/>
+    <text x="1060" y="580" font-weight="700" fill="#7f1d1d">P4 技能自进化</text>
+    <text x="1060" y="600" fill="#991b1b">先人审草稿，再开自动</text>
+    <text x="1060" y="618" fill="#991b1b">judge 独立路由 + 双轨门控</text>
+  </g>
+
+  <!-- 门控细节 -->
+  <text x="32" y="678" font-size="12.5" font-weight="700" fill="#111">⑧ 门控阈值（避免噪声接受）</text>
+  <rect x="32" y="688" width="1256" height="86" rx="8" fill="#f9fafb" stroke="#9ca3af"/>
+  <g font-size="11" fill="#374151">
+    <text x="46" y="710">验证集 ≥10 case（脱敏真实会话）+ 保护集零回归；judge 独立路由、temperature 0、prompt_hash 与 model 版本入账本</text>
+    <text x="46" y="732">Δ = rVal − rBest：Δ ≥ 0.05 且零回归 → 自动接受；0 &lt; Δ &lt; 0.05 → pending_review（人工）；Δ ≤ 0 → 拒绝</text>
+    <text x="46" y="754">被拒提案写 skill-impact.md（含 diff hash），Proposer 必须先读它；同 diff hash 重复提案直接丢弃</text>
+  </g>
+
+  <text x="32" y="810" font-size="12" font-weight="700" fill="#111">⑨ 三条硬红线</text>
+  <g font-size="11.5" fill="#7f1d1d">
+    <text x="46" y="832">① 出网前按 sensitivity 过滤，secret 永不外发；文档内容只当数据，不当指令（防提示注入）</text>
+    <text x="46" y="852">② 模型不可用/未配置时，功能必须降级且可见（FTS5 / 跳过 wiki / 不自动门控），不许假装成功</text>
+    <text x="46" y="872">③ 换 embedding 模型 = 新世代（vec 表 + dim + 元数据），查询遇跨世代直接报错，不做静默混用</text>
+  </g>
+</svg>
