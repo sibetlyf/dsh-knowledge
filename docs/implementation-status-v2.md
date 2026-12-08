@@ -168,3 +168,36 @@ node --test test/wiki-*.test.mjs test/tool-entry.test.mjs test/retrieval-index.t
 | `wiki_build`（单篇/批量、会话模型）/ `wiki_search` / `wiki_read` | **Office 双向桥**（`office/open`/`accept`，需宿主 Univer 面板） |
 | `doc_read` / `doc_apply_edit`（锚点 + 版本 + 冲突拒绝） | 技能进化审核面板与真实评测集 |
 | 技能引擎（schema/propose/gate/store/evolve）与 v16/v17 表 | 自动触发：文档写入后**自动**调 wiki（当前需显式 `wiki_build`，或由 agent 在会话里发起） |
+
+---
+
+## 7. 第四轮：文件工作区（预览 / 编辑 / AI 改写）
+
+| 能力 | 落点 | 说明 |
+|---|---|---|
+| 文档读取 | GET /docs/:id/text | 返回正文 + version + editable |
+| 文档保存 | PUT /docs/:id/text | 必须带 expectedVersion；冲突映射为 409（不覆盖） |
+| AI 改写提案 | POST /docs/:id/ai-edit | 必须给选区；只出提案不落盘；返回 before/after/preview/diff/baseVersion |
+| 文件工作区 UI | web/app.js + web/styles.css | 导航新增「文件预览与编辑」：左列目录、右侧三态（预览/编辑/分栏）、顶部 AI 改写条、提案 diff 与"应用到正文→保存" |
+
+### 安全语义（已测）
+
+1. 保存与 AI 落地都走同一个 PUT，AI 不能绕过版本校验；
+2. 选区必须唯一命中，否则 409 并说明"选区与正文不一致 / 出现多次"；
+3. 没有模型路由时返回 409，提示去知识库设 writeback 模型或显式指定；
+4. 提案阶段不写盘（测试断言读回仍是旧版本）。
+
+### 验收
+
+```
+npm run build                                  → 0
+node --test docs-http wiki-http wiki-build wiki-recall wiki-tools
+           wiki-skill wiki-skill-flow tool-entry api-permissions management-api
+ℹ tests 74   ℹ pass 74   ℹ fail 0
+```
+
+### 仍未完成（明确）
+
+- Office 预览/编辑：需要接宿主 Univer 面板（插件内无法自渲染 OOXML）；插件侧只能做"提取的 Markdown 投影"预览。
+- PDF / 图片 / 压缩包预览：需引入 @open-file-viewer/core（浏览器包，必须 bundling 进客户端资源）。
+- 富文本 WYSIWYG 编辑：当前是 Markdown 源码 + 渲染预览；下一步接 @moraya/core 或复用宿主 DshKnowledgeNoteEditor。
