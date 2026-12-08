@@ -149,7 +149,7 @@ const state = {
 let scrollRestoreFrame = 0
 const skillState = { skills: [], proposals: [], message: '', loading: false }
 const fileState = {
-  documents: [], artifacts: [], artifactPreview: null, current: null, text: '', version: 0, dirty: false,
+  documents: [], artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', baseId: '',
   message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
 }
@@ -1515,6 +1515,8 @@ async function loadFilesView(signal) {
 async function openFileDocument(id) {
   fileState.message = ''
   fileState.proposal = null
+  fileState.notePreview = null
+  fileState.artifactPreview = null
   try {
     const data = await api(`docs/${encodeURIComponent(id)}/text`)
     fileState.current = { id: data.id, title: data.title }
@@ -1685,6 +1687,7 @@ async function openArtifactPreview(artifact) {
       loadOpenFile(),
       binaryRequest(`artifacts/${encodeURIComponent(artifact.id)}/raw`, { responseType: 'blob' }),
     ])
+    fileState.notePreview = null
     fileState.artifactPreview = { artifact, blob, runtime }
     fileState.message = ''
   } catch (error) {
@@ -1692,6 +1695,36 @@ async function openArtifactPreview(artifact) {
     fileState.message = error?.message || '预览失败'
   }
   renderShell()
+}
+
+/** 笔记里的二进制文件也进入统一文件工作区，不再停留在笔记的“不能编辑”页。 */
+async function openNoteFileInFiles(node) {
+  try {
+    if (!document.querySelector('link[data-knowledge-open-file]')) {
+      const link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = './open-file.css'
+      link.setAttribute('data-knowledge-open-file', '')
+      document.head.appendChild(link)
+    }
+    const [runtime, blob] = await Promise.all([
+      loadOpenFile(),
+      binaryRequest(`notes/${encodeURIComponent(node.id)}/content`, {
+        responseType: 'blob',
+        accept: node.mediaType || 'application/octet-stream',
+      }),
+    ])
+    await navigate('files')
+    fileState.artifactPreview = null
+    fileState.current = null
+    fileState.notePreview = { node, blob, runtime }
+    fileState.message = ''
+    renderShell()
+  } catch (error) {
+    fileState.notePreview = null
+    showToast(error?.message || '打开文件失败', 'error')
+    renderShell()
+  }
 }
 
 
@@ -1874,6 +1907,43 @@ function renderFiles() {
       element('div', {}, element('span', { class: 'file-section-label' }, '文件'), element('strong', {}, `${fileState.documents.length} 篇文档`)),
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
     documentList, artifactList)
+
+  if (fileState.notePreview !== null) {
+    const { node, blob } = fileState.notePreview
+    const previewHost = element('div', { class: 'file-artifact-preview', 'data-note-file': node.id })
+    window.requestAnimationFrame(() => {
+      if (!previewHost.isConnected || fileState.notePreview === null) return
+      previewHost.replaceChildren()
+      try {
+        window.DshKnowledgeOpenFile.render({ container: previewHost, data: blob, name: node.name })
+      } catch (error) {
+        previewHost.replaceChildren(element('p', { class: 'empty-hint' }, error?.message || '这个格式暂时预览不了，可下载查看。'))
+      }
+    })
+    return element('div', { class: 'wiki-workspace' },
+      element('header', { class: 'wiki-toolbar' },
+        element('div', { class: 'wiki-toolbar-title' }, node.name),
+        element('div', { class: 'wiki-toolbar-actions' },
+          fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
+          actionButton('下载', () => {
+            const url = URL.createObjectURL(blob)
+            const link = document.createElement('a')
+            link.href = url
+            link.download = node.name
+            link.click()
+            window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+          }, 'ghost small'),
+          actionButton('返回文件列表', () => { fileState.notePreview = null; renderShell() }, 'ghost small'))),
+      element('div', { class: 'files-layout' }, list,
+        element('section', { class: 'wiki-detail' },
+          element('header', { class: 'file-document-head' },
+            element('h2', {}, node.name),
+            element('p', { class: 'file-section-label' }, node.mediaType || '文件预览')),
+          previewHost),
+        element('aside', { class: 'collab-panel', 'aria-label': '文件预览说明' },
+          element('header', { class: 'collab-head' }, element('strong', {}, '文件预览')),
+          element('p', { class: 'empty-hint' }, '该文件已自动进入文件预览与编辑工作区。Office 文件可下载后使用本地应用或宿主 Univer 编辑，再把新版本上传回知识库。'))))
+  }
 
   if (fileState.current === null) {
     return element('div', { class: 'wiki-workspace' },
@@ -3879,6 +3949,7 @@ function renderNoteFile(node) {
       element('h2', {}, node.name),
       element('p', {}, '该格式不能在浏览器中直接编辑，可以下载后使用本地应用打开。'),
       noteDownloadButton(node, 'primary small', '下载文件'),
+      actionButton('在文件预览与编辑中打开', () => { void openNoteFileInFiles(node) }, 'small'),
     )
   }
   return element('main', { class: 'notes-content is-file' },
@@ -3959,6 +4030,10 @@ async function selectNoteNode(node, options = {}) {
   if (node.editable) void loadMarkdownNoteEditor().catch(() => {})
   if (state.notes.titleDirty || state.notes.renaming) return showToast('请先保存标题；若要放弃标题修改，请在标题中按 Escape。', 'error')
   if (state.notes.dirty && !await saveNoteDocument()) return
+  if (node.kind !== 'folder' && !node.editable && noteFilePreviewKind(node) === 'unavailable') {
+    await openNoteFileInFiles(node)
+    return
+  }
   const request = ++noteSelectionRequest
   releaseNoteAsset()
   state.notes.selectedId = node.id
