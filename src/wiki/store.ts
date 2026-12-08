@@ -8,6 +8,7 @@
  *  · Wiki 失败只影响 wiki 状态，不影响文档本身可检索。
  */
 import type { DatabaseSync } from 'node:sqlite'
+import { wikiTokens } from './search.js'
 import type { WikiDraft, WikiIssue, WikiStatus } from './compile.js'
 
 type Row = Record<string, unknown>
@@ -78,7 +79,49 @@ export class WikiStore {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS wiki_ingest_once ON wiki_ingest_runs(kb_id, document_id, status)
         WHERE status IN ('done','partial','skipped');
+      CREATE VIRTUAL TABLE IF NOT EXISTS wiki_pages_fts USING fts5(
+        slug UNINDEXED,
+        kb_id UNINDEXED,
+        title_tokens,
+        summary_tokens,
+        body_tokens,
+        tokenize = 'unicode61'
+      );
     `)
+    this.ensureSearchIndex()
+  }
+
+  private ensureSearchIndex(): void {
+    const pages = Number((this.db.prepare('SELECT COUNT(*) AS n FROM wiki_pages').get() as Row | undefined)?.n ?? 0)
+    const indexed = Number((this.db.prepare('SELECT COUNT(*) AS n FROM wiki_pages_fts').get() as Row | undefined)?.n ?? 0)
+    if (pages === indexed) return
+    this.db.exec('DELETE FROM wiki_pages_fts')
+    for (const page of this.listAllPages()) this.indexPage(page.slug, page.kbId, page.title, page.summary, page.contentMd)
+  }
+
+  private indexPage(slug: string, kbId: string, title: string, summary: string, body: string): void {
+    this.db.prepare('DELETE FROM wiki_pages_fts WHERE slug=?').run(slug)
+    this.db.prepare('INSERT INTO wiki_pages_fts(slug,kb_id,title_tokens,summary_tokens,body_tokens) VALUES(?,?,?,?,?)')
+      .run(slug, kbId, wikiTokens(title).join(' '), wikiTokens(summary).join(' '), wikiTokens(body).join(' '))
+  }
+
+  /** FTS 只负责缩小候选集；最终打分仍由 wiki/search.ts 的加权规则完成。 */
+  searchSlugs(query: string, kbIds: readonly string[], limit = 30): string[] {
+    const tokens = wikiTokens(query)
+    if (tokens.length === 0) return []
+    const match = tokens.map(token => `"${token.replace(/"/g, '""')}"`).join(' OR ')
+    const ids = [...new Set(kbIds.filter(Boolean))]
+    const sql = ids.length === 0
+      ? 'SELECT slug FROM wiki_pages_fts WHERE wiki_pages_fts MATCH ? ORDER BY bm25(wiki_pages_fts) LIMIT ?'
+      : `SELECT slug FROM wiki_pages_fts WHERE wiki_pages_fts MATCH ? AND kb_id IN (${ids.map(() => '?').join(',')}) ORDER BY bm25(wiki_pages_fts) LIMIT ?`
+    try {
+      const rows = (ids.length === 0
+        ? this.db.prepare(sql).all(match, limit)
+        : this.db.prepare(sql).all(match, ...ids, limit)) as Row[]
+      return rows.map(row => String(row.slug ?? '')).filter(Boolean)
+    } catch {
+      return []
+    }
   }
 
   /** 幂等检查：同一 (kb, document, key) 已 done/partial 就不再跑 */
@@ -161,6 +204,7 @@ export class WikiStore {
     this.db
       .prepare('INSERT INTO wiki_revisions (slug, version, content_md, change_kind, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(input.draft.slug, version, contentMd, input.changeKind ?? (existing ? 'merge' : 'ingest'), nowIso)
+    this.indexPage(input.draft.slug, input.kbId, input.draft.title, input.draft.summary, contentMd)
     return { version }
   }
 
@@ -197,6 +241,8 @@ export class WikiStore {
       .prepare('UPDATE wiki_pages SET content_md=?, updated_at=? WHERE slug=?')
       .run(String(row.content_md ?? ''), this.now().toISOString(), slug)
     if (Number(changed.changes) === 0) return false
+    const page = this.getPage(slug)
+    if (page !== undefined) this.indexPage(page.slug, page.kbId, page.title, page.summary, page.contentMd)
     const last = this.db.prepare('SELECT MAX(version) AS v FROM wiki_revisions WHERE slug=?').get(slug) as Row | undefined
     this.db
       .prepare('INSERT INTO wiki_revisions (slug, version, content_md, change_kind, created_at) VALUES (?, ?, ?, ?, ?)')

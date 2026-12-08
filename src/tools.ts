@@ -67,6 +67,9 @@ export function registerKnowledgeTools(
   for (const tool of calendarTools(calendar)) register(tool)
   register(wikiSearchTool(provider))
   register(wikiReadTool(provider))
+  register(wikiIndexTool(provider))
+  register(wikiSearchTool(provider, 'knowledge_wiki_search'))
+  register(wikiReadTool(provider, 'knowledge_wiki_read'))
   register(docReadTool(provider))
   register(docApplyEditTool(provider))
   register(wikiBuildTool(ctx, provider))
@@ -538,15 +541,32 @@ function skillRollbackTool(provider: KnowledgeProvider): ToolDefinitionLike {
   }
 }
 
-function wikiSearchTool(provider: KnowledgeProvider): ToolDefinitionLike {
+function wikiIndexTool(provider: KnowledgeProvider): ToolDefinitionLike {
   return {
-    name: 'wiki_search',
-    description: 'Search the knowledge-base Wiki (the structured pages compiled on ingest). Use when you need a topic-level summary rather than a raw snippet; then read the page with wiki_read.',
+    name: 'knowledge_wiki_index',
+    description: 'Read the Wiki navigation map for mounted knowledge: one line per page with slug, title and summary. Use this first to see what durable knowledge exists before searching raw documents.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    async execute(_raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      if (provider.wikiIndexMarkdown === undefined) return 'This knowledge provider does not support a Wiki index.'
+      const markdown = provider.wikiIndexMarkdown()
+      return markdown.length > 0 ? markdown.slice(0, 6000) : 'Wiki index is empty. Build Wiki pages first.'
+    },
+  }
+}
+
+function wikiSearchTool(provider: KnowledgeProvider, name = 'wiki_search'): ToolDefinitionLike {
+  return {
+    name,
+    description: 'Search the knowledge-base Wiki (the structured pages compiled on ingest). This is the preferred low-token lookup for rules, architecture, procedures and prior conclusions; read a page with wiki_read.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         query: { type: 'string', description: 'Topic or question keywords.' },
+        knowledgeBaseIds: { type: 'array', items: { type: 'string' }, description: 'Optional mounted knowledge-base ids to search.' },
         limit: { type: 'integer', description: 'Maximum pages, default 5, maximum 10.' },
       },
       required: ['query'],
@@ -558,17 +578,20 @@ function wikiSearchTool(provider: KnowledgeProvider): ToolDefinitionLike {
       const args = asRecord(raw)
       const query = requireNonEmptyString(args.query, 'query', 2000)
       const limit = optionalInteger(args.limit, 'limit', 1, 10) ?? 5
+      const kbIds = Array.isArray(args.knowledgeBaseIds)
+        ? args.knowledgeBaseIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : undefined
       if (provider.searchWiki === undefined) return 'This knowledge provider does not support Wiki search.'
-      const hits = await provider.searchWiki(query, { limit }, exec.signal)
+      const hits = await provider.searchWiki(query, { limit, ...(kbIds === undefined ? {} : { kbIds }) }, exec.signal)
       if (hits.length === 0) return 'No Wiki page matched. Try knowledge_base_search for raw documents.'
       return formatWikiHits(hits, 6000)
     },
   }
 }
 
-function wikiReadTool(provider: KnowledgeProvider): ToolDefinitionLike {
+function wikiReadTool(provider: KnowledgeProvider, name = 'wiki_read'): ToolDefinitionLike {
   return {
-    name: 'wiki_read',
+    name,
     description: 'Read one Wiki page by slug (from wiki_search). Returns its status, citations and Markdown body.',
     parameters: {
       type: 'object',

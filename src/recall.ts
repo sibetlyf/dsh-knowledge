@@ -44,18 +44,30 @@ export function registerKnowledgeRecall(
     try {
       const mounts = await resolveRecallMounts(provider, payload.agent, payload.signal)
       if (mounts.length === 0) return sanitized
-      const searched = await searchMountedKnowledge(
+      const wiki = await automaticWikiRecall(
         provider,
-        payload.agent,
-        mounts,
         query,
-        Math.min(config.autoRecallLimit * 3, 20),
-        codec,
+        mounts.map(mount => mount.knowledgeBaseId),
+        Math.min(1_200, config.recallMaxChars),
         payload.signal,
       )
-      const hits = selectAutomaticRecallHits(searched, config.autoRecallLimit, config.autoRecallMinScore)
+      const remaining = Math.max(0, config.recallMaxChars - wiki.text.length)
+      let rawText = ''
       const included: string[] = []
-      const text = formatAutomaticRecall(hits, config.recallMaxChars, included)
+      if (remaining > 0 && wiki.topScore < 0.75) {
+        const searched = await searchMountedKnowledge(
+          provider,
+          payload.agent,
+          mounts,
+          query,
+          Math.min(config.autoRecallLimit * 3, 20),
+          codec,
+          payload.signal,
+        )
+        const hits = selectAutomaticRecallHits(searched, config.autoRecallLimit, config.autoRecallMinScore)
+        rawText = formatAutomaticRecall(hits, remaining, included)
+      }
+      const text = [wiki.text, rawText].filter(Boolean).join('\n\n')
       if (text.length === 0) return sanitized
       recordUsage('auto', included)
       return { kind: 'enter', messages: [...messages, createRecallMessage(text)] }
@@ -136,14 +148,16 @@ function shouldRecall(query: string): boolean {
 async function automaticWikiRecall(
   provider: KnowledgeProvider,
   query: string,
+  kbIds: readonly string[],
   maxChars: number,
   signal: AbortSignal,
-): Promise<string> {
-  if (provider.searchWiki === undefined) return ''
+): Promise<{ text: string; topScore: number }> {
+  if (provider.searchWiki === undefined) return { text: '', topScore: 0 }
   try {
-    const hits = await provider.searchWiki(query, { limit: 3 }, signal)
-    return formatWikiHits(hits, maxChars)
+    const hits = await provider.searchWiki(query, { kbIds: [...kbIds], limit: 3 }, signal)
+    if (hits.length === 0) return { text: '', topScore: 0 }
+    return { text: formatWikiHits(hits, maxChars), topScore: hits[0]?.score ?? 0 }
   } catch {
-    return ''
+    return { text: '', topScore: 0 }
   }
 }

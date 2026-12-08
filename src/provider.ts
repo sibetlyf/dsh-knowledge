@@ -114,6 +114,8 @@ export interface KnowledgeProvider {
    * 返回按相关性排序的命中，不含正文全文，只有摘要与片段。
    */
   searchWiki?(query: string, options: { kbIds?: string[]; limit?: number }, signal?: AbortSignal): Promise<WikiSearchHit[]>
+  /** Wiki 全局目录 Markdown（index.md）；远程服务没有该能力时省略。 */
+  wikiIndexMarkdown?(): string
   /**
    * 为一篇知识条目构建/更新 Wiki（可选能力）。callModel 由调用方注入，
    * 因此模型路由由上层决定（与 DSH 会话模型一致），提供者只管落库与校验。

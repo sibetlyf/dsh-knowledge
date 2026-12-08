@@ -1568,6 +1568,7 @@ function sendOpaqueFile(
 function sendError(res: ServerResponse, error: unknown): void {
   const status = statusOf(error)
   const message = error instanceof Error ? error.message : 'internal knowledge API error'
+  if (status >= 500) console.error('[dsh-knowledge] internal API failure:', error)
   sendJson(res, status, { error: status >= 500 ? 'internal knowledge API error' : message, code: codeOf(error),
     ...(isRecord(error) && error.code === 'PRIVATE_SHARE_CONFIRMATION_REQUIRED' && typeof error.origin === 'string' ? { origin: error.origin } : {}),
   })

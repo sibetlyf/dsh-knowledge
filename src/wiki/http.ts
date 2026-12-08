@@ -119,7 +119,25 @@ export async function handleWikiHttp(
 
     const maxPages = typeof input.maxPages === 'number' ? input.maxPages : undefined
     const budgetTokens = typeof input.budgetTokens === 'number' ? input.budgetTokens : undefined
-    const result = await deps.provider.buildWikiForEntry(id ?? '', { callModel, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
+    if (id === undefined) {
+      if (kbId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
+      const entries = await deps.provider.list({ knowledgeBaseId: kbId, status: 'active', limit: 20 })
+      if (entries.items.length === 0) return bad(404, `知识库 ${kbId} 没有可编译的文档`)
+      const runs = []
+      for (const item of entries.items) {
+        const result = await deps.provider.buildWikiForEntry(item.id, { callModel, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
+        runs.push({ id: item.id, title: item.title, ...result })
+      }
+      return ok({
+        status: 'batch',
+        pages: runs.reduce((sum, run) => sum + run.pages, 0),
+        tokensEst: runs.reduce((sum, run) => sum + run.tokensEst, 0),
+        runs,
+        provider: route.provider,
+        model: route.model,
+      })
+    }
+    const result = await deps.provider.buildWikiForEntry(id, { callModel, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
     return ok({ ...result, provider: route.provider, model: route.model })
   }
 

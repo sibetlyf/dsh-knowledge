@@ -1866,7 +1866,11 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     const ids = kbIds !== undefined && kbIds.length > 0
       ? kbIds
       : (this.db.prepare('SELECT DISTINCT kb_id FROM wiki_pages').all() as SqlRow[]).map(row => String(row.kb_id ?? '')).filter(id => id.length > 0)
-    const pages = ids.flatMap(kbId => service.listWikiPages(kbId))
+    const limit = Math.max(1, Math.min(options.limit ?? 5, 20))
+    const slugs = service.wiki.searchSlugs(query, ids, Math.max(limit * 6, 30))
+    const pages = slugs.length > 0
+      ? slugs.map(slug => service.getWikiPage(slug)).filter((page): page is WikiPageRecord => page !== undefined)
+      : ids.flatMap(kbId => service.listWikiPages(kbId))
     return searchWikiPages(
       pages.map(page => ({
         slug: page.slug,
@@ -1877,7 +1881,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         status: page.status,
       })),
       query,
-      Math.max(1, Math.min(options.limit ?? 5, 20)),
+      limit,
     )
   }
 
