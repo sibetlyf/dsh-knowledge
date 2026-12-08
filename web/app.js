@@ -1506,8 +1506,7 @@ async function loadFilesView(signal) {
   fileState.loading = true
   fileState.message = ''
   try {
-    await Promise.all([loadMarkdownPreview().catch(() => null), loadChangeReview().catch(() => null)])
-    const data = await api('documents?limit=1000', { signal })
+    const data = await api('documents?index=1&limit=1000', { signal })
     const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
     fileState.documents = documents
     fileState.documentsTotal = Number(data?.total ?? documents.length) || documents.length
