@@ -125,7 +125,7 @@ if (!pageParams.has('citation') && location.pathname.startsWith(`${WEB_PATH.repl
 const initialKnowledgeBaseId = pageParams.get('knowledgeBaseId')?.trim() || ''
 const initialDocumentId = pageParams.get('documentId')?.trim() || ''
 let pendingCitation = pageParams.get('citation')
-const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall', 'files', 'wiki'].includes(pageParams.get('view')) ? pageParams.get('view') : 'entries'
+const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall', 'files', 'wiki', 'settings'].includes(pageParams.get('view')) ? pageParams.get('view') : 'entries'
 const initialNoteId = pageParams.get('noteId')?.trim() || ''
 const mountContext = {
   sessionId: pageParams.get('sessionId')?.trim() || '',
@@ -190,6 +190,9 @@ const state = {
   candidatePage: { nextCursor: '', total: 0, counts: null, loading: false, error: '' },
   candidateBatchRunning: false,
   settings: { writebackPolicy: 'conservative', updatedAt: '' },
+  config: null,
+  configSaving: false,
+  configMessage: '',
   modelCatalog: null,
   settingsSaving: false,
   tokens: [],
@@ -465,6 +468,7 @@ async function navigate(view) {
     if (controller.signal.aborted) return
     if (view === 'skills') await loadSkillsView(controller.signal)
     if (view === 'files') await withTimeout(loadFilesView(controller.signal), 20_000, '文件列表加载超时，请稍后重试')
+    if (view === 'settings') await loadConfigPage(controller.signal)
     if (view === 'wiki') await loadWiki(controller.signal)
     if (view === 'overview') await loadOverview(controller.signal)
     if (view === 'bases') await loadKnowledgeBasesPage(controller.signal)
@@ -1270,6 +1274,7 @@ function renderShell() {
   const titles = {
     overview: ['概览', '知识库运行状态与最近活动'],
     bases: ['知识库与挂载', '管理知识目录，并限定项目与会话的召回和写入范围'],
+  settings: ['插件配置', '未填写的配置项使用 DSH YML；在此保存的项优先'],
     entries: ['知识文档', '在知识目录中阅读、整理和维护 Markdown 文档'],
     recall: ['召回排行', '查看知识使用情况，调整优先级与防踩坑权重'],
     notes: ['笔记文档', '像本地目录一样整理笔记和资料，并按需关联到知识文档'],
@@ -1284,7 +1289,7 @@ function renderShell() {
     tokens: ['访问管理', '管理其他客户端连接中央知识库的权限'],
   }
   const [title, subtitle] = titles[state.view] ?? ['知识库', '知识工作区']
-  const viewIndexes = { overview: '00', notes: '01', shares: '02', entries: '03', recall: '04', candidates: '05', writeback: '06', bases: '07', calendar: '08', worklog: '09', files: '10', skills: '11', wiki: '12', tokens: '13' }
+  const viewIndexes = { overview: '00', notes: '01', shares: '02', entries: '03', recall: '04', candidates: '05', writeback: '06', bases: '07', calendar: '08', worklog: '09', files: '10', skills: '11', wiki: '12', tokens: '13', settings: '14' }
   const nextShell = element('div', {
     class: 'app-shell', 'data-menu-open': String(state.menuOpen),
     'data-view': state.view, 'data-loading': String(state.loading),
@@ -1488,6 +1493,7 @@ function renderSidebar() {
   const navGroups = [
     ['笔记工作区', [['notes', '笔记文档'], ['shares', '已分享']]],
     ['知识工作区', [['entries', '知识文档'], ['files', '文件预览与编辑'], ['skills', '技能库'], ['wiki', 'Wiki 百科'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
+    ['设置', [['settings', '插件配置']]],
     ['工作记录', [['calendar', '工作日历'], ['worklog', '工作日报']]],
     ['连接', [['tokens', '访问管理']].filter(([id]) => id !== 'tokens' || !state.service.remote)],
   ].filter(([, items]) => items.length)
@@ -1583,6 +1589,11 @@ async function loadFilesView(signal) {
   } finally {
     fileState.loading = false
   }
+}
+
+async function loadConfigPage(signal) {
+  state.config = await api('config', { signal })
+  state.configMessage = ''
 }
 
 async function openFileDocument(id) {
@@ -2599,6 +2610,7 @@ function renderCurrentView() {
   if (state.view === 'wiki') return renderWiki()
   if (state.view === 'overview') return renderOverview()
   if (state.view === 'bases') return renderKnowledgeBases()
+  if (state.view === 'settings') return renderConfigPage()
   if (state.view === 'entries') return renderEntries()
   if (state.view === 'notes') return renderNotes()
   if (state.view === 'shares') return renderShares()
@@ -2661,6 +2673,147 @@ function renderOverview() {
       ),
     ),
   )
+}
+
+function configField(key, label, kind, value, options = []) {
+  const id = `knowledge-config-${key}`
+  const overridden = Object.hasOwn(state.config?.overrides || {}, key)
+  const defaultValue = state.config?.defaults?.[key]
+  const display = Array.isArray(value) ? value.join('\n') : value === undefined ? '' : String(value)
+  let input
+  if (kind === 'boolean') {
+    input = element('input', { type: 'checkbox', id, checked: value === true, 'data-config-key': key, 'data-config-kind': 'boolean' })
+  } else if (kind === 'select') {
+    input = element('select', { class: 'select', id, 'data-config-key': key, 'data-config-kind': 'string' },
+      options.map(option => element('option', { value: option.value, selected: option.value === value }, option.label)))
+  } else if (kind === 'array') {
+    input = element('textarea', { class: 'textarea', id, 'data-config-key': key, 'data-config-kind': 'array', rows: 3 }, display)
+    input.value = display
+  } else {
+    input = element('input', {
+      class: 'input', id, 'data-config-key': key, 'data-config-kind': kind,
+      type: kind === 'number' ? 'number' : kind === 'secret' ? 'password' : 'text',
+      value: kind === 'secret' ? '' : display,
+      placeholder: kind === 'secret' ? '已配置；留空保持不变' : '',
+      autocomplete: kind === 'secret' ? 'new-password' : 'off',
+    })
+    if (kind === 'number') { input.step = 'any' }
+  }
+  return element('div', { class: 'config-field' + (overridden ? ' is-overridden' : '') },
+    element('label', { for: id }, element('span', {}, label), overridden ? element('small', { class: 'config-override' }, '配置页覆盖') : null),
+    input,
+    kind === 'secret' ? element('small', { class: 'field-hint' }, state.config?.configuredSecrets?.[key] ? '已配置，页面不回显明文' : '尚未配置') : null,
+    kind !== 'secret' && defaultValue !== undefined ? element('small', { class: 'field-hint' }, `YML 默认：${Array.isArray(defaultValue) ? defaultValue.join(', ') : String(defaultValue)}`) : null)
+}
+
+function configSection(title, description, fields) {
+  return element('section', { class: 'config-card' },
+    element('header', {}, element('h3', {}, title), element('p', {}, description)),
+    element('div', { class: 'config-grid' }, fields))
+}
+
+function renderConfigPage() {
+  if (state.config === null) return element('p', { class: 'empty-hint' }, '正在读取配置…')
+  const effective = state.config.effective || {}
+  return element('div', { class: 'config-page' },
+    element('div', { class: 'config-page-head' },
+      element('div', {},
+        element('h2', {}, '插件配置'),
+        element('p', {}, '未配置的项沿用 DSH YML；这里保存的值优先。保存后需重启 DSH 生效。'),
+        element('p', { class: 'config-path' }, `覆盖文件：${state.config.overridesPath || '未配置'}`)),
+      actionButton(state.configSaving ? '保存中…' : '保存配置', () => { void saveConfigPage() }, 'primary', { disabled: state.configSaving })),
+    state.configMessage ? element('p', { class: 'config-message' }, state.configMessage) : null,
+    configSection('连接与存储', '知识库后端、数据库与持久化路径。', [
+      configField('backend', '知识库来源', 'select', effective.backend, [{ value: 'local', label: '本地 SQLite' }, { value: 'remote', label: '远程中央服务' }]),
+      configField('databasePath', 'SQLite 路径', 'string', effective.databasePath),
+      configField('remoteUrl', '远程服务地址', 'string', effective.remoteUrl),
+      configField('remoteToken', '远程客户端令牌', 'secret', ''),
+      configField('remoteTimeoutMs', '远程超时（毫秒）', 'number', effective.remoteTimeoutMs),
+      configField('connectionPath', '连接配置文件路径', 'string', effective.connectionPath),
+      configField('writebackQueuePath', '回写队列路径', 'string', effective.writebackQueuePath),
+    ]),
+    configSection('Web 与 API', '本机管理台和认证 HTTP API。', [
+      configField('exposeWeb', '启用 Web 管理台', 'boolean', effective.exposeWeb),
+      configField('webPath', 'Web 路径', 'string', effective.webPath),
+      configField('exposeApi', '启用认证 API', 'boolean', effective.exposeApi),
+      configField('apiPrefix', 'API 路径', 'string', effective.apiPrefix),
+      configField('apiToken', 'API Token', 'secret', ''),
+      configField('trustedShareOrigins', '可信分享 Origin', 'array', effective.trustedShareOrigins),
+    ]),
+    configSection('召回', '回答前自动召回的范围与阈值。', [
+      configField('defaultScope', '默认范围', 'select', effective.defaultScope, [{ value: 'project', label: '项目' }, { value: 'global', label: '全局' }]),
+      configField('autoRecallLimit', '自动召回条数', 'number', effective.autoRecallLimit),
+      configField('autoRecallMinScore', '最低相关度', 'number', effective.autoRecallMinScore),
+      configField('recallMaxChars', '召回最大字符数', 'number', effective.recallMaxChars),
+    ]),
+    configSection('抽取', '会话结束后自动提取知识的模型与预算。', [
+      configField('extractionEnabled', '启用自动抽取', 'boolean', effective.extractionEnabled),
+      configField('extractionProvider', '抽取模型提供方', 'string', effective.extractionProvider),
+      configField('extractionModel', '抽取模型', 'string', effective.extractionModel),
+      configField('extractionMaxTokens', '抽取最大 Token', 'number', effective.extractionMaxTokens),
+      configField('extractionTimeoutMs', '抽取超时（毫秒）', 'number', effective.extractionTimeoutMs),
+      configField('extractionMaxInputChars', '抽取最大输入字符', 'number', effective.extractionMaxInputChars),
+    ]),
+    configSection('制品归档', '自动归档交付物、文件工具产物和上传附件。', [
+      configField('artifactArchiveEnabled', '启用制品归档', 'boolean', effective.artifactArchiveEnabled),
+      configField('artifactArchivePath', '制品目录', 'string', effective.artifactArchivePath),
+      configField('artifactArchiveBaseName', '制品知识库名称', 'string', effective.artifactArchiveBaseName),
+      configField('artifactArchiveAutoMount', '自动挂载制品库', 'boolean', effective.artifactArchiveAutoMount),
+      configField('artifactArchiveMaxFileBytes', '单文件最大字节', 'number', effective.artifactArchiveMaxFileBytes),
+      configField('artifactArchiveMaxChars', '元数据最大字符', 'number', effective.artifactArchiveMaxChars),
+      configField('artifactArchiveExtensions', '归档扩展名', 'array', effective.artifactArchiveExtensions),
+      configField('artifactArchiveExclude', '排除规则', 'array', effective.artifactArchiveExclude),
+    ]),
+    configSection('自动挂载', '项目没有可写挂载时自动补齐。', [
+      configField('autoWritableMountEnabled', '启用自动挂载', 'boolean', effective.autoWritableMountEnabled),
+      configField('autoWritableMountWriteMode', '自动挂载写入方式', 'select', effective.autoWritableMountWriteMode, [{ value: 'direct', label: '直接写入' }, { value: 'audit', label: '审核候选' }]),
+    ]),
+  )
+}
+
+async function saveConfigPage() {
+  if (state.config === null || state.configSaving) return
+  const patch = {}
+  const current = state.config.effective || {}
+  for (const input of document.querySelectorAll('[data-config-key]')) {
+    const key = input.dataset.configKey
+    const kind = input.dataset.configKind
+    if (kind === 'boolean') {
+      if (input.checked !== (current[key] === true)) patch[key] = input.checked
+      continue
+    }
+    const raw = input.value
+    if (kind === 'secret' && raw.trim() === '') continue
+    let value
+    if (kind === 'number') {
+      if (raw.trim() === '') continue
+      value = Number(raw)
+    } else if (kind === 'array') {
+      value = raw.split(/\r?\n|,/u).map(item => item.trim()).filter(Boolean)
+      if (JSON.stringify(value) === JSON.stringify(current[key] ?? [])) continue
+    } else {
+      value = raw
+      if (value === String(current[key] ?? '')) continue
+    }
+    patch[key] = value
+  }
+  if (Object.keys(patch).length === 0) {
+    state.configMessage = '没有修改需要保存。'
+    renderShell()
+    return
+  }
+  state.configSaving = true
+  state.configMessage = ''
+  renderShell()
+  try {
+    state.config = await api('config', { method: 'PUT', body: patch })
+    state.configMessage = '配置已保存。重启 DSH 后生效；当前页面仍显示旧值。'
+  } catch (error) {
+    state.configMessage = error?.message || '配置保存失败'
+  } finally {
+    state.configSaving = false
+    renderShell()
+  }
 }
 
 function renderKnowledgeBases() {

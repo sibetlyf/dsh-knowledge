@@ -55,6 +55,10 @@ export interface KnowledgeApiOptions {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
     update(patch: { publicApiEnabled?: boolean; writebackProvider?: string | null; writebackModel?: string | null; extractionEveryTurns?:number; extractionIdleSeconds?:number }): Promise<{ publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }>
   }
+  config?: {
+    current(): unknown
+    update(patch: Record<string, unknown>): Promise<unknown>
+  }
 }
 
 export function registerKnowledgeApi(
@@ -631,6 +635,15 @@ async function dispatch(
     }
   }
 
+  if (segments[0] === 'config' && segments.length === 1 && options.config !== undefined) {
+    requirePermission(actor.permissions, 'admin')
+    if (method === 'GET') return sendJson(res, 200, options.config.current())
+    if (method === 'PUT') {
+      const body = await readObject(req)
+      return sendJson(res, 200, await options.config.update(body))
+    }
+    throw httpError(405, 'method not allowed')
+  }
   if (segments[0] === 'service' && segments.length === 1 && options.service !== undefined) {
     requirePermission(actor.permissions, 'admin')
     if (method === 'GET') return sendJson(res, 200, options.service.current())

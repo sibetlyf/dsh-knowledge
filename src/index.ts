@@ -22,6 +22,7 @@ import {
   type KnowledgeConnectionSettings,
 } from './connection.js'
 import { Config as ConfigSchema, resolveConfig, type Config as KnowledgeConfig } from './config.js'
+import { configOverridesPath, loadConfigOverrides, storeConfigOverrides, type ConfigOverrides } from './config-overrides.js'
 import { registerKnowledgeControl, type KnowledgeConnectionUpdate } from './control.js'
 import { ExtractionCoordinator } from './extraction.js'
 import type { ExtractionJobRecord } from './domain.js'
@@ -61,7 +62,13 @@ export const inject = ['llm', 'tools']
 /** Mount storage, hybrid retrieval, extraction, and the optional authenticated HTTP API. */
 export function apply(ctx: Context, config: KnowledgeConfig): void {
   const runtime = ctx as unknown as RuntimeContextLike
-  const resolved = resolveConfig(config)
+  const overridesPath = configOverridesPath(config)
+  let configOverrides: ConfigOverrides = {}
+  try { configOverrides = loadConfigOverrides(overridesPath) } catch (error) {
+    console.warn(`dsh-knowledge: ignored invalid config overrides: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const effectiveConfig = ConfigSchema({ ...config, ...configOverrides })
+  const resolved = resolveConfig(effectiveConfig)
   const trustedShareOrigins = [...resolved.trustedShareOrigins]
   const trust = runtime.get('remoteSettingsTrust') as { origins?: readonly string[]; subscribe?(listener: () => void): () => void } | undefined
   if (trust !== undefined) {
@@ -384,6 +391,38 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return operation
   }
 
+  const configSecrets = new Set(['remoteToken', 'apiToken'])
+  const configDefaults = Object.fromEntries(Object.entries(config).filter(([key]) => !configSecrets.has(key)))
+  const configView = () => ({
+    defaults: configDefaults,
+    overrides: Object.fromEntries(Object.entries(configOverrides).filter(([key]) => !configSecrets.has(key))),
+    effective: Object.fromEntries(Object.entries(resolved).filter(([key]) => !configSecrets.has(key))),
+    configuredSecrets: {
+      remoteToken: typeof (config.remoteToken ?? configOverrides.remoteToken) === 'string' && String(config.remoteToken ?? configOverrides.remoteToken).length > 0,
+      apiToken: typeof (config.apiToken ?? configOverrides.apiToken) === 'string' && String(config.apiToken ?? configOverrides.apiToken).length > 0,
+    },
+    overridesPath,
+    restartRequired: false,
+  })
+  const updateConfigOverrides = async (patch: ConfigOverrides): Promise<unknown> => {
+    const allowed = new Set([...Object.keys(config), ...Object.keys(resolved)])
+    const next: ConfigOverrides = { ...configOverrides }
+    for (const [key, value] of Object.entries(patch)) {
+      if (!allowed.has(key)) throw Object.assign(new Error(`unknown knowledge config key: ${key}`), { status: 400 })
+      if (configSecrets.has(key) && (value === '' || value === undefined)) continue
+      if (value === null || value === undefined) delete next[key]
+      else next[key] = value
+    }
+    try {
+      resolveConfig(ConfigSchema({ ...config, ...next }))
+    } catch (error) {
+      throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { status: 400 })
+    }
+    await storeConfigOverrides(overridesPath, next)
+    configOverrides = next
+    return { ...configView(), restartRequired: true }
+  }
+
   const registerHttpSurfaces = (httpRuntime: RuntimeContextLike): void => {
     const disposeActivityControl = registerKnowledgeActivityControl(httpRuntime, provider, {
       codec: noteHandleCodec,
@@ -470,6 +509,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           worklogBrowser: journalBrowse,
           ...(localNoteVault?{noteWorkspace:{vault:localNoteVault}}:{}),
           service: { current: publicApiView, update: updateClientSettings },
+          config: { current: configView, update: updateConfigOverrides },
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           tencentDocs,
