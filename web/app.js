@@ -1506,14 +1506,15 @@ async function loadFilesView(signal) {
   fileState.loading = true
   fileState.message = ''
   try {
-    const [data, artifactData] = await Promise.all([
-      api('documents?index=1&limit=1000', { signal }),
-      api('artifacts?limit=120', { signal }).catch(() => ({ artifacts: [] })),
-    ])
+    const data = await api('documents?index=1&limit=1000', { signal })
     const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
     fileState.documents = documents
     fileState.documentsTotal = Number(data?.total ?? documents.length) || documents.length
-    fileState.artifacts = Array.isArray(artifactData?.artifacts) ? artifactData.artifacts : []
+    // Artifact index is large; never block the document tree on it.
+    void api('artifacts?limit=120', { signal }).then(artifactData => {
+      fileState.artifacts = Array.isArray(artifactData?.artifacts) ? artifactData.artifacts : []
+      if (state.view === 'files') renderShell()
+    }).catch(() => { fileState.artifacts = [] })
   } catch (error) {
     fileState.documents = Array.isArray(fileState.documents) ? fileState.documents : []
     fileState.message = error?.message || '读取文档列表失败'
@@ -1534,6 +1535,7 @@ async function openFileDocument(id) {
     fileState.version = data.version ?? 0
     fileState.dirty = false
     fileState.mode = 'edit'
+    fileState.editorKind = 'loading'
     void ensureCollabModel()
   } catch (error) {
     fileState.message = error?.message || '读取失败'
@@ -2130,6 +2132,23 @@ function renderFileSidebar() {
     content)
 }
 
+function mountPlainFileEditor(editorHost) {
+  const fallback = element('textarea', {
+    class: 'file-editor-body',
+    value: fileState.text,
+    spellcheck: 'true',
+    'aria-label': '文档正文',
+    onInput: (event) => { fileState.text = event.currentTarget.value; fileState.dirty = true },
+    onKeyDown: (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        void saveFileDocument()
+      }
+    },
+  })
+  editorHost.replaceChildren(fallback)
+}
+
 function renderFiles() {
   const list = renderFileSidebar()
 
@@ -2179,8 +2198,8 @@ function renderFiles() {
         element('section', { class: 'wiki-detail empty' }, element('p', { class: 'empty-hint' }, '从左侧选一个文档开始预览/编辑。'))))
   }
 
-  const editorHost = element('div', { class: 'file-live-editor', role: 'status', 'aria-label': '正在打开 Markdown 编辑器' },
-    element('div', { class: 'file-editor-loading' }, '正在打开编辑器…'))
+  const editorHost = element('div', { class: 'file-live-editor', role: 'region', 'aria-label': 'Markdown 编辑器' })
+  if (fileState.mode !== 'preview' && fileState.editorKind !== 'blocknote') mountPlainFileEditor(editorHost)
 
   const preview = element('div', { class: 'file-preview-body' })
   if (window.DshKnowledgeMarkdown?.renderMarkdown) {
@@ -2217,6 +2236,10 @@ function renderFiles() {
   window.requestAnimationFrame(async () => {
     if (state.view !== 'files' || fileState.current === null || fileState.mode === 'preview') return
     if (!editorHost.isConnected) return
+    if (fileState.editorKind === 'plain') {
+      mountPlainFileEditor(editorHost)
+      return
+    }
     blockNoteHandle?.destroy?.()
     blockNoteHandle = null
     try {
@@ -2227,7 +2250,7 @@ function renderFiles() {
         link.setAttribute('data-knowledge-blocknote', '')
         document.head.appendChild(link)
       }
-      const runtime = await loadBlockNote()
+      const runtime = await withTimeout(loadBlockNote(), 7_000, 'BlockNote 加载超时')
       if (!editorHost.isConnected || state.view !== 'files') return
       editorHost.replaceChildren()
       blockNoteHandle = runtime.mount({
@@ -2239,14 +2262,10 @@ function renderFiles() {
       })
       fileState.editorKind = 'blocknote'
     } catch (error) {
-      fileState.editorKind = 'tiptap'
-      mountMarkdownEditor(editorHost, {
-        markdown: fileState.text,
-        label: '编辑文档正文',
-        onChange: (value) => { fileState.text = value; fileState.dirty = true },
-        onSave: () => { void saveFileDocument() },
-        isCurrent: () => state.view === 'files' && fileState.current !== null,
-      })
+      fileState.editorKind = 'plain'
+      mountPlainFileEditor(editorHost)
+      fileState.message = '编辑器组件加载较慢，已切换到纯文本编辑；保存不受影响'
+      renderShell()
     }
   })
 
