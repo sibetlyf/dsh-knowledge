@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { extractOfficeText, officeKind } from './artifacts/office-text.js'
 import { extractPdfText } from './pdf-parser.js'
+import { imageMimeType, ocrImage, type OcrConfig } from './ocr.js'
 
 export interface LinkedSourceInput {
   path: string
@@ -11,6 +12,7 @@ export interface LinkedSourceInput {
   knowledgeBaseId?: string
   fuelRole?: 'none' | 'sop' | 'spec' | 'template' | 'postmortem'
   maxChars?: number
+  ocr?: OcrConfig
 }
 
 export interface LinkedSourceFile {
@@ -58,6 +60,10 @@ export async function readLinkedSource(input: LinkedSourceInput): Promise<Linked
     text = extractPdfText(bytes.subarray(0, MAX_BYTES))
   } else if (officeKind(extension) !== undefined) {
     text = extractOfficeText(extension, bytes, maxChars)
+  } else if (imageMimeType(extension) !== undefined) {
+    text = await ocrImage({ bytes, mimeType: imageMimeType(extension)!, fileName: absolute }, input.ocr ?? {
+      enabled: false, baseUrl: '', model: '', timeoutMs: 90_000,
+    })
   } else {
     throw new Error(`暂不支持解析 .${extension}；支持 Markdown/文本、PDF、Word、Excel、PPT`)
   }

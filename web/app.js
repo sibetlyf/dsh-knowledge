@@ -2799,6 +2799,13 @@ function renderConfigPage() {
       configField('extractionTimeoutMs', '抽取超时（毫秒）', 'number', effective.extractionTimeoutMs),
       configField('extractionMaxInputChars', '抽取最大输入字符', 'number', effective.extractionMaxInputChars),
     ]),
+    configSection('OCR', '扫描件与图片文字识别；默认使用 SiliconFlow 的 DeepSeek-OCR。', [
+      configField('ocrEnabled', '启用 OCR', 'boolean', effective.ocrEnabled),
+      configField('ocrBaseUrl', 'OCR API Base URL', 'string', effective.ocrBaseUrl),
+      configField('ocrApiKey', 'OCR API Key', 'secret', ''),
+      configField('ocrModel', 'OCR 模型', 'string', effective.ocrModel),
+      configField('ocrTimeoutMs', 'OCR 超时（毫秒）', 'number', effective.ocrTimeoutMs),
+    ]),
     configSection('制品归档', '自动归档交付物、文件工具产物和上传附件。', [
       configField('artifactArchiveEnabled', '启用制品归档', 'boolean', effective.artifactArchiveEnabled),
       configField('artifactArchivePath', '制品目录', 'string', effective.artifactArchivePath),

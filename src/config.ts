@@ -25,6 +25,11 @@ export interface Config {
   extractionMaxTokens: number
   extractionTimeoutMs: number
   extractionMaxInputChars: number
+  ocrEnabled: boolean
+  ocrBaseUrl: string
+  ocrApiKey?: string
+  ocrModel: string
+  ocrTimeoutMs: number
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -61,6 +66,11 @@ export const Config: Schema<Config> = Schema.object({
   extractionMaxTokens: Schema.number().min(128).max(8192).default(4096),
   extractionTimeoutMs: Schema.number().min(1000).max(300_000).default(90_000),
   extractionMaxInputChars: Schema.number().min(1000).max(200_000).default(30_000),
+  ocrEnabled: Schema.boolean().default(false),
+  ocrBaseUrl: Schema.string().default('https://api.siliconflow.cn/v1'),
+  ocrApiKey: Schema.string().role('secret'),
+  ocrModel: Schema.string().default('deepseek-ai/DeepSeek-OCR'),
+  ocrTimeoutMs: Schema.number().min(1000).max(300_000).default(90_000),
   defaultScope: Schema.union(['project', 'global']).default('project'),
   autoRecallLimit: Schema.number().min(0).max(10).default(3),
   autoRecallMinScore: Schema.number().min(0).max(1).default(0.2),
@@ -86,6 +96,11 @@ export interface ResolvedConfig extends Config {
   extractionMaxTokens: number
   extractionTimeoutMs: number
   extractionMaxInputChars: number
+  ocrEnabled: boolean
+  ocrBaseUrl: string
+  ocrApiKey?: string
+  ocrModel: string
+  ocrTimeoutMs: number
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -96,8 +111,10 @@ export function resolveConfig(config: Config): ResolvedConfig {
   const preferred = defaultKnowledgeDirectory()
   const databasePath = config.databasePath ?? (config.backend === 'local' ? join(preferred, 'knowledge.sqlite') : undefined)
   const connectionPath = config.connectionPath ?? deriveConnectionPath(databasePath) ?? join(preferred, 'connection.json')
+  const { ocrApiKey: configuredOcrApiKey, ...configBase } = config
+  const ocrApiKey = configuredOcrApiKey ?? process.env.SILICONFLOW_API_KEY
   const resolved: ResolvedConfig = {
-    ...config,
+    ...configBase,
     ...databasePath === undefined ? {} : { databasePath },
     remoteTimeoutMs: config.remoteTimeoutMs ?? 10_000,
     ...connectionPath === undefined ? {} : { connectionPath },
@@ -109,6 +126,11 @@ export function resolveConfig(config: Config): ResolvedConfig {
     extractionMaxTokens: config.extractionMaxTokens ?? 4096,
     extractionTimeoutMs: config.extractionTimeoutMs ?? 90_000,
     extractionMaxInputChars: config.extractionMaxInputChars ?? 30_000,
+    ocrEnabled: config.ocrEnabled ?? false,
+    ocrBaseUrl: (config.ocrBaseUrl ?? 'https://api.siliconflow.cn/v1').replace(/\/+$/u, ''),
+    ...(ocrApiKey === undefined ? {} : { ocrApiKey }),
+    ocrModel: config.ocrModel ?? 'deepseek-ai/DeepSeek-OCR',
+    ocrTimeoutMs: config.ocrTimeoutMs ?? 90_000,
     defaultScope: config.defaultScope ?? 'project',
     autoRecallLimit: config.autoRecallLimit ?? 3,
     autoRecallMinScore: config.autoRecallMinScore ?? 0.2,

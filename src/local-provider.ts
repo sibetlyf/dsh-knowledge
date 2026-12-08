@@ -68,6 +68,7 @@ import { splitEntrySections } from './wiki/sections.js'
 import { searchWikiPages, type WikiSearchHit } from './wiki/search.js'
 import type { WikiPageRecord } from './wiki/store.js'
 import { linkedSourceMarkdown, readLinkedSource, type LinkedSourceInput, type LinkedSourceResult } from './linked-source.js'
+import type { OcrConfig } from './ocr.js'
 import { enqueueDocumentProjection } from './documents/projection-queue.js'
 import { applyKnowledgeTextEdits, mergeKnowledgeBodies } from './knowledge-merge.js'
 import { normalizeFinalizationChange } from './document-lifecycle.js'
@@ -119,7 +120,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   private batchReviewTail: Promise<void> = Promise.resolve()
   private closed = false
 
-  constructor(path: string) {
+  constructor(path: string, private readonly options: { ocr?: OcrConfig } = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     const inMemory = path === ':memory:'
     const storageRoot = inMemory
@@ -1675,7 +1676,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   async linkSource(input: LinkedSourceInput): Promise<LinkedSourceResult> {
     this.assertOpen()
     await this.documentsReady
-    const file = await readLinkedSource(input)
+    const file = await readLinkedSource({ ...input, ...(this.options.ocr === undefined ? {} : { ocr: this.options.ocr }) })
     const knowledgeBaseId = input.knowledgeBaseId?.trim() || DEFAULT_KNOWLEDGE_BASE_ID
     const existing = this.db.prepare('SELECT entry_id FROM knowledge_document_sources WHERE source_path=?').get(file.path) as SqlRow | undefined
     const body = linkedSourceMarkdown(file, file.path)
@@ -1764,7 +1765,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (source === undefined || source.storage_mode !== 'linked' || typeof source.source_path !== 'string') {
       throw new Error('这个知识文档不是外链文件')
     }
-    const file = await readLinkedSource({ path: source.source_path, maxChars: 46_000 })
+    const file = await readLinkedSource({ path: source.source_path, maxChars: 46_000, ...(this.options.ocr === undefined ? {} : { ocr: this.options.ocr }) })
     const entry = await this.get(entryId)
     if (entry === undefined) throw new Error(`外链文档 ${entryId} 已不存在`)
     await this.update(entry.id, {

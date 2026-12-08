@@ -107,7 +107,15 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   }
   const managementProvider = resolved.databasePath === undefined || resolved.databasePath.trim().length === 0
     ? undefined
-    : new LocalKnowledgeProvider(resolved.databasePath)
+    : new LocalKnowledgeProvider(resolved.databasePath, {
+        ocr: {
+          enabled: resolved.ocrEnabled,
+          baseUrl: resolved.ocrBaseUrl,
+          ...(resolved.ocrApiKey === undefined ? {} : { apiKey: resolved.ocrApiKey }),
+          model: resolved.ocrModel,
+          timeoutMs: resolved.ocrTimeoutMs,
+        },
+      })
   const localNoteVault=managementProvider&&resolved.databasePath&&resolved.databasePath!==':memory:' ? new NoteVault(resolved.databasePath+'.note-workspaces/local/vault',{
     all:()=>managementProvider.notes.syncManifest().nodes,
     read:id=>managementProvider.readNote(id),
@@ -391,7 +399,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return operation
   }
 
-  const configSecrets = new Set(['remoteToken', 'apiToken'])
+  const configSecrets = new Set(['remoteToken', 'apiToken', 'ocrApiKey'])
   const configDefaults = Object.fromEntries(Object.entries(config).filter(([key]) => !configSecrets.has(key)))
   const configView = () => ({
     defaults: configDefaults,
@@ -400,6 +408,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     configuredSecrets: {
       remoteToken: typeof (config.remoteToken ?? configOverrides.remoteToken) === 'string' && String(config.remoteToken ?? configOverrides.remoteToken).length > 0,
       apiToken: typeof (config.apiToken ?? configOverrides.apiToken) === 'string' && String(config.apiToken ?? configOverrides.apiToken).length > 0,
+      ocrApiKey: typeof (config.ocrApiKey ?? configOverrides.ocrApiKey) === 'string' && String(config.ocrApiKey ?? configOverrides.ocrApiKey).length > 0,
     },
     runtime: {
       backend: activeConnection.backend,
