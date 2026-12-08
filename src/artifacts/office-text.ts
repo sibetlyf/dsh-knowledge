@@ -56,19 +56,76 @@ export function extractOfficeText(extension: string, buffer: Buffer, maxChars: n
 function docxText(entries: Map<string, Buffer>): string {
   const parts: string[] = []
   const main = entries.get('word/document.xml')
-  if (main !== undefined) parts.push(xmlText(main.toString('utf8')))
+  if (main !== undefined) parts.push(docxBodyMarkdown(main.toString('utf8')))
   const headers = [...entries.keys()]
     .filter(name => /^word\/(header|footer)\d*\.xml$/u.test(name))
     .sort()
   for (const name of headers) {
     const data = entries.get(name)
-    if (data !== undefined) parts.push(xmlText(data.toString('utf8')))
+    if (data !== undefined) {
+      const text = xmlText(data.toString('utf8'))
+      if (text.length > 0) parts.push(`<!-- ${name.split('/').pop()} -->\n${text}`)
+    }
   }
   for (const name of ['word/footnotes.xml', 'word/endnotes.xml']) {
     const data = entries.get(name)
-    if (data !== undefined) parts.push(xmlText(data.toString('utf8')))
+    if (data !== undefined) {
+      const text = xmlText(data.toString('utf8'))
+      if (text.length > 0) parts.push(text)
+    }
   }
   return parts.filter(part => part.length > 0).join('\n\n')
+}
+
+function docxBodyMarkdown(xml: string): string {
+  const body = /<w:body\b[^>]*>([\s\S]*?)<\/w:body>/u.exec(xml)?.[1] ?? xml
+  const blocks: string[] = []
+  const pattern = /<w:tbl\b[\s\S]*?<\/w:tbl>|<w:p\b[^>]*>[\s\S]*?<\/w:p>/gu
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(body)) !== null) {
+    const block = match[0]
+    if (/^<w:tbl\b/u.test(block)) {
+      const table = tableMarkdown(block)
+      if (table.length > 0) blocks.push(table)
+      continue
+    }
+    const text = xmlText(block).replace(/\n+/gu, ' ').trim()
+    if (text.length === 0) continue
+    const style = /\bw:pStyle\b[^>]*w:val="([^"]+)"/u.exec(block)?.[1] ?? ''
+    const outline = /\bw:outlineLvl\b[^>]*w:val="(\d+)"/u.exec(block)?.[1]
+    const heading = /^Heading\s*([1-6])$/iu.exec(style)?.[1] ?? (outline === undefined ? undefined : String(Math.min(6, Number(outline) + 1)))
+    blocks.push(heading === undefined ? text : `${'#'.repeat(Number(heading))} ${text}`)
+  }
+  return blocks.join('\n\n').trim()
+}
+
+function tableMarkdown(xml: string): string {
+  const rows = [...xml.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/gu)].map(match => match[0])
+  const previous: string[] = []
+  const parsed: string[][] = []
+  for (const row of rows) {
+    const cells = [...row.matchAll(/<w:tc\b[\s\S]*?<\/w:tc>/gu)].map(match => match[0])
+    const values: string[] = []
+    for (let index = 0; index < cells.length; index += 1) {
+      const cell = cells[index] ?? ''
+      const mergedContinue = /\bw:vMerge\b(?![^>]*w:val="restart")[^>]*\/?>/u.test(cell)
+      let value = xmlText(cell).replace(/\s*\n\s*/gu, ' ').replace(/\|/gu, '\\|').trim()
+      if (value.length === 0 && mergedContinue) value = previous[index] ?? ''
+      values.push(value)
+    }
+    previous.splice(0, previous.length, ...values)
+    if (values.some(value => value.length > 0)) parsed.push(values)
+  }
+  if (parsed.length === 0) return ''
+  const width = Math.max(...parsed.map(row => row.length))
+  const normalized = parsed.map(row => Array.from({ length: width }, (_value, index) => row[index] ?? ''))
+  const header = normalized[0] ?? []
+  const body = normalized.slice(1)
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${header.map(() => '---').join(' | ')} |`,
+    ...body.map(row => `| ${row.join(' | ')} |`),
+  ].join('\n')
 }
 
 function pptxText(entries: Map<string, Buffer>): string {
