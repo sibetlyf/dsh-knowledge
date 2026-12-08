@@ -30,6 +30,8 @@ const resources = lazyModule.createLazyResources({ moduleUrl, scriptUrl: name =>
 const loadMarkdownPreview = () => resources.script('markdown-preview', 'DshKnowledgeMarkdown')
 const loadChangeReview = () => resources.script('change-review', 'DshKnowledgeReview')
 const loadOpenFile = () => resources.script('open-file', 'DshKnowledgeOpenFile')
+const loadBlockNote = () => resources.script('blocknote', 'DshKnowledgeBlockNote')
+let blockNoteHandle = null
 let readModelCatalog
 let createWritebackWorkspace
 let createWorklogWorkspace
@@ -1826,7 +1828,7 @@ function renderFiles() {
     ? preview
     : element('div', { class: fileState.mode === 'split' ? 'file-split' : 'file-single' },
         ...(fileState.mode === 'split' ? [preview] : []),
-        element('div', { class: 'file-editor-pane' }, renderFormatToolbar(), editorHost))
+        element('div', { class: 'file-editor-pane' }, fileState.editorKind === 'blocknote' ? null : renderFormatToolbar(), editorHost))
 
   const proposal = fileState.proposal === null ? null : element('section', { class: 'file-proposal' },
     element('div', { class: 'file-proposal-head' },
@@ -1847,16 +1849,40 @@ function renderFiles() {
       }, 'primary small'),
       actionButton('放弃', () => { fileState.proposal = null; renderShell() }, 'ghost small')))
 
-  window.requestAnimationFrame(() => {
+  window.requestAnimationFrame(async () => {
     if (state.view !== 'files' || fileState.current === null || fileState.mode === 'preview') return
     if (!editorHost.isConnected) return
-    mountMarkdownEditor(editorHost, {
-      markdown: fileState.text,
-      label: '编辑文档正文',
-      onChange: (value) => { fileState.text = value; fileState.dirty = true },
-      onSave: () => { void saveFileDocument() },
-      isCurrent: () => state.view === 'files' && fileState.current !== null,
-    })
+    blockNoteHandle?.destroy?.()
+    blockNoteHandle = null
+    try {
+      if (!document.querySelector('link[data-knowledge-blocknote]')) {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = './blocknote.css'
+        link.setAttribute('data-knowledge-blocknote', '')
+        document.head.appendChild(link)
+      }
+      const runtime = await loadBlockNote()
+      if (!editorHost.isConnected || state.view !== 'files') return
+      editorHost.replaceChildren()
+      blockNoteHandle = runtime.mount({
+        container: editorHost,
+        markdown: fileState.text,
+        theme: window.matchMedia?.('(prefers-color-scheme: dark)').matches === true ? 'dark' : 'light',
+        onChange: (value) => { fileState.text = value; fileState.dirty = true },
+        onSave: () => { void saveFileDocument() },
+      })
+      fileState.editorKind = 'blocknote'
+    } catch (error) {
+      fileState.editorKind = 'tiptap'
+      mountMarkdownEditor(editorHost, {
+        markdown: fileState.text,
+        label: '编辑文档正文',
+        onChange: (value) => { fileState.text = value; fileState.dirty = true },
+        onSave: () => { void saveFileDocument() },
+        isCurrent: () => state.view === 'files' && fileState.current !== null,
+      })
+    }
   })
 
   if (fileState.artifactPreview !== null) {

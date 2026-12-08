@@ -118,3 +118,22 @@ await build({
 
 // 预览器样式单独下发（core 的 dist/style.css）
 await writeFile('web/open-file.css', await readFile('node_modules/@open-file-viewer/core/dist/style.css', 'utf8'))
+
+// BlockNote 编辑器（React + Mantine 主题）：块编辑器全套交互
+await build({
+  entryPoints: ['src/blocknote-entry.tsx'],
+  outfile: 'web/blocknote.js',
+  bundle: true,
+  format: 'iife',
+  globalName: 'DshKnowledgeBlockNote',
+  platform: 'browser',
+  target: 'es2022',
+  minify: true,
+  jsx: 'automatic',
+  define: { 'process.env.NODE_ENV': '"production"' },
+})
+
+await writeFile('web/blocknote.css',
+  (await readFile('node_modules/@blocknote/core/dist/style.css', 'utf8')) + '\n' +
+  (await readFile('node_modules/@blocknote/mantine/dist/style.css', 'utf8')),
+)
