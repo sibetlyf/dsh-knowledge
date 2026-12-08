@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { migrateKnowledgeDatabase } from './storage/migrations.js'
@@ -56,6 +57,10 @@ import { markdownHash, renderKnowledgeMarkdown } from './documents/markdown.js'
 import { knowledgeDocumentPath } from './documents/path.js'
 import { KnowledgeDocumentStore } from './documents/store.js'
 import { WikiSkillService } from './wiki/service.js'
+import { SkillStore } from './skills/store.js'
+import { buildSkillProposalPrompt, materializeProposal, parseSkillProposal } from './skills/propose.js'
+import { decideGate, proposalHash } from './skills/gate.js'
+import { parseSkillMarkdown } from './skills/schema.js'
 import { runWikiIngest } from './wiki/ingest.js'
 import { appendLog, formatLogLine, lintWiki, renderWikiIndex, type LintReport, type WikiLogKind } from './wiki/maintenance.js'
 import { splitEntrySections } from './wiki/sections.js'
@@ -123,6 +128,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       inMemory,
     )
     this.documentStore = new KnowledgeDocumentStore(join(storageRoot, 'documents'))
+    this.dbPath = inMemory ? ':memory:' : path
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
     migrateKnowledgeDatabase(this.db, this.notes)
@@ -1697,6 +1703,87 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     )
     return { status: run.status, pages: run.pages, tokensEst: run.tokensEst, reason: run.reason }
   }
+  // ── 技能库（skill library）：候选 / 激活 / 投影 / 回滚 ────────────────
+
+  private skillStoreCache: SkillStore | undefined
+
+  private skillStore(): SkillStore {
+    this.skillStoreCache ??= new SkillStore(this.db)
+    return this.skillStoreCache
+  }
+
+  /** 技能库根目录：与数据库同级，便于整体备份 */
+  private skillsDir(): string {
+    return join(dirname(this.dbLocation()), 'skills')
+  }
+
+  /** 数据库文件位置（:memory: 时退化为临时目录） */
+  private dbLocation(): string {
+    return this.dbPath
+  }
+
+  private dbPath = ''
+
+  listSkills(status?: 'candidate' | 'active' | 'rejected' | 'deprecated'): ReturnType<SkillStore['list']> {
+    return this.skillStore().list(status)
+  }
+
+  listSkillProposals(name?: string, limit?: number): ReturnType<SkillStore['proposals']> {
+    return this.skillStore().proposals(name, limit)
+  }
+
+  /** 把某个技能投影到磁盘（`<knowledgeDir>/skills/<name>/SKILL.md`），返回路径 */
+  async projectSkill(name: string): Promise<string | undefined> {
+    const record = this.skillStore().get(name)
+    if (record === undefined) return undefined
+    const dir = join(this.skillsDir(), record.name)
+    await mkdir(dir, { recursive: true })
+    const file = join(dir, 'SKILL.md')
+    await writeFile(file, record.contentMd, 'utf8')
+    return file
+  }
+
+  /** 接受一条提案：写入技能库、标记 active，并投影到磁盘 */
+  async applySkillProposal(input: { name: string; action: 'create' | 'update'; contentMd: string }): Promise<{ name: string; version: number; path?: string }> {
+    const parsed = parseSkillMarkdown(input.contentMd)
+    if (!parsed.doc || parsed.issues.length > 0) {
+      throw httpErrorLike(400, `技能内容不合法：${parsed.issues.map(issue => issue.code).join(', ') || 'unknown'}`)
+    }
+    const saved = this.skillStore().save({
+      doc: parsed.doc,
+      status: 'active',
+      source: 'proposal',
+      changeKind: input.action === 'create' ? 'create' : 'update',
+    })
+    const path = await this.projectSkill(saved.name)
+    return { name: saved.name, version: saved.version, ...(path === undefined ? {} : { path }) }
+  }
+
+  /** 候选转正 */
+  async promoteSkill(name: string): Promise<{ name: string; version: number; path?: string }> {
+    const record = this.skillStore().get(name)
+    if (record === undefined) throw notFound('skill', name)
+    const parsed = parseSkillMarkdown(record.contentMd)
+    if (!parsed.doc) throw httpErrorLike(400, '技能内容缺少合法 frontmatter')
+    const saved = this.skillStore().save({ doc: parsed.doc, status: 'active', source: record.source, changeKind: 'update' })
+    const path = await this.projectSkill(saved.name)
+    return { name: saved.name, version: saved.version, ...(path === undefined ? {} : { path }) }
+  }
+
+  /** 回滚到指定版本并重新投影 */
+  async rollbackSkill(name: string, version: number): Promise<{ name: string; version: number; path?: string }> {
+    const ok = this.skillStore().rollback(name, version)
+    if (!ok) throw notFound('skill version', `${name}@${version}`)
+    const record = this.skillStore().get(name)
+    const path = record === undefined ? undefined : await this.projectSkill(record.name)
+    return { name, version: record?.version ?? version, ...(path === undefined ? {} : { path }) }
+  }
+
+  /** 下线技能（不删历史） */
+  deprecateSkill(name: string): boolean {
+    return this.skillStore().deprecate(name)
+  }
+
   /** Wiki 索引（index.md）：面向内容的目录，由 LLM 维护 */
   wikiIndexMarkdown(): string {
     return renderWikiIndex(this.wikiServiceInstance().wiki.listAllPages())
@@ -1719,6 +1806,49 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   /** 健康检查：孤立页 / 死链 / 缺引用 / 过时 / 疑似矛盾 */
   lintWikiPages(): LintReport {
     return lintWiki(this.wikiServiceInstance().wiki.listAllPages())
+  }
+  /** 列出某知识库的 Wiki 页（工具层别名） */
+  listWikiPages(kbId: string): WikiPageRecord[] {
+    return this.wikiPages(kbId)
+  }
+
+  /** 从 Wiki 页生成技能候选：模型出提案 → 门控（无评测时落 candidate）→ 记录提案 */
+  async saveSkillCandidate(input: {
+    knowledgeBaseId: string
+    pages: Array<{ slug: string; title: string; summary: string; contentMd: string; status: string }>
+    targetSkill?: string
+    callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>
+  }): Promise<{ name?: string; decision: string; reason: string; hash?: string }> {
+    const existing = input.targetSkill === undefined ? undefined : this.skillStore().get(input.targetSkill)
+    const prompt = buildSkillProposalPrompt({
+      wikiPages: input.pages,
+      ...(existing === undefined ? {} : { existingSkillMd: existing.contentMd }),
+    })
+    const raw = await input.callModel({ ...prompt, maxTokens: 3000 })
+    const parsed = parseSkillProposal(raw, existing?.contentMd)
+    if (parsed.proposal.action === 'no_action') return { decision: 'no_action', reason: parsed.proposal.reason || '模型判断暂不值得固化' }
+    const materialized = materializeProposal(parsed.proposal, existing?.contentMd)
+    if (!materialized.ok || materialized.contentMd === undefined) return { decision: 'reject', reason: materialized.reason ?? '提案无法落地' }
+    const name = parsed.proposal.name ?? 'unnamed-skill'
+    const baseVersion = existing?.version ?? 0
+    const hash = proposalHash({ skillName: name, baseVersion: parsed.proposal.action === 'update' ? baseVersion : 0, action: parsed.proposal.action, content: materialized.contentMd })
+    const gate = decideGate({ rBest: 0, rVal: 0.5, caseCount: 0, protectedRegressions: 0 })
+    this.skillStore().recordProposal({
+      hash,
+      name,
+      action: parsed.proposal.action,
+      baseVersion,
+      decision: gate.decision,
+      delta: gate.delta,
+      reason: gate.reason,
+      motivatingPatterns: parsed.proposal.motivatingPatterns,
+      linkedDocIds: parsed.proposal.linkedDocIds,
+      contentMd: materialized.contentMd,
+    })
+    const doc = parseSkillMarkdown(materialized.contentMd)
+    if (doc.doc === undefined) return { decision: 'reject', reason: '技能内容不合法', hash }
+    this.skillStore().save({ doc: doc.doc, status: 'candidate', source: 'wiki:' + input.knowledgeBaseId, changeKind: parsed.proposal.action === 'update' ? 'update' : 'create' })
+    return { name, decision: gate.decision, reason: gate.reason, hash }
   }
   /** 列出某知识库的 Wiki 页（供控制台列表；不做检索打分）。 */
   wikiPages(kbId: string): WikiPageRecord[] {
@@ -2493,4 +2623,11 @@ function normalizeFinalizationNote(value?: string): string | undefined {
   if (!note) return undefined
   if (note.length > 1000) throw new Error('finalization note must contain at most 1000 characters')
   return note
+}
+
+function httpErrorLike(status: number, message: string): Error {
+  const error = new Error(message) as Error & { status?: number; code?: string }
+  error.status = status
+  error.code = status === 400 ? 'INVALID' : 'ERROR'
+  return error
 }

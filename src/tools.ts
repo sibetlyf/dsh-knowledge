@@ -70,6 +70,10 @@ export function registerKnowledgeTools(
   register(docReadTool(provider))
   register(docApplyEditTool(provider))
   register(wikiBuildTool(ctx, provider))
+  register(skillListTool(provider))
+  register(skillHarvestTool(ctx, provider))
+  register(skillApplyTool(provider))
+  register(skillRollbackTool(provider))
   ctx.tools.register(knowledgeEntry(operations))
 }
 
@@ -395,6 +399,145 @@ function optionalStringArray(
  * Wiki 检索：会话里"我记得知识库里有一页讲 X"时用它。
  * 与自动召回共用 provider.searchWiki，因此打分与页面一致。
  */
+
+function skillListTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'skill_list',
+    description: 'List the skill library: active/candidate skills with versions and recent proposals.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { status: { type: 'string', enum: ['active', 'candidate', 'rejected', 'deprecated'], description: 'Optional status filter.' } },
+      required: [],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      if (provider.listSkills === undefined) return 'This knowledge provider does not support the skill library.'
+      const args = asRecord(raw)
+      const status = typeof args.status === 'string' ? args.status : undefined
+      const skills = provider.listSkills(status as 'active' | 'candidate' | 'rejected' | 'deprecated' | undefined)
+      if (skills.length === 0) return '技能库为空：先用 skill_harvest 从 Wiki 生成候选。'
+      const lines = skills.map(skill => `- ${skill.name}（${skill.status}，v${skill.version}，用 ${skill.usageCount} 次）· scope: ${skill.modelScope.join(', ')}`)
+      return ['技能库：', ...lines].join('\n')
+    },
+  }
+}
+
+function skillHarvestTool(ctx: RuntimeContextLike, provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'skill_harvest',
+    description: 'Harvest a skill candidate from the knowledge base Wiki using the current session model. Produces a candidate plus a recorded proposal; nothing becomes active without skill_apply.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        knowledgeBaseId: { type: 'string', description: 'Knowledge base to harvest from.' },
+        limit: { type: 'integer', description: 'How many Wiki pages to read, default 5, maximum 10.' },
+        targetSkill: { type: 'string', description: 'Optional existing skill name to update instead of creating.' },
+      },
+      required: ['knowledgeBaseId'],
+    },
+    output: textOutput,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      const agent = requireAgent(exec)
+      const args = asRecord(raw)
+      const knowledgeBaseId = requireNonEmptyString(args.knowledgeBaseId, 'knowledgeBaseId', 200)
+      const limit = optionalInteger(args.limit, 'limit', 1, 10) ?? 5
+      if (provider.listWikiPages === undefined || provider.saveSkillCandidate === undefined) {
+        return 'This knowledge provider does not support skill harvesting.'
+      }
+      const pages = provider.listWikiPages(knowledgeBaseId).slice(0, limit)
+      if (pages.length === 0) return '这个知识库还没有 Wiki 页：先 wiki_build 再 harvest。'
+      const route = resolveSessionModelRoute(agent)
+      if (route === undefined) return 'Cannot harvest: this session has no resolved model route yet.'
+      const callModel = async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
+        let text = ''
+        for await (const chunk of ctx.llm.stream({
+          provider: route.provider,
+          model: route.model,
+          system: request.system,
+          messages: [{ id: randomUUID(), role: 'user', content: [{ type: 'text', text: request.user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:skill' } }],
+          maxTokens: request.maxTokens,
+          temperature: 0.2,
+          signal: exec.signal,
+        })) {
+          if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+        }
+        return text
+      }
+      const result = await provider.saveSkillCandidate({
+        knowledgeBaseId,
+        pages: pages.map(page => ({ slug: page.slug, title: page.title, summary: page.summary, contentMd: page.contentMd, status: page.status })),
+        ...(typeof args.targetSkill === 'string' && args.targetSkill.length > 0 ? { targetSkill: args.targetSkill } : {}),
+        callModel,
+      })
+      return [
+        '技能候选：' + (result.name ?? '（未生成）') + ' · ' + result.decision,
+        result.reason ? 'reason: ' + result.reason : '',
+        result.hash ? 'proposal: ' + result.hash : '',
+        '确认后用 skill_apply 落地（不会自动激活）。',
+      ].filter(line => line.length > 0).join('\n')
+    },
+  }
+}
+
+function skillApplyTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'skill_apply',
+    description: 'Accept a skill candidate/proposal: writes it as active, projects SKILL.md to the knowledge skills directory, and records the version.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string', description: 'Skill name (kebab-case).' },
+        contentMd: { type: 'string', description: 'Full SKILL.md content to accept.' },
+        action: { type: 'string', enum: ['create', 'update'], description: 'create when new, update when replacing an existing skill.' },
+      },
+      required: ['name', 'contentMd'],
+    },
+    output: textOutput,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      if (provider.applySkillProposal === undefined) return 'This knowledge provider does not support skills.'
+      const args = asRecord(raw)
+      const name = requireNonEmptyString(args.name, 'name', 200)
+      const contentMd = requireNonEmptyString(args.contentMd, 'contentMd', 60_000)
+      const action = args.action === 'update' ? 'update' : 'create'
+      const result = await provider.applySkillProposal({ name, action, contentMd })
+      return `技能已激活：${result.name} v${result.version}${result.path ? ' · ' + result.path : ''}`
+    },
+  }
+}
+
+function skillRollbackTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'skill_rollback',
+    description: 'Roll a skill back to a previous version and re-project SKILL.md.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string', description: 'Skill name.' },
+        version: { type: 'integer', description: 'Target version number.' },
+      },
+      required: ['name', 'version'],
+    },
+    output: textOutput,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      if (provider.rollbackSkill === undefined) return 'This knowledge provider does not support skills.'
+      const args = asRecord(raw)
+      const name = requireNonEmptyString(args.name, 'name', 200)
+      const version = optionalInteger(args.version, 'version', 1, 1_000_000)
+      if (version === undefined) throw new Error('version is required')
+      const result = await provider.rollbackSkill(name, version)
+      return `已回滚：${result.name} → v${result.version}`
+    },
+  }
+}
+
 function wikiSearchTool(provider: KnowledgeProvider): ToolDefinitionLike {
   return {
     name: 'wiki_search',

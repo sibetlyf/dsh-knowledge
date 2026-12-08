@@ -119,6 +119,23 @@ export interface KnowledgeProvider {
    * 因此模型路由由上层决定（与 DSH 会话模型一致），提供者只管落库与校验。
    */
   buildWikiForEntry?(entryId: string, options: { callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>; budgetTokens?: number; maxPages?: number }, signal?: AbortSignal): Promise<{ status: string; pages: number; tokensEst: number; reason: string }>
+  /** 技能库（可选能力） */
+  listSkills?(status?: 'candidate' | 'active' | 'rejected' | 'deprecated'): Array<{ name: string; status: string; version: number; usageCount: number; modelScope: string[]; contentMd: string }>
+  listSkillProposals?(name?: string, limit?: number): Array<{ hash: string; name: string; decision: string; delta: number; reason: string; createdAt: string }>
+  applySkillProposal?(input: { name: string; action: 'create' | 'update'; contentMd: string }): Promise<{ name: string; version: number; path?: string }>
+  rollbackSkill?(name: string, version: number): Promise<{ name: string; version: number; path?: string }>
+  promoteSkill?(name: string): Promise<{ name: string; version: number; path?: string }>
+  deprecateSkill?(name: string): boolean
+  /** 列出某知识库的 Wiki 页（可选能力） */
+  listWikiPages?(kbId: string): WikiPageRecord[]
+  /** 从 Wiki 页生成技能候选（可选能力；模型由调用方注入） */
+  saveSkillCandidate?(input: {
+    knowledgeBaseId: string
+    pages: Array<{ slug: string; title: string; summary: string; contentMd: string; status: string }>
+    targetSkill?: string
+    callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>
+  }): Promise<{ name?: string; decision: string; reason: string; hash?: string }>
+
   /** 读取单个 Wiki 页（可选能力） */
   getWikiPage?(slug: string, signal?: AbortSignal): Promise<WikiPageRecord | undefined>
 }

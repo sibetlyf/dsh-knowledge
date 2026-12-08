@@ -2382,3 +2382,10 @@ html,
 .slash-item:hover, .slash-item.is-active { background: rgba(75,123,236,.14); }
 .slash-hint { font-size: 11px; opacity: .6; }
 @media (prefers-color-scheme: dark) { .slash-menu { background: #1b1d22; } }
+
+
+/* ── 技能库 ───────────────────────────────────────────────── */
+.skill-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border, rgba(127,127,127,.22)); border-radius: 8px; margin-bottom: 6px; }
+.skill-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.skill-meta { font-size: 11px; opacity: .65; }
+.skill-actions { display: flex; gap: 6px; }

@@ -147,6 +147,7 @@ const state = {
 }
 
 let scrollRestoreFrame = 0
+const skillState = { skills: [], proposals: [], message: '', loading: false }
 const fileState = {
   documents: [], artifacts: [], artifactPreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', baseId: '',
@@ -390,6 +391,7 @@ async function navigate(view) {
     }
     if (view === 'candidates') await Promise.all([loadChangeReview(), loadMarkdownPreview()])
     if (controller.signal.aborted) return
+    if (view === 'skills') await loadSkillsView(controller.signal)
     if (view === 'files') await loadFilesView(controller.signal)
     if (view === 'wiki') await loadWiki(controller.signal)
     if (view === 'overview') await loadOverview(controller.signal)
@@ -1410,7 +1412,7 @@ function renderSidebar() {
   const pending = state.candidateCounts?.pending
   const navGroups = [
     ['笔记工作区', [['notes', '笔记文档'], ['shares', '已分享']]],
-    ['知识工作区', [['entries', '知识文档'], ['files', '文件预览与编辑'], ['wiki', 'Wiki 百科'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
+    ['知识工作区', [['entries', '知识文档'], ['files', '文件预览与编辑'], ['skills', '技能库'], ['wiki', 'Wiki 百科'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
     ['工作记录', [['calendar', '工作日历'], ['worklog', '工作日报']]],
     ['连接', [['tokens', '访问管理']].filter(([id]) => id !== 'tokens' || !state.service.remote)],
   ].filter(([, items]) => items.length)
@@ -1785,6 +1787,67 @@ function renderCollabPanel() {
       actionButton('发送', () => { fileState.collabInstruction = input.value; void sendCollabInstruction(input.value) }, 'primary small')))
 }
 
+
+async function loadSkillsView(signal) {
+  skillState.loading = true
+  skillState.message = ''
+  try {
+    const [skills, proposals] = await Promise.all([
+      api('skills', { signal }),
+      api('skills/proposals?limit=20', { signal }).catch(() => ({ proposals: [] })),
+    ])
+    skillState.skills = Array.isArray(skills?.skills) ? skills.skills : []
+    skillState.proposals = Array.isArray(proposals?.proposals) ? proposals.proposals : []
+  } catch (error) {
+    skillState.message = error?.message || '读取技能库失败'
+  } finally {
+    skillState.loading = false
+  }
+}
+
+async function skillAction(name, action, extra = {}) {
+  try {
+    await api(`skills/${encodeURIComponent(name)}/${action}`, { method: 'POST', body: extra })
+    skillState.message = action === 'promote' ? `已激活 ${name}` : action === 'deprecate' ? `已下线 ${name}` : `已回滚 ${name}`
+  } catch (error) {
+    skillState.message = error?.message || '操作失败'
+  }
+  await loadSkillsView()
+  renderShell()
+}
+
+function renderSkills() {
+  const rows = skillState.skills.map(skill => element('div', { class: 'skill-row' },
+    element('div', { class: 'skill-main' },
+      element('strong', {}, skill.name),
+      element('span', { class: `wiki-status wiki-status-${skill.status === 'active' ? 'done' : 'partial'}` }, skill.status),
+      element('span', { class: 'skill-meta' }, `v${skill.version} · 用 ${skill.usageCount} 次 · scope ${(skill.modelScope || ['*']).join(', ')}`)),
+    element('div', { class: 'skill-actions' },
+      skill.status === 'candidate' ? actionButton('激活', () => { void skillAction(skill.name, 'promote') }, 'primary small') : null,
+      skill.status === 'active' ? actionButton('下线', () => { void skillAction(skill.name, 'deprecate') }, 'ghost small') : null,
+      actionButton('回滚到上一版', () => { void skillAction(skill.name, 'rollback', { version: Math.max(1, skill.version - 1) }) }, 'ghost small'))))
+
+  const proposals = skillState.proposals.map(item => element('div', { class: 'skill-row' },
+    element('div', { class: 'skill-main' },
+      element('span', {}, `${item.name} · ${item.decision} · Δ${item.delta}`),
+      element('span', { class: 'skill-meta' }, item.reason || '')),
+    element('div', { class: 'skill-actions' }, element('span', { class: 'skill-meta' }, item.createdAt.slice(0, 16)))))
+
+  return element('div', { class: 'wiki-workspace' },
+    element('header', { class: 'wiki-toolbar' },
+      element('div', { class: 'wiki-toolbar-title' }, '技能库'),
+      element('div', { class: 'wiki-toolbar-actions' },
+        skillState.message ? element('span', { class: 'wiki-message' }, skillState.message) : null,
+        actionButton('刷新', () => { void loadSkillsView() }, 'ghost small'))),
+    element('div', { class: 'wiki-split' },
+      element('div', { class: 'file-list-column' },
+        element('div', { class: 'file-section-label' }, '技能'),
+        rows.length === 0 ? element('p', { class: 'empty-hint' }, skillState.loading ? '正在加载…' : '技能库为空：在会话里用 skill_harvest 生成候选。') : rows),
+      element('section', { class: 'wiki-detail' },
+        element('h2', {}, '最近的提案与门控结果'),
+        proposals.length === 0 ? element('p', { class: 'empty-hint' }, '暂无提案记录。') : proposals)))
+}
+
 function renderFiles() {
   const documentList = fileState.documents.length === 0
     ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
@@ -1988,6 +2051,7 @@ function renderCurrentView() {
     writebackWorkspace = createWritebackWorkspace({ element, actionButton, openConfirm, sessionId: mountContext.sessionId })
     return writebackWorkspace.root
   }
+  if (state.view === 'skills') return renderSkills()
   if (state.view === 'files') return renderFiles()
   if (state.view === 'wiki') return renderWiki()
   if (state.view === 'overview') return renderOverview()

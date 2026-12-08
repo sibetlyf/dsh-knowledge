@@ -1,6 +1,7 @@
 import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
+import { handleSkillsHttp } from './skills/http.js'
 import { handleDocsHttp } from './documents/http.js'
 import { listArtifacts, readArtifactBytes, replaceArtifactBytes } from './artifacts/http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -331,6 +332,12 @@ async function dispatch(
       return
     }
     throw httpError(404, 'artifact route not found')
+  }
+  if (segments[0] === 'skills') {
+    requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
+    const result = await handleSkillsHttp({ provider }, method, segments, url.searchParams, () => readObject(req))
+    if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'skill request failed')
+    return sendJson(res, 200, result.body)
   }
   if (segments[0] === 'docs') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
