@@ -2712,9 +2712,16 @@ function configSection(title, description, fields) {
     element('div', { class: 'config-grid' }, fields))
 }
 
+function configReadonly(label, value) {
+  return element('div', { class: 'config-field config-readonly' },
+    element('span', { class: 'config-readonly-label' }, label),
+    element('strong', {}, value === undefined || value === '' ? '未设置' : String(value)))
+}
+
 function renderConfigPage() {
   if (state.config === null) return element('p', { class: 'empty-hint' }, '正在读取配置…')
   const effective = state.config.effective || {}
+  const runtime = state.config.runtime || {}
   return element('div', { class: 'config-page' },
     element('div', { class: 'config-page-head' },
       element('div', {},
@@ -2723,6 +2730,15 @@ function renderConfigPage() {
         element('p', { class: 'config-path' }, `覆盖文件：${state.config.overridesPath || '未配置'}`)),
       actionButton(state.configSaving ? '保存中…' : '保存配置', () => { void saveConfigPage() }, 'primary', { disabled: state.configSaving })),
     state.configMessage ? element('p', { class: 'config-message' }, state.configMessage) : null,
+    configSection('运行时实际配置', '来自 DSH YML、connection.json 与 service.json 的当前生效值；凭据只显示是否已配置。', [
+      configReadonly('实际后端', runtime.backend),
+      configReadonly('实际远程地址', runtime.remoteUrl),
+      configReadonly('远程 Token', runtime.remoteTokenConfigured ? '已配置' : '未配置'),
+      configReadonly('请求超时（毫秒）', runtime.remoteTimeoutMs),
+      configReadonly('回写模型', runtime.writebackProvider && runtime.writebackModel ? `${runtime.writebackProvider} / ${runtime.writebackModel}` : '跟随会话'),
+      configReadonly('连接配置', runtime.connectionPath),
+      configReadonly('服务配置', runtime.servicePath),
+    ]),
     configSection('连接与存储', '知识库后端、数据库与持久化路径。', [
       configField('backend', '知识库来源', 'select', effective.backend, [{ value: 'local', label: '本地 SQLite' }, { value: 'remote', label: '远程中央服务' }]),
       configField('databasePath', 'SQLite 路径', 'string', effective.databasePath),
