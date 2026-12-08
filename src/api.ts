@@ -61,6 +61,7 @@ export interface KnowledgeApiOptions {
   }
   /** 零拷贝外链文件登记（仅本地 Provider 支持）。 */
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
+  docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
 }
 
 export function registerKnowledgeApi(
@@ -344,6 +345,13 @@ async function dispatch(
     const result = await handleSkillsHttp({ provider }, method, segments, url.searchParams, () => readObject(req))
     if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'skill request failed')
     return sendJson(res, 200, result.body)
+  }
+  if (segments[0] === 'doc-link' && segments[1] === 'scan' && options.docLinkScan !== undefined) {
+    if (method !== 'POST') throw httpError(405, 'method not allowed')
+    requirePermission(actor.permissions, 'write')
+    const body = await readObject(req)
+    if (typeof body.knowledgeBaseId !== 'string' || body.knowledgeBaseId.trim().length === 0) throw httpError(400, 'knowledgeBaseId is required')
+    return sendJson(res, 200, await options.docLinkScan(body.knowledgeBaseId.trim()))
   }
   if (segments[0] === 'doc-link' && segments.length === 1 && options.docLink !== undefined) {
     if (method !== 'POST') throw httpError(405, 'method not allowed')

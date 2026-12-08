@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -1750,6 +1750,43 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return undefined
     }
     return this.refreshLinkedSource(entryId)
+  }
+
+  /** 扫描笔记工作区，把上传的 Office/PDF/图片自动纳入指定知识库。 */
+  async importNoteVaultSources(knowledgeBaseId: string): Promise<{ scanned: number; linked: number; skipped: number; errors: string[] }> {
+    const root = `${this.dbPath}.note-workspaces/local/vault`
+    const allowed = new Set(['md', 'markdown', 'txt', 'pdf', 'docx', 'docm', 'xlsx', 'xlsm', 'pptx', 'pptm', 'ppsx', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'])
+    const files: string[] = []
+    const walk = async (directory: string): Promise<void> => {
+      let entries
+      try { entries = await readdir(directory, { withFileTypes: true }) } catch { return }
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue
+        const path = join(directory, entry.name)
+        if (entry.isDirectory()) await walk(path)
+        else if (allowed.has(entry.name.split('.').pop()?.toLowerCase() ?? '')) files.push(path)
+        if (files.length >= 100) return
+      }
+    }
+    await walk(root)
+    let linked = 0
+    let skipped = 0
+    const errors: string[] = []
+    for (const path of files) {
+      const existing = this.db.prepare('SELECT source_mtime_ms,source_size FROM knowledge_document_sources WHERE source_path=?').get(path) as SqlRow | undefined
+      try {
+        const info = await stat(path)
+        if (existing !== undefined && Math.trunc(info.mtimeMs) === Number(existing.source_mtime_ms) && info.size === Number(existing.source_size)) {
+          skipped += 1
+          continue
+        }
+        await this.linkSource({ path, knowledgeBaseId, group: '笔记上传' })
+        linked += 1
+      } catch (error) {
+        if (errors.length < 10) errors.push(`${path}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    return { scanned: files.length, linked, skipped, errors }
   }
 
   /** 外链文档对应的本机源文件路径。 */

@@ -400,11 +400,23 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   }
 
   const configSecrets = new Set(['remoteToken', 'apiToken', 'ocrApiKey'])
-  const configDefaults = Object.fromEntries(Object.entries(config).filter(([key]) => !configSecrets.has(key)))
+  const configExtraDefaults = {
+    ocrEnabled: false,
+    ocrBaseUrl: 'https://api.siliconflow.cn/v1',
+    ocrModel: 'deepseek-ai/DeepSeek-OCR',
+    ocrTimeoutMs: 90_000,
+  }
+  const configDefaults = {
+    ...configExtraDefaults,
+    ...Object.fromEntries(Object.entries(config).filter(([key]) => !configSecrets.has(key))),
+  }
   const configView = () => ({
     defaults: configDefaults,
     overrides: Object.fromEntries(Object.entries(configOverrides).filter(([key]) => !configSecrets.has(key))),
-    effective: Object.fromEntries(Object.entries(resolved).filter(([key]) => !configSecrets.has(key))),
+    effective: {
+      ...configExtraDefaults,
+      ...Object.fromEntries(Object.entries(resolved).filter(([key]) => !configSecrets.has(key))),
+    },
     configuredSecrets: {
       remoteToken: typeof (config.remoteToken ?? configOverrides.remoteToken) === 'string' && String(config.remoteToken ?? configOverrides.remoteToken).length > 0,
       apiToken: typeof (config.apiToken ?? configOverrides.apiToken) === 'string' && String(config.apiToken ?? configOverrides.apiToken).length > 0,
@@ -427,7 +439,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     restartRequired: false,
   })
   const updateConfigOverrides = async (patch: ConfigOverrides): Promise<unknown> => {
-    const allowed = new Set([...Object.keys(config), ...Object.keys(resolved)])
+    const allowed = new Set([...Object.keys(config), ...Object.keys(resolved), ...Object.keys(configExtraDefaults)])
     const next: ConfigOverrides = { ...configOverrides }
     for (const [key, value] of Object.entries(patch)) {
       if (!allowed.has(key)) throw Object.assign(new Error(`unknown knowledge config key: ${key}`), { status: 400 })
@@ -540,7 +552,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(fuelRole === undefined ? {} : { fuelRole }),
             })
-          } }),
+          }, docLinkScan: (knowledgeBaseId: string) => managementProvider.importNoteVaultSources(knowledgeBaseId) }),
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           tencentDocs,

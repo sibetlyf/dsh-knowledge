@@ -215,7 +215,7 @@ const skillState = { skills: [], proposals: [], message: '', loading: false }
 const fileState = {
   documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', collabSelection: '', baseId: '',
-  fileQuery: '', kbId: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
+  fileQuery: '', kbId: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, kbLoading: false, mode: 'preview',
   blockNoteSource: '',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
@@ -2288,6 +2288,33 @@ function fileFolderRow(name, count, onClick) {
     element('span', { class: 'file-folder-count' }, String(count)))
 }
 
+async function openFileKnowledgeBase(id) {
+  fileState.kbId = id
+  fileState.fileDir = ''
+  fileState.fileSub = ''
+  fileState.message = ''
+  if (fileState.documents.some(doc => doc.knowledgeBaseId === id)) {
+    renderShell()
+    return
+  }
+  fileState.kbLoading = true
+  renderShell()
+  try {
+    await api('doc-link/scan', { method: 'POST', body: { knowledgeBaseId: id } }).catch(() => {})
+    const data = await api(`documents?index=1&knowledgeBaseId=${encodeURIComponent(id)}&limit=2000`)
+    const documents = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : (Array.isArray(data?.documents) ? data.documents : []))
+    const known = new Map(fileState.documents.map(doc => [doc.id, doc]))
+    for (const doc of documents) known.set(doc.id, doc)
+    fileState.documents = [...known.values()]
+    fileState.documentsTotal = Math.max(fileState.documentsTotal, Number(data?.total ?? documents.length) || documents.length)
+  } catch (error) {
+    fileState.message = error?.message || '读取该知识库文档失败'
+  } finally {
+    fileState.kbLoading = false
+    renderShell()
+  }
+}
+
 function openLinkLocalFile() {
   const path = formField('本机文件绝对路径', 'text', '', { placeholder: 'G:\\docs\\发布规范.docx', spellcheck: 'false' })
   const bases = Array.isArray(state.knowledgeBases) ? state.knowledgeBases.filter(base => base.status === 'active') : []
@@ -2363,10 +2390,7 @@ function renderFileSidebar() {
       ? knownBases
       : [...counts.keys()].map(id => ({ id, name: id }))
     const folders = bases.map(base => fileFolderRow(kbName(base.id), counts.get(base.id) ?? 0, () => {
-      fileState.kbId = base.id
-      fileState.fileDir = ''
-      fileState.fileSub = ''
-      renderShell()
+      void openFileKnowledgeBase(base.id)
     }))
     if (fileState.artifacts.length > 0) {
       folders.push(fileFolderRow('制品文件', fileState.artifacts.length, () => {
@@ -2380,14 +2404,19 @@ function renderFileSidebar() {
       ? element('div', { class: 'file-folders' }, folders)
       : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有知识库。')
   } else if (fileState.fileDir === '') {
-    const folders = [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
-      fileState.fileDir = folder.name
-      fileState.fileSub = ''
-      renderShell()
-    }))
-    content = folders.length > 0
-      ? element('div', { class: 'file-folders' }, folders)
-      : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '这个知识库还没有可编辑的文档。')
+    if (fileState.kbLoading) {
+      content = element('p', { class: 'empty-hint' }, '正在读取该知识库的文档…')
+      hint = ''
+    } else {
+      const folders = [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
+        fileState.fileDir = folder.name
+        fileState.fileSub = ''
+        renderShell()
+      }))
+      content = folders.length > 0
+        ? element('div', { class: 'file-folders' }, folders)
+        : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '这个知识库还没有可编辑的文档。')
+    }
   } else {
     const first = byPath.get(fileState.fileDir)
     if (fileState.fileSub === '') {
