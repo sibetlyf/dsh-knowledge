@@ -14,6 +14,7 @@ import type { LlmLike } from '../runtime.js'
 export interface DocsHttpDeps {
   provider: LocalKnowledgeProvider
   llm: LlmLike
+  fallbackRoute?: { provider: string; model: string }
   onDelta?: (text: string) => void
 }
 
@@ -42,7 +43,7 @@ async function resolveRoute(
   if (base !== undefined && base.writebackProvider !== undefined && base.writebackModel !== undefined) {
     return { provider: base.writebackProvider, model: base.writebackModel }
   }
-  return undefined
+  return deps.fallbackRoute
 }
 
 export async function handleDocsHttp(
