@@ -2252,8 +2252,9 @@ function renderFiles() {
         link.setAttribute('data-knowledge-blocknote', '')
         document.head.appendChild(link)
       }
-      const runtime = await withTimeout(loadBlockNote(), 7_000, 'BlockNote 加载超时')
+      const runtime = await loadBlockNote()
       if (!editorHost.isConnected || state.view !== 'files') return
+      if (fileState.dirty) return
       editorHost.replaceChildren()
       blockNoteHandle = runtime.mount({
         container: editorHost,
@@ -2266,7 +2267,7 @@ function renderFiles() {
     } catch (error) {
       fileState.editorKind = 'plain'
       mountPlainFileEditor(editorHost)
-      fileState.message = '编辑器组件加载较慢，已切换到纯文本编辑；保存不受影响'
+      fileState.message = 'BlockNote 加载失败，已切换纯文本编辑；保存不受影响'
       renderShell()
     }
   })
