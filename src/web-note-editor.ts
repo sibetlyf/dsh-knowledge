@@ -110,6 +110,7 @@ export function createMarkdownEditor(options: MarkdownEditorOptions): MarkdownEd
         spellcheck: 'false',
       },
       handleKeyDown: (_view, event) => {
+        if (slashKeyDown(event)) return true
         if (!(event.metaKey || event.ctrlKey)) return false
         const key = event.key.toLocaleLowerCase()
         if (key === 's') {
@@ -140,6 +141,95 @@ export function createMarkdownEditor(options: MarkdownEditorOptions): MarkdownEd
     })
   }
 
+  // ── 斜杠菜单（参考 BlockNote）：输入 / 弹出块与格式命令 ─────────────
+  const slashItems: Array<{ label: string; hint: string; run: () => boolean }> = [
+    { label: '标题 1', hint: '大标题', run: () => editor.chain().focus().toggleHeading({ level: 1 }).run() },
+    { label: '标题 2', hint: '中标题', run: () => editor.chain().focus().toggleHeading({ level: 2 }).run() },
+    { label: '标题 3', hint: '小标题', run: () => editor.chain().focus().toggleHeading({ level: 3 }).run() },
+    { label: '正文', hint: '普通段落', run: () => editor.chain().focus().setParagraph().run() },
+    { label: '项目符号列表', hint: '无序列表', run: () => editor.chain().focus().toggleBulletList().run() },
+    { label: '编号列表', hint: '有序列表', run: () => editor.chain().focus().toggleOrderedList().run() },
+    { label: '待办清单', hint: '任务列表', run: () => editor.chain().focus().toggleTaskList().run() },
+    { label: '引用', hint: '引用块', run: () => editor.chain().focus().toggleBlockquote().run() },
+    { label: '代码块', hint: '多行代码', run: () => editor.chain().focus().toggleCodeBlock().run() },
+    { label: '表格', hint: '3×3 表格', run: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+    { label: '分割线', hint: '水平线', run: () => editor.chain().focus().setHorizontalRule().run() },
+    { label: '加粗', hint: '粗体强调', run: () => editor.chain().focus().toggleBold().run() },
+    { label: '斜体', hint: '斜体强调', run: () => editor.chain().focus().toggleItalic().run() },
+  ]
+
+  let slashEl: HTMLElement | undefined
+  let slashIndex = 0
+
+  const closeSlash = (): void => {
+    if (slashEl === undefined) return
+    slashEl.remove()
+    slashEl = undefined
+    options.host.classList.remove("slash-host-open")
+  }
+
+  const runSlash = (index: number): void => {
+    const item = slashItems[index]
+    closeSlash()
+    item?.run()
+    editor.commands.focus()
+  }
+
+  const paintSlash = (): void => {
+    if (slashEl === undefined) return
+    const node = slashEl
+    node.replaceChildren()
+    slashItems.forEach((item, index) => {
+      const button = document.createElement("button")
+      button.type = "button"
+      button.className = index === slashIndex ? "slash-item is-active" : "slash-item"
+      button.textContent = item.label
+      const hint = document.createElement("span")
+      hint.className = "slash-hint"
+      hint.textContent = item.hint
+      button.append(hint)
+      button.addEventListener("mousedown", (event) => { event.preventDefault(); runSlash(index) })
+      node.append(button)
+    })
+  }
+
+  const openSlash = (coords: { left: number; bottom: number }): void => {
+    closeSlash()
+    const node = document.createElement("div")
+    node.className = "slash-menu"
+    node.setAttribute("role", "menu")
+    node.style.position = "fixed"
+    node.style.left = `${Math.max(8, coords.left)}px`
+    node.style.top = `${Math.min(window.innerHeight - 320, coords.bottom + 6)}px`
+    slashIndex = 0
+    slashEl = node
+    options.host.classList.add("slash-host-open")
+    options.host.append(node)
+    paintSlash()
+  }
+
+  const slashKeyDown = (event: KeyboardEvent): boolean => {
+    if (slashEl === undefined) {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return false
+      event.preventDefault()
+      const coords = editor.view.coordsAtPos(editor.state.selection.from)
+      openSlash({ left: coords.left, bottom: coords.bottom })
+      return true
+    }
+    if (event.key === "Escape") { event.preventDefault(); closeSlash(); return true }
+    if (event.key === "ArrowDown") { event.preventDefault(); slashIndex = (slashIndex + 1) % slashItems.length; paintSlash(); return true }
+    if (event.key === "ArrowUp") { event.preventDefault(); slashIndex = (slashIndex - 1 + slashItems.length) % slashItems.length; paintSlash(); return true }
+    if (event.key === "Enter") { event.preventDefault(); runSlash(slashIndex); return true }
+    return false
+  }
+
+  const onDocPointerDown = (event: Event): void => {
+    if (slashEl === undefined) return
+    if (event.target instanceof Node && slashEl.contains(event.target)) return
+    closeSlash()
+  }
+  document.addEventListener("pointerdown", onDocPointerDown, true)
+
   return {
     getMarkdown: () => editor.getMarkdown(),
     focus: () => editor.commands.focus(),
@@ -150,6 +240,8 @@ export function createMarkdownEditor(options: MarkdownEditorOptions): MarkdownEd
     openFind: () => chrome?.openFind(),
     toggleOutline: () => chrome?.toggleOutline(),
     destroy: () => {
+      closeSlash()
+      document.removeEventListener("pointerdown", onDocPointerDown, true)
       chrome?.destroy()
       chrome = undefined
       editor.destroy()
