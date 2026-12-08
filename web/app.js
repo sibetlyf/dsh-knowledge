@@ -1821,9 +1821,32 @@ const COLLAB_PRESETS = [
 ]
 
 function collabSelection() {
-  const current = String(window.getSelection?.()?.toString?.() ?? '').trim()
-  if (current.length > 0) fileState.collabSelection = current
-  return current.length > 0 ? current : fileState.collabSelection
+  const selection = window.getSelection?.()
+  const current = String(selection?.toString?.() ?? '').trim()
+  if (current.length > 0) {
+    fileState.collabSelection = current
+    return current
+  }
+  const anchor = selection?.anchorNode
+  const anchorElement = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor
+  const block = anchorElement?.closest?.('.bn-block-content, .bn-block, [data-content-type]')
+  const blockText = String(block?.innerText ?? '').trim()
+  if (blockText.length > 0) {
+    fileState.collabSelection = blockText
+    return blockText
+  }
+  const active = document.activeElement
+  if (active instanceof HTMLTextAreaElement && active.classList.contains('file-editor-body')) {
+    const value = active.value
+    const start = value.lastIndexOf('\n', Math.max(0, active.selectionStart - 1)) + 1
+    const endIndex = value.indexOf('\n', active.selectionStart)
+    const line = value.slice(start, endIndex < 0 ? value.length : endIndex).trim()
+    if (line.length > 0) {
+      fileState.collabSelection = line
+      return line
+    }
+  }
+  return fileState.collabSelection
 }
 
 document.addEventListener('selectionchange', () => {

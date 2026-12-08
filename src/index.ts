@@ -406,6 +406,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       if (enabled) {
         if (managementProvider === undefined) throw connectionError(409, '当前 DSH 没有可供远程访问的本地知识库。')
         disposePublicApi = registerKnowledgeApi(httpRuntime, managementProvider, resolved.apiPrefix, {
+          wikiLlm: httpRuntime.llm,
           worklog: journalDispatch,
           worklogBrowser: journalBrowse,
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
@@ -464,6 +465,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       } else if (managementProvider !== undefined) {
         disposeManagementApi = registerKnowledgeApi(httpRuntime, managementProvider, LOCAL_MANAGEMENT_API_PREFIX, {
           authMode: 'same-origin',
+          wikiLlm: httpRuntime.llm,
           worklog: journalDispatch,
           worklogBrowser: journalBrowse,
           ...(localNoteVault?{noteWorkspace:{vault:localNoteVault}}:{}),
