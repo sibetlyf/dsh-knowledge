@@ -70,6 +70,7 @@ export function registerKnowledgeTools(
   register(wikiIndexTool(provider))
   register(wikiSearchTool(provider, 'knowledge_wiki_search'))
   register(wikiReadTool(provider, 'knowledge_wiki_read'))
+  register(docLinkTool(provider))
   register(docReadTool(provider))
   register(docApplyEditTool(provider))
   register(wikiBuildTool(ctx, provider))
@@ -537,6 +538,46 @@ function skillRollbackTool(provider: KnowledgeProvider): ToolDefinitionLike {
       if (version === undefined) throw new Error('version is required')
       const result = await provider.rollbackSkill(name, version)
       return `已回滚：${result.name} → v${result.version}`
+    },
+  }
+}
+
+function docLinkTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'knowledge_doc_link',
+    description: 'Register a local file as a linked knowledge source without copying it. Parses Markdown/text, PDF, Word, Excel and PPT into a knowledge document; only the absolute source path, sha256, mtime and parsed Markdown are stored. Re-linking the same path updates the same document.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        path: { type: 'string', description: 'Absolute local file path.' },
+        knowledgeBaseId: { type: 'string', description: 'Target knowledge base id; defaults to the built-in default base.' },
+        title: { type: 'string', description: 'Optional document title.' },
+        fuelRole: { type: 'string', enum: ['none', 'sop', 'spec', 'template', 'postmortem'], description: 'Mark this document as Skill fuel.' },
+      },
+      required: ['path'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => false,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const args = asRecord(raw)
+      const path = requireNonEmptyString(args.path, 'path', 4000)
+      if (provider.linkSource === undefined) return 'This knowledge provider does not support linked local files.'
+      const result = await provider.linkSource({
+        path,
+        ...(typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? { knowledgeBaseId: args.knowledgeBaseId.trim() } : {}),
+        ...(typeof args.title === 'string' && args.title.trim() ? { title: args.title.trim() } : {}),
+        ...(typeof args.fuelRole === 'string' ? { fuelRole: args.fuelRole as 'none' | 'sop' | 'spec' | 'template' | 'postmortem' } : {}),
+      })
+      return [
+        `已${result.refreshed ? '刷新' : '登记'}外链文档：${result.title}`,
+        `entryId：${result.entryId}`,
+        `知识库：${result.knowledgeBaseId}`,
+        `源文件：${result.sourcePath}`,
+        `sha256：${result.sha256}`,
+        `文本：${result.chars} 字符${result.truncated ? '（已截断）' : ''}`,
+      ].join('\n')
     },
   }
 }

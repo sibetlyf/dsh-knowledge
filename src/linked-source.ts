@@ -1,0 +1,90 @@
+import { createHash } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
+import { extname, isAbsolute, resolve } from 'node:path'
+import { extractOfficeText, officeKind } from './artifacts/office-text.js'
+import { extractPdfText } from './pdf-parser.js'
+
+export interface LinkedSourceInput {
+  path: string
+  title?: string
+  group?: string
+  knowledgeBaseId?: string
+  fuelRole?: 'none' | 'sop' | 'spec' | 'template' | 'postmortem'
+  maxChars?: number
+}
+
+export interface LinkedSourceFile {
+  path: string
+  title: string
+  extension: string
+  sha256: string
+  size: number
+  mtimeMs: number
+  text: string
+  truncated: boolean
+}
+
+export interface LinkedSourceResult {
+  entryId: string
+  title: string
+  knowledgeBaseId: string
+  storageMode: 'linked'
+  sourcePath: string
+  sha256: string
+  size: number
+  mtimeMs: number
+  chars: number
+  truncated: boolean
+  refreshed: boolean
+}
+
+const MAX_BYTES = 32 * 1024 * 1024
+
+export async function readLinkedSource(input: LinkedSourceInput): Promise<LinkedSourceFile> {
+  if (typeof input.path !== 'string' || input.path.trim().length === 0) throw new Error('文件路径不能为空')
+  const absolute = resolve(input.path.trim())
+  if (!isAbsolute(absolute)) throw new Error('必须使用绝对文件路径')
+  const info = await stat(absolute)
+  if (!info.isFile()) throw new Error(`不是文件：${absolute}`)
+  if (info.size > MAX_BYTES) throw new Error(`文件超过 ${Math.round(MAX_BYTES / 1024 / 1024)} MiB 上限`)
+  const extension = extname(absolute).replace(/^\./u, '').toLowerCase()
+  if (extension.length === 0) throw new Error('文件没有扩展名，无法判断解析方式')
+  const bytes = await readFile(absolute)
+  const maxChars = Math.max(1_000, Math.min(input.maxChars ?? 46_000, 200_000))
+  let text = ''
+  if (['md', 'markdown', 'mdx', 'txt', 'text', 'log', 'csv', 'tsv', 'json'].includes(extension)) {
+    text = bytes.toString('utf8')
+  } else if (extension === 'pdf') {
+    text = extractPdfText(bytes.subarray(0, MAX_BYTES))
+  } else if (officeKind(extension) !== undefined) {
+    text = extractOfficeText(extension, bytes, maxChars)
+  } else {
+    throw new Error(`暂不支持解析 .${extension}；支持 Markdown/文本、PDF、Word、Excel、PPT`)
+  }
+  const truncated = text.length > maxChars
+  if (truncated) text = text.slice(0, maxChars)
+  if (text.trim().length === 0) throw new Error('文件没有可提取的文本（可能是扫描件或二进制内容）')
+  const title = input.title?.trim() || absolute.split(/[\\/]/u).pop()?.replace(/\.[^.]+$/u, '') || '外链文档'
+  return {
+    path: absolute,
+    title,
+    extension,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    size: info.size,
+    mtimeMs: Math.trunc(info.mtimeMs),
+    text: text.trim(),
+    truncated,
+  }
+}
+
+export function linkedSourceMarkdown(file: LinkedSourceFile, sourceLabel: string): string {
+  return [
+    `# ${file.title}`,
+    '',
+    `> 外链源文件：\`${sourceLabel}\``,
+    `> SHA-256：\`${file.sha256}\``,
+    '',
+    file.text,
+    file.truncated ? '\n\n> 文本已按上限截断，完整内容仍在原文件。' : '',
+  ].join('\n')
+}

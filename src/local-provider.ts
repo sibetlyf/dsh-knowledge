@@ -66,6 +66,7 @@ import { appendLog, formatLogLine, lintWiki, renderWikiIndex, type LintReport, t
 import { splitEntrySections } from './wiki/sections.js'
 import { searchWikiPages, type WikiSearchHit } from './wiki/search.js'
 import type { WikiPageRecord } from './wiki/store.js'
+import { linkedSourceMarkdown, readLinkedSource, type LinkedSourceInput, type LinkedSourceResult } from './linked-source.js'
 import { enqueueDocumentProjection } from './documents/projection-queue.js'
 import { applyKnowledgeTextEdits, mergeKnowledgeBodies } from './knowledge-merge.js'
 import { normalizeFinalizationChange } from './document-lifecycle.js'
@@ -1667,6 +1668,110 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (row === undefined) throw notFound('API token', id)
     if (row.revoked_at === null) throw conflict('only revoked API tokens can be deleted')
     this.db.prepare('DELETE FROM api_tokens WHERE id = ?').run(id)
+  }
+
+  /** 登记本机外链文件：只保存路径、哈希和解析后的 Markdown，不复制源文件。 */
+  async linkSource(input: LinkedSourceInput): Promise<LinkedSourceResult> {
+    this.assertOpen()
+    await this.documentsReady
+    const file = await readLinkedSource(input)
+    const knowledgeBaseId = input.knowledgeBaseId?.trim() || DEFAULT_KNOWLEDGE_BASE_ID
+    const existing = this.db.prepare('SELECT entry_id FROM knowledge_document_sources WHERE source_path=?').get(file.path) as SqlRow | undefined
+    const body = linkedSourceMarkdown(file, file.path)
+    let entryId: string
+    let refreshed = false
+    if (existing !== undefined) {
+      const entry = await this.get(String(existing.entry_id))
+      if (entry === undefined) throw new Error(`外链文档 ${existing.entry_id} 已不存在`)
+      await this.update(entry.id, {
+        knowledgeBaseId: entry.knowledgeBaseId,
+        group: entry.group ?? '外链文档',
+        title: input.title?.trim() || entry.title,
+        body,
+        type: entry.type,
+        tags: [...new Set([...entry.tags, 'linked-source', file.extension])],
+        scope: entry.scope,
+        confidence: entry.confidence,
+      }, undefined, entry.version)
+      entryId = entry.id
+      refreshed = true
+    } else {
+      const entry = await this.create({
+        knowledgeBaseId,
+        group: input.group?.trim() || '外链文档',
+        title: input.title?.trim() || file.title,
+        body,
+        type: 'fact',
+        tags: ['linked-source', file.extension],
+        scope: { kind: 'global' },
+        confidence: 0.9,
+      })
+      entryId = entry.id
+    }
+    this.db.prepare(`
+      INSERT INTO knowledge_document_sources(
+        entry_id,storage_mode,source_path,source_sha256,source_mtime_ms,source_size,
+        extension,fuel_role,locator_map_json,table_schema_json,last_parsed_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(entry_id) DO UPDATE SET
+        source_path=excluded.source_path, source_sha256=excluded.source_sha256,
+        source_mtime_ms=excluded.source_mtime_ms, source_size=excluded.source_size,
+        extension=excluded.extension, fuel_role=excluded.fuel_role, last_parsed_at=excluded.last_parsed_at
+    `).run(
+      entryId, 'linked', file.path, file.sha256, file.mtimeMs, file.size,
+      file.extension, input.fuelRole ?? 'none', '[]', null, nowIso(),
+    )
+    const entry = await this.get(entryId)
+    return {
+      entryId,
+      title: entry?.title ?? file.title,
+      knowledgeBaseId: entry?.knowledgeBaseId ?? knowledgeBaseId,
+      storageMode: 'linked',
+      sourcePath: file.path,
+      sha256: file.sha256,
+      size: file.size,
+      mtimeMs: file.mtimeMs,
+      chars: body.length,
+      truncated: file.truncated,
+      refreshed,
+    }
+  }
+
+  /** 原文件 mtime/大小变化后重新解析，沿用同一 entry 与版本历史。 */
+  async refreshLinkedSource(entryId: string): Promise<LinkedSourceResult> {
+    this.assertOpen()
+    const source = this.db.prepare('SELECT * FROM knowledge_document_sources WHERE entry_id=?').get(entryId) as SqlRow | undefined
+    if (source === undefined || source.storage_mode !== 'linked' || typeof source.source_path !== 'string') {
+      throw new Error('这个知识文档不是外链文件')
+    }
+    const file = await readLinkedSource({ path: source.source_path, maxChars: 46_000 })
+    const entry = await this.get(entryId)
+    if (entry === undefined) throw new Error(`外链文档 ${entryId} 已不存在`)
+    await this.update(entry.id, {
+      knowledgeBaseId: entry.knowledgeBaseId,
+      group: entry.group ?? '外链文档',
+      title: entry.title,
+      body: linkedSourceMarkdown(file, file.path),
+      type: entry.type,
+      tags: [...new Set([...entry.tags, 'linked-source', file.extension])],
+      scope: entry.scope,
+      confidence: entry.confidence,
+    }, undefined, entry.version)
+    this.db.prepare('UPDATE knowledge_document_sources SET source_sha256=?,source_mtime_ms=?,source_size=?,last_parsed_at=? WHERE entry_id=?')
+      .run(file.sha256, file.mtimeMs, file.size, nowIso(), entryId)
+    return {
+      entryId,
+      title: entry.title,
+      knowledgeBaseId: entry.knowledgeBaseId,
+      storageMode: 'linked',
+      sourcePath: file.path,
+      sha256: file.sha256,
+      size: file.size,
+      mtimeMs: file.mtimeMs,
+      chars: file.text.length,
+      truncated: file.truncated,
+      refreshed: true,
+    }
   }
 
   /** 把一条知识条目的正文编译成 Wiki：按 Markdown 标题分节，每节独立成一个页面草稿。 */

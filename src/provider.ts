@@ -3,6 +3,7 @@ import type {
 } from './document-groups.js'
 import type { WikiSearchHit } from './wiki/search.js'
 import type { WikiPageRecord } from './wiki/store.js'
+import type { LinkedSourceInput, LinkedSourceResult } from './linked-source.js'
 import type {
   CandidateProposal,
   CandidateBatchReviewResult,
@@ -116,6 +117,10 @@ export interface KnowledgeProvider {
   searchWiki?(query: string, options: { kbIds?: string[]; limit?: number }, signal?: AbortSignal): Promise<WikiSearchHit[]>
   /** Wiki 全局目录 Markdown（index.md）；远程服务没有该能力时省略。 */
   wikiIndexMarkdown?(): string
+  /** 登记本机外链文件：只保存路径与指纹，不复制源文件。 */
+  linkSource?(input: LinkedSourceInput): Promise<LinkedSourceResult>
+  /** 原文件 mtime/sha 变化后重新解析并更新同一知识文档。 */
+  refreshLinkedSource?(entryId: string): Promise<LinkedSourceResult>
   /**
    * 为一篇知识条目构建/更新 Wiki（可选能力）。callModel 由调用方注入，
    * 因此模型路由由上层决定（与 DSH 会话模型一致），提供者只管落库与校验。

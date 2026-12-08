@@ -80,7 +80,13 @@ function pptxText(entries: Map<string, Buffer>): string {
     const data = entries.get(slide.name)
     if (data === undefined) continue
     const text = xmlText(data.toString('utf8'))
-    if (text.length > 0) parts.push(`[slide ${slide.index}]\n${text}`)
+    const notesData = entries.get(`ppt/notesSlides/notesSlide${slide.index}.xml`)
+    const notes = notesData === undefined ? '' : xmlText(notesData.toString('utf8'))
+    if (text.length === 0 && notes.length === 0) continue
+    const block = [`## [Slide ${slide.index}]`, text.trim(), notes.trim() ? `### 演讲者备注\n${notes.trim()}` : '']
+      .filter(part => part.length > 0)
+      .join('\n\n')
+    parts.push(block)
   }
   return parts.join('\n\n')
 }

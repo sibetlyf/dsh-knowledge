@@ -10,7 +10,7 @@ type SqlRow = Record<string, unknown>
 /** Versioned upgrades preserve the provider's database and transaction boundaries. */
 export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): void {
   let version = Number((db.prepare('PRAGMA user_version').get() as SqlRow).user_version ?? 0)
-  if (version > 17) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
+  if (version > 18) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
   if (version === 0) db.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE knowledge_entries (
@@ -329,6 +329,35 @@ export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): vo
       throw error
     }
     version = 16
+  }
+
+  if (version <= 17) {
+    // v18：外链源文件位置、指纹和定位映射；源文件不复制到 blobs。
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS knowledge_document_sources (
+          entry_id TEXT PRIMARY KEY,
+          storage_mode TEXT NOT NULL DEFAULT 'managed',
+          source_path TEXT,
+          source_sha256 TEXT NOT NULL DEFAULT '',
+          source_mtime_ms INTEGER NOT NULL DEFAULT 0,
+          source_size INTEGER NOT NULL DEFAULT 0,
+          extension TEXT NOT NULL DEFAULT '',
+          fuel_role TEXT NOT NULL DEFAULT 'none',
+          locator_map_json TEXT NOT NULL DEFAULT '[]',
+          table_schema_json TEXT,
+          last_parsed_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_doc_sources_path ON knowledge_document_sources(source_path);
+        PRAGMA user_version = 18;
+        COMMIT
+      `)
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    version = 18
   }
 }
 
