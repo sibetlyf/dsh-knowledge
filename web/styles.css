@@ -2419,6 +2419,8 @@ html,
 .ai-live-dot { color: #4b7bec; animation: ai-live-pulse 1s ease-in-out infinite; }
 .ai-live-text { max-height: 240px; overflow: auto; margin: 0; color: var(--text, #344054); font: 12.5px/1.55 var(--font-reading, ui-serif, serif); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-live-actions { display: flex; gap: 8px; }
+.selection-chat-action { position: fixed; z-index: 90; border: 1px solid rgba(75,123,236,.4); border-radius: 8px; padding: 6px 10px; color: #fff; background: #355fce; box-shadow: 0 6px 20px rgba(16,24,40,.2); font: 600 12px/1.2 var(--font-sans, system-ui, sans-serif); cursor: pointer; }
+.selection-chat-action:hover { background: #2b50b4; }
 .config-page { display: grid; gap: 16px; max-width: 1120px; }
 .config-page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .config-page-head h2 { margin: 0 0 4px; font-size: 21px; }

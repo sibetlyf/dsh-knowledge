@@ -1863,7 +1863,69 @@ function collabSelection() {
 document.addEventListener('selectionchange', () => {
   const text = String(window.getSelection?.()?.toString?.() ?? '').trim()
   if (text.length > 0) fileState.collabSelection = text
+  updateSelectionChatAction()
 })
+
+let selectionChatAction = null
+let selectionChatPayload = null
+
+function hideSelectionChatAction() {
+  selectionChatAction?.remove()
+  selectionChatAction = null
+  selectionChatPayload = null
+}
+
+function updateSelectionChatAction() {
+  if (state.view !== 'files' || fileState.current === null) { hideSelectionChatAction(); return }
+  const selection = window.getSelection?.()
+  const text = String(selection?.toString?.() ?? '').trim()
+  if (selection === null || selection.rangeCount === 0 || text.length === 0 || text.length > 12_000) {
+    hideSelectionChatAction()
+    return
+  }
+  const anchor = selection.anchorNode
+  const anchorElement = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor
+  if (anchorElement?.closest?.('.file-live-editor, .bn-container, .file-editor-body') === null) {
+    hideSelectionChatAction()
+    return
+  }
+  const rect = selection.getRangeAt(0).getBoundingClientRect()
+  if (rect.width === 0 && rect.height === 0) { hideSelectionChatAction(); return }
+  const documentMeta = fileState.documents.find(doc => doc.id === fileState.current.id)
+  selectionChatPayload = {
+    text,
+    title: fileState.current.title,
+    documentId: fileState.current.id,
+    knowledgeBaseId: documentMeta?.knowledgeBaseId,
+  }
+  if (selectionChatAction === null) {
+    selectionChatAction = element('button', {
+      type: 'button',
+      class: 'selection-chat-action',
+      'aria-label': '把选中文本加入 DSH 对话',
+      onClick: () => {
+        const payload = selectionChatPayload
+        hideSelectionChatAction()
+        if (payload === null) return
+        if (window.parent !== window) {
+          window.parent.postMessage({ type: '@sibetlyf/dsh-knowledge/add-to-chat', ...payload }, '*')
+        } else {
+          void navigator.clipboard?.writeText(payload.text).then(
+            () => showToast('选区已复制，可粘贴到 DSH 对话。'),
+            () => showToast('无法访问剪贴板，请手动复制选区。', 'error'),
+          )
+        }
+      },
+    }, '加入对话')
+    document.body.append(selectionChatAction)
+  }
+  selectionChatAction.style.left = `${Math.min(window.innerWidth - 100, Math.max(8, rect.left))}px`
+  selectionChatAction.style.top = `${Math.min(window.innerHeight - 42, rect.bottom + 8)}px`
+}
+
+window.addEventListener('scroll', hideSelectionChatAction, true)
+window.addEventListener('resize', hideSelectionChatAction)
+
 
 async function ensureCollabModel() {
   const catalog = Array.isArray(state.modelCatalog) ? state.modelCatalog : await loadModelCatalog()

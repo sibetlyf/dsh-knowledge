@@ -750,10 +750,31 @@ function KnowledgeWorkspace({
       if (event.source !== currentFrame?.contentWindow) return
       const expectedOrigin = frameOrigin(currentFrame)
       if (expectedOrigin !== undefined && event.origin !== expectedOrigin) return
-      const data = event.data as { type?: unknown; version?: unknown; sessionId?: unknown } | null
+      const data = event.data as { type?: unknown; version?: unknown; sessionId?: unknown; text?: unknown; title?: unknown; documentId?: unknown } | null
       if (data?.type === '@sibetlyf/dsh-worklog/open-session' && typeof data.sessionId === 'string' && data.sessionId.length > 0 && data.sessionId.length <= 256) {
         const navigation = client.get('uiWorkspace') as { openSession(id: string): void } | undefined
         if (navigation) { navigation.openSession(data.sessionId); activatePluginWorkspace('conversation') }
+      }
+      if (data?.type === '@sibetlyf/dsh-knowledge/add-to-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
+        const quote = [
+          `来自知识库文档《${typeof data.title === 'string' ? data.title : '未命名文档'}》的选区：`,
+          data.text.trim(),
+          typeof data.documentId === 'string' ? `文档 ID：${data.documentId}` : '',
+        ].filter(Boolean).join('\n\n')
+        const targetSession = sessionId
+        const sessions = client.get('sessions') as {
+          retain?(id: string, options: { source: string }): { ready: Promise<{ prompt(content: Array<{ type: 'text'; text: string }>, mode: 'queue'): Promise<unknown> }> }
+        } | undefined
+        if (targetSession !== undefined && sessions?.retain !== undefined) {
+          void (async () => {
+            try {
+              const retained = sessions.retain!(targetSession, { source: 'dsh-knowledge' })
+              const session = await retained.ready
+              await session.prompt([{ type: 'text', text: quote }], 'queue')
+              activatePluginWorkspace('conversation')
+            } catch { /* the composer remains available for a retry */ }
+          })()
+        }
       }
       if (data?.type === KNOWLEDGE_THEME_READY_MESSAGE && data.version === KNOWLEDGE_THEME_PROTOCOL_VERSION) sendTheme()
     }
@@ -764,7 +785,7 @@ function KnowledgeWorkspace({
       window.removeEventListener('message', onMessage)
       if (themeFrame.current !== 0) window.cancelAnimationFrame(themeFrame.current)
     }
-  }, [client, scheduleTheme, sendTheme])
+  }, [client, scheduleTheme, sendTheme, sessionId])
 
   return (
     <section className="dsh-knowledge-workspace" data-knowledge-surface="workspace" aria-labelledby="dsh-knowledge-workspace-title">
