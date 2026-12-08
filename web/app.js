@@ -70,12 +70,27 @@ const loadBlockNote = async () => {
   let lastError
   for (const loader of loaders) {
     try {
-      return await withTimeout(loader(), loader === loadBlockNoteFromCdn ? 8_000 : 2_500, 'BlockNote 组件加载超时')
+      const runtime = await withTimeout(loader(), loader === loadBlockNoteFromCdn ? 8_000 : 2_500, 'BlockNote 组件加载超时')
+      fileState.blockNoteSource = loader === loadBlockNoteFromCdn ? 'cdn' : 'local'
+      updateBlockNoteSourceBadge()
+      return runtime
     } catch (error) {
       lastError = error
     }
   }
   throw new Error(`BlockNote 本地与 CDN 均加载失败：${lastError instanceof Error ? lastError.message : lastError}`)
+}
+function blockNoteSourceLabel() {
+  if (fileState.blockNoteSource === 'cdn') return 'BlockNote · CDN'
+  if (fileState.blockNoteSource === 'local') return 'BlockNote · 本地'
+  if (fileState.blockNoteSource === 'plain') return '纯文本'
+  return 'BlockNote · 加载中'
+}
+function updateBlockNoteSourceBadge() {
+  const badge = document.querySelector('[data-blocknote-source]')
+  if (badge === null) return
+  badge.textContent = blockNoteSourceLabel()
+  badge.dataset.source = fileState.blockNoteSource || 'pending'
 }
 let blockNoteHandle = null
 let readModelCatalog
@@ -198,6 +213,7 @@ const fileState = {
   documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', collabSelection: '', baseId: '',
   fileQuery: '', kbId: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
+  blockNoteSource: '',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
 let navigationController = null
@@ -2092,7 +2108,7 @@ function fileFolderRow(name, count, onClick) {
 
 function renderFileSidebar() {
   const query = fileState.fileQuery.trim().toLowerCase()
-  const knownBases = Array.isArray(state.kbs) ? state.kbs : []
+  const knownBases = Array.isArray(state.knowledgeBases) ? state.knowledgeBases : []
   const kbName = id => knownBases.find(base => base.id === id)?.name || id
   const scopeDocuments = fileState.kbId === ''
     ? fileState.documents
@@ -2342,8 +2358,10 @@ function renderFiles() {
       fileState.editorKind = 'blocknote'
     } catch (error) {
       fileState.editorKind = 'plain'
+      fileState.blockNoteSource = 'plain'
       mountPlainFileEditor(editorHost)
       fileState.message = 'BlockNote 加载失败，已切换纯文本编辑；保存不受影响'
+      updateBlockNoteSourceBadge()
       renderShell()
     }
   })
@@ -2390,6 +2408,12 @@ function renderFiles() {
     element('header', { class: 'wiki-toolbar' },
       element('div', { class: 'wiki-toolbar-title' }, fileState.current.title + (fileState.dirty ? ' ·未保存' : '')),
       element('div', { class: 'wiki-toolbar-actions' },
+        element('span', {
+          class: 'blocknote-source-badge',
+          'data-blocknote-source': '',
+          'data-source': fileState.blockNoteSource || 'pending',
+          title: '当前 BlockNote 资源来源',
+        }, blockNoteSourceLabel()),
         fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
         actionButton('预览', () => { fileState.mode = 'preview'; renderShell() }, fileState.mode === 'preview' ? 'primary small' : 'ghost small'),
         actionButton('编辑', () => { fileState.mode = 'edit'; renderShell() }, fileState.mode === 'edit' ? 'primary small' : 'ghost small'),
