@@ -2167,7 +2167,7 @@ function renderFiles() {
     ? preview
     : element('div', { class: fileState.mode === 'split' ? 'file-split' : 'file-single' },
         ...(fileState.mode === 'split' ? [preview] : []),
-        element('div', { class: 'file-editor-pane' }, fileState.editorKind === 'blocknote' ? null : renderFormatToolbar(), editorHost))
+        element('div', { class: 'file-editor-pane' }, editorHost))
 
   const proposal = fileState.proposal === null ? null : element('section', { class: 'file-proposal' },
     element('div', { class: 'file-proposal-head' },
