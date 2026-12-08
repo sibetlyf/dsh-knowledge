@@ -544,6 +544,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(localNoteVault?{noteWorkspace:{vault:localNoteVault}}:{}),
           service: { current: publicApiView, update: updateClientSettings },
           config: { current: configView, update: updateConfigOverrides },
+          ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
           ...(managementProvider === undefined ? {} : { docLink: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => {
             const fuelRole = input.fuelRole === 'sop' || input.fuelRole === 'spec' || input.fuelRole === 'template' || input.fuelRole === 'postmortem' ? input.fuelRole : undefined
             return managementProvider.linkSource({

@@ -1,3 +1,7 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { renderOfficePdf } from './office-render.js'
 import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
@@ -62,6 +66,7 @@ export interface KnowledgeApiOptions {
   /** 零拷贝外链文件登记（仅本地 Provider 支持）。 */
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
+  officePreviewDir?: string
 }
 
 export function registerKnowledgeApi(
@@ -345,6 +350,30 @@ async function dispatch(
     const result = await handleSkillsHttp({ provider }, method, segments, url.searchParams, () => readObject(req))
     if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'skill request failed')
     return sendJson(res, 200, result.body)
+  }
+  if (segments[0] === 'notes' && segments[2] === 'office-preview' && segments.length === 3 && method === 'GET') {
+    requirePermission(actor.permissions, 'read')
+    if (options.officePreviewDir === undefined) throw httpError(501, 'Office preview is not configured')
+    const id = segments[1] as string
+    const note = provider.notes.get(id)
+    if (note === undefined) throw httpError(404, `note node "${id}" was not found`)
+    const extension = note.name.split('.').pop()?.toLowerCase() ?? ''
+    if (!['pptx', 'ppt', 'docx', 'doc', 'xlsx', 'xls'].includes(extension)) throw httpError(415, 'this note is not an Office document')
+    const content = await provider.notes.read(id)
+    const temp = join(tmpdir(), `dsh-knowledge-note-${id}.${extension}`)
+    await writeFile(temp, content.content, { mode: 0o600 })
+    const pdf = await renderOfficePdf(temp, { cacheDir: options.officePreviewDir })
+    return sendOpaqueFile(res, `${note.name}.pdf`, 'application/pdf', await readFile(pdf), false)
+  }
+  if (segments[0] === 'docs' && segments[2] === 'office-preview' && segments.length === 3 && method === 'GET') {
+    requirePermission(actor.permissions, 'read')
+    if (options.officePreviewDir === undefined) throw httpError(501, 'Office preview is not configured')
+    const id = segments[1] as string
+    if (provider.linkedSourcePath === undefined) throw httpError(415, 'this document has no local Office source')
+    const source = await provider.linkedSourcePath(id)
+    if (source === undefined) throw httpError(404, 'this document has no linked local source')
+    const pdf = await renderOfficePdf(source, { cacheDir: options.officePreviewDir })
+    return sendOpaqueFile(res, `${id}.pdf`, 'application/pdf', await readFile(pdf), false)
   }
   if (segments[0] === 'doc-link' && segments[1] === 'scan' && options.docLinkScan !== undefined) {
     if (method !== 'POST') throw httpError(405, 'method not allowed')

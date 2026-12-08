@@ -2224,9 +2224,12 @@ function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePrevi
   return element('div', { class: 'file-preview-card' },
     element('div', { class: 'file-preview-card-icon', 'aria-hidden': 'true' }, '▤'),
     element('h3', {}, node.name),
-    element('p', {}, '该格式不适合在浏览器里直接编辑。已保留原文件，可下载后用本地应用或宿主 Univer 编辑，再将新版本上传回知识库。'),
+    element('p', {}, node.previewUrl
+      ? '正在使用本机 Office 生成 PDF 预览；首次生成通常需要十几秒。编辑请下载原文件或使用宿主 Univer，保存后上传新版本。'
+      : '该格式不适合在浏览器里直接编辑。已保留原文件，可下载后用本地应用或宿主 Univer 编辑，再将新版本上传回知识库。'),
     element('div', { class: 'file-preview-card-actions' },
-      actionButton('下载文件', () => downloadBlob(node.name, blob), 'primary small'),
+      node.previewUrl ? actionButton('生成 PDF 预览', () => { window.open(node.previewUrl, '_blank', 'noopener') }, 'primary small') : null,
+      actionButton('下载文件', () => downloadBlob(node.name, blob), node.previewUrl ? 'ghost small' : 'primary small'),
       actionButton('返回文件列表', onClose, 'ghost small')))
 }
 
@@ -2491,7 +2494,10 @@ function renderFiles() {
     const officePreview = isOfficePreviewFile(node.name)
     const previewHost = element('div', { class: 'file-artifact-preview', 'data-note-file': node.id })
     if (officePreview) {
-      previewHost.append(renderFilePreviewCard(node, blob))
+      previewHost.append(renderFilePreviewCard({
+        name: node.name,
+        previewUrl: `${API_BASE}/notes/${encodeURIComponent(node.id)}/office-preview`,
+      }, blob))
     } else {
       window.requestAnimationFrame(() => {
         if (!previewHost.isConnected || fileState.notePreview === null) return
