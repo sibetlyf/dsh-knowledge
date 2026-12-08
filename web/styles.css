@@ -2327,3 +2327,8 @@ html,
 .file-diff-line.remove { background: rgba(220,38,38,.13); }
 .file-proposal-actions { display: flex; gap: 8px; margin-top: 10px; }
 @media (max-width: 900px) { .file-split { grid-template-columns: 1fr; } }
+
+
+.file-live-editor { min-height: 360px; flex: 1; overflow: auto; border-radius: 8px; }
+.file-editor-loading { padding: 14px; opacity: .7; font-size: 13px; }
+.file-single { display: flex; flex-direction: column; min-height: 0; flex: 1; }

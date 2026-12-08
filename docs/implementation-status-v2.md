@@ -201,3 +201,25 @@ node --test docs-http wiki-http wiki-build wiki-recall wiki-tools
 - Office 预览/编辑：需要接宿主 Univer 面板（插件内无法自渲染 OOXML）；插件侧只能做"提取的 Markdown 投影"预览。
 - PDF / 图片 / 压缩包预览：需引入 @open-file-viewer/core（浏览器包，必须 bundling 进客户端资源）。
 - 富文本 WYSIWYG 编辑：当前是 Markdown 源码 + 渲染预览；下一步接 @moraya/core 或复用宿主 DshKnowledgeNoteEditor。
+
+---
+
+## 8. 第五轮：富文本编辑（复用宿主 Markdown 编辑器）
+
+- 「文件预览与编辑」的编辑态从 textarea 换成**宿主已有的 Markdown 富文本编辑器**（`DshKnowledgeNoteEditor.createMarkdownEditor`，Tiptap/ProseMirror + `@tiptap/markdown`），与笔记工作区用的是同一套内核，避免第三套编辑器。
+- 挂载方式复用 `mountMarkdownEditor(host, { markdown, onChange, onSave, isCurrent })`：只在 `files` 视图且非预览态时挂载，切走即由下一次渲染替换。
+- 三态语义：预览＝渲染后的 Markdown；编辑＝富文本；分栏＝渲染预览 + 富文本并排。
+- AI 改写选区改为读 `window.getSelection()`，**预览与编辑器里的选中都可用**；仍要求选区唯一命中，否则 409。
+- 参考对象：solomd 用 CodeMirror + markdown-it 做"源码 + 实时预览"，moraya 用 ProseMirror 做真 WYSIWYG；本插件选择后者路线（复用已随包发布的 Tiptap 内核），不引入新编辑器依赖。
+
+### 验收
+
+```
+npm run build                    → 0（含 web/app.js 语法检查与 client 打包）
+相关测试（docs-http / wiki-http / wiki-build / wiki-tools / tool-entry） → 20 pass / 0 fail
+```
+
+### 仍未完成（需要宿主或打包改造）
+
+- **Office 预览/编辑**：插件内没有 OOXML 渲染器；需要把文件交给宿主 `dsh-univer-office` 面板打开、导出后回写（版本 +1 + 复检）。
+- **PDF / 图片 / 音视频 / 压缩包预览**：需把 `@open-file-viewer/core` 通过 bundling 打成浏览器资源（这正是 dsh-open-file-viewer 的做法：rolldown 打包进 `lib/client.js`），并补一个"制品列表 + 原始字节"接口。当前 `web/*.js` 是直接下发的静态文件，没有打包步骤，所以还没接。

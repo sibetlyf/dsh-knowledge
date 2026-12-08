@@ -1513,11 +1513,9 @@ async function saveFileDocument() {
   renderShell()
 }
 
-async function proposeFileEdit(textarea) {
-  if (fileState.current === null || textarea === null) return
-  const start = textarea.selectionStart
-  const end = textarea.selectionEnd
-  const selection = fileState.text.slice(start, end)
+async function proposeFileEdit() {
+  if (fileState.current === null) return
+  const selection = String(window.getSelection?.()?.toString?.() ?? '').trim()
   if (selection.trim().length === 0) {
     fileState.message = '请先在左侧正文里选中要改写的段落'
     renderShell()
@@ -1570,12 +1568,8 @@ function renderFiles() {
         element('section', { class: 'wiki-detail empty' }, element('p', { class: 'empty-hint' }, '从左侧选一个文档开始预览/编辑。'))))
   }
 
-  const textarea = element('textarea', {
-    class: 'file-editor-body',
-    spellcheck: 'false',
-    onInput: (event) => { fileState.text = event.target.value; fileState.dirty = true },
-  })
-  textarea.value = fileState.text
+  const editorHost = element('div', { class: 'file-live-editor', role: 'status', 'aria-label': '正在打开 Markdown 编辑器' },
+    element('div', { class: 'file-editor-loading' }, '正在打开编辑器…'))
 
   const preview = element('div', { class: 'file-preview-body' })
   if (window.DshKnowledgeMarkdown?.renderMarkdown) {
@@ -1584,11 +1578,11 @@ function renderFiles() {
     preview.textContent = fileState.text
   }
 
-  const bodyPane = fileState.mode === 'edit'
-    ? textarea
-    : fileState.mode === 'split'
-      ? element('div', { class: 'file-split' }, preview, textarea)
-      : preview
+  const bodyPane = fileState.mode === 'preview'
+    ? preview
+    : element('div', { class: fileState.mode === 'split' ? 'file-split' : 'file-single' },
+        ...(fileState.mode === 'split' ? [preview] : []),
+        editorHost)
 
   const proposal = fileState.proposal === null ? null : element('section', { class: 'file-proposal' },
     element('div', { class: 'file-proposal-head' },
@@ -1609,6 +1603,18 @@ function renderFiles() {
       }, 'primary small'),
       actionButton('放弃', () => { fileState.proposal = null; renderShell() }, 'ghost small')))
 
+  window.requestAnimationFrame(() => {
+    if (state.view !== 'files' || fileState.current === null || fileState.mode === 'preview') return
+    if (!editorHost.isConnected) return
+    mountMarkdownEditor(editorHost, {
+      markdown: fileState.text,
+      label: '编辑文档正文',
+      onChange: (value) => { fileState.text = value; fileState.dirty = true },
+      onSave: () => { void saveFileDocument() },
+      isCurrent: () => state.view === 'files' && fileState.current !== null,
+    })
+  })
+
   return element('div', { class: 'wiki-workspace' },
     element('header', { class: 'wiki-toolbar' },
       element('div', { class: 'wiki-toolbar-title' }, fileState.current.title + (fileState.dirty ? ' ·未保存' : '')),
@@ -1626,7 +1632,7 @@ function renderFiles() {
             value: fileState.instruction,
             onInput: (event) => { fileState.instruction = event.target.value },
           }),
-          actionButton('AI 改写选中段落', () => { void proposeFileEdit(textarea) }, 'primary small')),
+          actionButton('AI 改写选中内容', () => { void proposeFileEdit() }, 'primary small')),
         proposal,
         bodyPane)))
 }
