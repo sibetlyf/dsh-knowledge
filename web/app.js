@@ -144,6 +144,7 @@ const state = {
 }
 
 let scrollRestoreFrame = 0
+const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
 let navigationController = null
 let navigationRequest = 0
 let candidateCountController = null
@@ -381,6 +382,7 @@ async function navigate(view) {
     }
     if (view === 'candidates') await Promise.all([loadChangeReview(), loadMarkdownPreview()])
     if (controller.signal.aborted) return
+    if (view === 'wiki') await loadWiki(controller.signal)
     if (view === 'overview') await loadOverview(controller.signal)
     if (view === 'bases') await loadKnowledgeBasesPage(controller.signal)
     if (view === 'entries') await loadDocuments(controller.signal, (label, progress) => updateLoadingPhase(request, label, progress))
@@ -1399,7 +1401,7 @@ function renderSidebar() {
   const pending = state.candidateCounts?.pending
   const navGroups = [
     ['笔记工作区', [['notes', '笔记文档'], ['shares', '已分享']]],
-    ['知识工作区', [['entries', '知识文档'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
+    ['知识工作区', [['entries', '知识文档'], ['wiki', 'Wiki 百科'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
     ['工作记录', [['calendar', '工作日历'], ['worklog', '工作日报']]],
     ['连接', [['tokens', '访问管理']].filter(([id]) => id !== 'tokens' || !state.service.remote)],
   ].filter(([, items]) => items.length)
@@ -1423,6 +1425,79 @@ function renderSidebar() {
   )
 }
 
+
+async function loadWiki(signal) {
+  wikiState.loading = true
+  wikiState.message = ''
+  try {
+    const data = await api(`wiki/pages?knowledgeBaseId=${encodeURIComponent(wikiState.baseId)}`, { signal })
+    wikiState.pages = Array.isArray(data.pages) ? data.pages : []
+    if (wikiState.current !== null && !wikiState.pages.some(page => page.slug === wikiState.current.slug)) {
+      wikiState.current = null
+    }
+  } finally {
+    wikiState.loading = false
+  }
+}
+
+async function openWikiPage(slug) {
+  const data = await api(`wiki/pages/${encodeURIComponent(slug)}`)
+  wikiState.current = data.page ?? null
+  renderShell()
+}
+
+async function buildWikiForBase() {
+  wikiState.message = '正在用会话模型编译 Wiki…'
+  renderShell()
+  try {
+    const result = await api('wiki/build', {
+      method: 'POST',
+      body: { knowledgeBaseId: wikiState.baseId, limit: 5 },
+    })
+    wikiState.message = `已编译：${result.pages ?? 0} 页（${result.status ?? 'unknown'}）`
+    await loadWiki()
+  } catch (error) {
+    wikiState.message = error?.message || '编译失败'
+  }
+  renderShell()
+}
+
+function renderWiki() {
+  const list = wikiState.pages.length === 0
+    ? element('p', { class: 'empty-hint' }, wikiState.loading ? '正在加载…' : '这个知识库还没有 Wiki 页。点右上角「生成 Wiki」用当前会话模型编译。')
+    : element('div', { class: 'wiki-list' }, wikiState.pages.map(page => element('button', {
+      type: 'button',
+      class: 'wiki-list-item' + (wikiState.current?.slug === page.slug ? ' is-active' : ''),
+      onClick: () => { void openWikiPage(page.slug) },
+    },
+      element('span', { class: 'wiki-list-title' }, page.title || page.slug),
+      element('span', { class: `wiki-status wiki-status-${page.status || 'unknown'}` }, page.status || ''),
+    )))
+
+  const detail = wikiState.current === null
+    ? element('section', { class: 'wiki-detail empty' }, element('p', { class: 'empty-hint' }, '从左侧选一页 Wiki 查看。'))
+    : element('section', { class: 'wiki-detail' },
+        element('header', { class: 'wiki-detail-head' },
+          element('h2', {}, wikiState.current.title || wikiState.current.slug),
+          element('span', { class: `wiki-status wiki-status-${wikiState.current.status || 'unknown'}` }, wikiState.current.status || ''),
+        ),
+        wikiState.current.reason ? element('p', { class: 'wiki-reason' }, '校验提示：' + wikiState.current.reason) : null,
+        element('pre', { class: 'wiki-body' }, wikiState.current.contentMd || ''),
+      )
+
+  return element('div', { class: 'wiki-workspace' },
+    element('header', { class: 'wiki-toolbar' },
+      element('div', { class: 'wiki-toolbar-title' }, 'Wiki 百科'),
+      element('div', { class: 'wiki-toolbar-actions' },
+        wikiState.message ? element('span', { class: 'wiki-message' }, wikiState.message) : null,
+        actionButton('生成 Wiki（当前会话模型）', () => { void buildWikiForBase() }, 'primary small'),
+        actionButton('刷新', () => { void loadWiki() }, 'ghost small'),
+      ),
+    ),
+    element('div', { class: 'wiki-split' }, list, detail),
+  )
+}
+
 function renderCurrentView() {
   if (state.loading) return element('div', { class: 'route-placeholder', 'aria-hidden': 'true' },
     element('div', { class: 'route-placeholder-lines' }, ...Array.from({ length: 3 }, () => element('span', {}))))
@@ -1443,6 +1518,7 @@ function renderCurrentView() {
     writebackWorkspace = createWritebackWorkspace({ element, actionButton, openConfirm, sessionId: mountContext.sessionId })
     return writebackWorkspace.root
   }
+  if (state.view === 'wiki') return renderWiki()
   if (state.view === 'overview') return renderOverview()
   if (state.view === 'bases') return renderKnowledgeBases()
   if (state.view === 'entries') return renderEntries()

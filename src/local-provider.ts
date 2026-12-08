@@ -1696,6 +1696,10 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     )
     return { status: run.status, pages: run.pages, tokensEst: run.tokensEst, reason: run.reason }
   }
+  /** 列出某知识库的 Wiki 页（供控制台列表；不做检索打分）。 */
+  wikiPages(kbId: string): WikiPageRecord[] {
+    return this.wikiServiceInstance().listWikiPages(kbId)
+  }
   /** Wiki 检索：本地库直接跑加权匹配，远程端不实现（调用方降级）。 */
   async searchWiki(
     query: string,

@@ -1,5 +1,6 @@
 import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
+import { handleWikiHttp } from './wiki/http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   DEFAULT_KNOWLEDGE_BASE_ID, isKnowledgeType, normalizeDraft, normalizeKnowledgeBaseDraft,
@@ -43,6 +44,8 @@ export interface KnowledgeApiOptions {
   }
   morning?: (day?: string, signal?: AbortSignal) => Promise<unknown>
   authMode?: 'bearer' | 'same-origin'
+  /** Wiki 编译需要模型：由 index 注入 ctx.llm（HTTP 请求里没有会话上下文） */
+  wikiLlm?: RuntimeContextLike['llm']
   service?: {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
     update(patch: { publicApiEnabled?: boolean; writebackProvider?: string | null; writebackModel?: string | null; extractionEveryTurns?:number; extractionIdleSeconds?:number }): Promise<{ publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }>
@@ -291,6 +294,19 @@ async function dispatch(
     throw httpError(405,'unsupported note sync method')
   }
 
+  if (segments[0] === 'wiki') {
+    const isRead = method === 'GET'
+    requirePermission(actor.permissions, isRead ? 'read' : 'write')
+    const result = await handleWikiHttp(
+      { provider, llm: options.wikiLlm! },
+      method,
+      segments,
+      url.searchParams,
+      () => readObject(req),
+    )
+    if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'wiki request failed')
+    return sendJson(res, 200, result.body)
+  }
   if (segments[0] === 'retrieval-index') {
     requirePermission(actor.permissions, 'read')
     let baseIds: string[] | undefined = url.searchParams.has('knowledgeBaseId') ? [...new Set(url.searchParams.getAll('knowledgeBaseId'))] : undefined
