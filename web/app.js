@@ -1506,11 +1506,14 @@ async function loadFilesView(signal) {
   fileState.loading = true
   fileState.message = ''
   try {
-    const data = await api('documents?index=1&limit=1000', { signal })
+    const [data, artifactData] = await Promise.all([
+      api('documents?index=1&limit=1000', { signal }),
+      api('artifacts?limit=120', { signal }).catch(() => ({ artifacts: [] })),
+    ])
     const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
     fileState.documents = documents
     fileState.documentsTotal = Number(data?.total ?? documents.length) || documents.length
-    fileState.artifacts = []
+    fileState.artifacts = Array.isArray(artifactData?.artifacts) ? artifactData.artifacts : []
   } catch (error) {
     fileState.documents = Array.isArray(fileState.documents) ? fileState.documents : []
     fileState.message = error?.message || '读取文档列表失败'
@@ -2012,6 +2015,17 @@ function fileSidebarDocument(doc) {
     element('span', { class: 'wiki-list-title' }, doc.title || doc.relPath || doc.id))
 }
 
+function fileSidebarArtifact(item) {
+  return element('button', {
+    type: 'button',
+    class: 'wiki-list-item' + (fileState.artifactPreview?.artifact?.id === item.id ? ' is-active' : ''),
+    title: item.path || item.display,
+    onClick: () => { void openArtifactPreview(item) },
+  },
+    element('span', { class: 'file-doc-icon', 'aria-hidden': 'true' }, '◫'),
+    element('span', { class: 'wiki-list-title' }, item.display))
+}
+
 function fileFolderRow(name, count, onClick) {
   return element('button', { type: 'button', class: 'file-folder-row', onClick },
     element('span', { class: 'file-folder-icon', 'aria-hidden': 'true' }, '▸'),
@@ -2051,13 +2065,25 @@ function renderFileSidebar() {
       : element('p', { class: 'empty-hint' }, '没有匹配的文档。')
     hint = matches.length > visible.length ? `共 ${matches.length} 篇匹配，仅显示前 ${visible.length} 篇` : ''
   } else if (fileState.fileDir === '') {
-    content = byPath.size > 0
-      ? element('div', { class: 'file-folders' }, [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
-          fileState.fileDir = folder.name
-          fileState.fileSub = ''
-          renderShell()
-        })))
+    const folders = [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
+      fileState.fileDir = folder.name
+      fileState.fileSub = ''
+      renderShell()
+    }))
+    if (fileState.artifacts.length > 0) {
+      folders.push(fileFolderRow('制品文件', fileState.artifacts.length, () => {
+        fileState.fileDir = '__artifacts__'
+        fileState.fileSub = ''
+        renderShell()
+      }))
+    }
+    content = folders.length > 0
+      ? element('div', { class: 'file-folders' }, folders)
       : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
+  } else if (fileState.fileDir === '__artifacts__') {
+    content = fileState.artifacts.length > 0
+      ? element('div', { class: 'wiki-list' }, fileState.artifacts.map(fileSidebarArtifact))
+      : element('p', { class: 'empty-hint' }, '还没有制品文件。')
   } else {
     const first = byPath.get(fileState.fileDir)
     if (fileState.fileSub === '') {
@@ -2090,7 +2116,7 @@ function renderFileSidebar() {
   const breadcrumb = element('nav', { class: 'file-breadcrumb', 'aria-label': '文件目录' },
     element('button', { type: 'button', onClick: () => { fileState.fileDir = ''; fileState.fileSub = ''; renderShell() } }, '全部'),
     fileState.fileDir !== '' ? element('span', {}, '/') : null,
-    fileState.fileDir !== '' ? element('button', { type: 'button', onClick: () => { fileState.fileSub = ''; renderShell() } }, fileState.fileDir) : null,
+    fileState.fileDir !== '' ? element('button', { type: 'button', onClick: () => { fileState.fileSub = ''; renderShell() } }, fileState.fileDir === '__artifacts__' ? '制品文件' : fileState.fileDir) : null,
     fileState.fileSub !== '' ? element('span', {}, '/') : null,
     fileState.fileSub !== '' ? element('strong', {}, fileState.fileSub) : null)
 
