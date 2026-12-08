@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -142,7 +142,42 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
     this.db.exec('CREATE TABLE IF NOT EXISTS note_excerpt_receipts (request_id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, knowledge_id TEXT NOT NULL);')
     this.db.exec('CREATE TABLE IF NOT EXISTS writeback_receipts (source_key TEXT NOT NULL, proposal_hash TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(source_key, proposal_hash));')
+    this.backfillArtifactSources()
     this.documentsReady = this.enqueueDocumentSync(() => this.syncAllDocuments())
+  }
+
+  /** Artifact docs already carry entryId; expose their original/blob path as a managed source. */
+  private backfillArtifactSources(): void {
+    if (this.dbPath === ':memory:') return
+    const root = join(dirname(this.dbPath), 'artifacts')
+    let index: unknown
+    try { index = JSON.parse(readFileSync(join(root, 'index.json'), 'utf8')) as unknown } catch { return }
+    if (index === null || typeof index !== 'object') return
+    const records = (index as { artifacts?: Record<string, unknown> }).artifacts
+    if (records === null || typeof records !== 'object') return
+    const insert = this.db.prepare(`
+      INSERT OR IGNORE INTO knowledge_document_sources(
+        entry_id,storage_mode,source_path,source_sha256,source_mtime_ms,source_size,
+        extension,fuel_role,locator_map_json,table_schema_json,last_parsed_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+    `)
+    for (const value of Object.values(records)) {
+      if (value === null || typeof value !== 'object') continue
+      const record = value as Record<string, unknown>
+      const entryId = typeof record.entryId === 'string' ? record.entryId : ''
+      const blob = typeof record.blob === 'string' ? record.blob : ''
+      if (entryId.length === 0) continue
+      const original = typeof record.path === 'string' ? record.path : ''
+      const source = original.length > 0 && existsSync(original) ? original : blob.length > 0 ? join(root, blob) : ''
+      if (source.length === 0 || !existsSync(source)) continue
+      let size = Number(record.size ?? 0)
+      let mtime = 0
+      try { const info = statSync(source); size = info.size; mtime = Math.trunc(info.mtimeMs) } catch {}
+      insert.run(
+        entryId, 'managed', source, String(record.sha256 ?? ''), mtime, size,
+        String(record.extension ?? ''), 'none', '[]', null, nowIso(),
+      )
+    }
   }
 
   private assertOpen(): void {
@@ -410,7 +445,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
           id, knowledge_base_id, rel_path, title, entry_count, content_hash, document_group,
           document_state, finalized_at, finalization_note, created_at, updated_at,
           (SELECT source_path FROM knowledge_document_sources s
-            WHERE s.entry_id=knowledge_documents.id AND s.storage_mode='linked') AS source_path,
+            WHERE s.entry_id=knowledge_documents.id) AS source_path,
           CASE WHEN rel_path='README.md' THEN 0 ELSE 1 END AS sort_rank
         FROM knowledge_documents${sourceWhere}
       )
@@ -1793,7 +1828,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
 
   /** 外链文档对应的本机源文件路径。 */
   async linkedSourcePath(entryId: string): Promise<string | undefined> {
-    const row = this.db.prepare('SELECT source_path FROM knowledge_document_sources WHERE entry_id=? AND storage_mode=?').get(entryId, 'linked') as SqlRow | undefined
+    const row = this.db.prepare('SELECT source_path FROM knowledge_document_sources WHERE entry_id=?').get(entryId) as SqlRow | undefined
     return typeof row?.source_path === 'string' ? row.source_path : undefined
   }
 

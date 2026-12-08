@@ -1273,19 +1273,19 @@ function renderShell() {
   captureScrollPosition()
   const titles = {
     overview: ['概览', '知识库运行状态与最近活动'],
-    bases: ['知识库与挂载', '管理知识目录，并限定项目与会话的召回和写入范围'],
+    bases: ['知识库', '管理知识目录，并限定项目与会话的召回和写入范围'],
   settings: ['插件配置', '未填写的配置项使用 DSH YML；在此保存的项优先'],
     entries: ['知识文档', '在知识目录中阅读、整理和维护 Markdown 文档'],
-    recall: ['召回排行', '查看知识使用情况，调整优先级与防踩坑权重'],
-    notes: ['笔记文档', '像本地目录一样整理笔记和资料，并按需关联到知识文档'],
-    shares: ['已分享', '管理只读分享链接，也可以导入别人分享的笔记和目录'],
+    recall: ['召回', '查看知识使用情况，调整优先级与防踩坑权重'],
+    notes: ['个人文件', '本机笔记与上传文件，不自动进入知识召回'],
+    shares: ['分享', '管理只读分享链接，也可以导入别人分享的笔记和目录'],
     candidates: ['待审核', '确认 AI 提取结果后再写入知识文档'],
-    writeback: ['回写任务', '查看本机队列，处理失败和阻塞的回写'],
-    worklog: ['工作日报', '按日期整理工作进展、决定与交付，保留来源依据'],
-    calendar: ['工作日历', '记录每天的目标与时间安排，跟进完成进度'],
-    files: ['文件预览与编辑', '预览、下载并在宿主 Univer 中编辑文件，保存新版本'],
-    skills: ['技能库', '审核、提升、回滚并投影由 Wiki 生成的技能'],
-    wiki: ['Wiki 百科', '按知识文档编译 Wiki 页面，生成可审核的条目'],
+    writeback: ['回写', '查看本机队列，处理失败和阻塞的回写'],
+    worklog: ['日报', '按日期整理工作进展、决定与交付，保留来源依据'],
+    calendar: ['日历', '记录每天的目标与时间安排，跟进完成进度'],
+    files: ['文件', '预览、下载并在宿主 Univer 中编辑文件，保存新版本'],
+    skills: ['技能', '审核、提升、回滚并投影由 Wiki 生成的技能'],
+    wiki: ['Wiki', '按知识文档编译 Wiki 页面，生成可审核的条目'],
     tokens: ['访问管理', '管理其他客户端连接中央知识库的权限'],
   }
   const [title, subtitle] = titles[state.view] ?? ['知识库', '知识工作区']
@@ -1491,10 +1491,10 @@ function applySidebarVisibility(shell, hidden) {
 function renderSidebar() {
   const pending = state.candidateCounts?.pending
   const navGroups = [
-    ['笔记工作区', [['notes', '笔记文档'], ['shares', '已分享']]],
-    ['知识工作区', [['entries', '知识文档'], ['files', '文件预览与编辑'], ['skills', '技能库'], ['wiki', 'Wiki 百科'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
+    ['个人', [['notes', '个人文件'], ['shares', '分享']]],
+    ['知识', [['entries', '知识文档'], ['files', '文件'], ['skills', '技能'], ['wiki', 'Wiki'], ['recall', '召回'], ['candidates', '待审核'], ['writeback', '回写'], ['bases', '知识库']]],
     ['设置', [['settings', '插件配置']]],
-    ['工作记录', [['calendar', '工作日历'], ['worklog', '工作日报']]],
+    ['工作', [['calendar', '日历'], ['worklog', '日报']]],
     ['连接', [['tokens', '访问管理']].filter(([id]) => id !== 'tokens' || !state.service.remote)],
   ].filter(([, items]) => items.length)
   let navIndex = 0
