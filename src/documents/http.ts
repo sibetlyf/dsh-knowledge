@@ -1,0 +1,152 @@
+/**
+ * 文档读写与 AI 改写的 HTTP 接口（供 Web 控制台的"文件"工作区使用）。
+ *
+ * 设计要点：
+ *  · 写入只有一个入口（provider.update + expectedVersion），版本不符返回 409；
+ *  · AI 只**出提案**，不改盘；用户确认后再走同一个 PUT，避免两套写路径；
+ *  · 改写必须给出选区（target），否则拒绝——不整篇重写用户文档。
+ */
+import { randomUUID } from 'node:crypto'
+import type { LocalKnowledgeProvider } from '../local-provider.js'
+import { applyDocEdits, summarizeDiff } from './anchored-edit.js'
+import type { LlmLike } from '../runtime.js'
+
+export interface DocsHttpDeps {
+  provider: LocalKnowledgeProvider
+  llm: LlmLike
+}
+
+export interface DocsHttpResult {
+  status: number
+  body: unknown
+}
+
+function ok(body: unknown): DocsHttpResult {
+  return { status: 200, body }
+}
+
+function fail(status: number, message: string): DocsHttpResult {
+  return { status, body: { error: message } }
+}
+
+async function resolveRoute(
+  deps: DocsHttpDeps,
+  knowledgeBaseId: string,
+  explicit: { provider?: string; model?: string },
+): Promise<{ provider: string; model: string } | undefined> {
+  if (typeof explicit.provider === 'string' && explicit.provider.length > 0 && typeof explicit.model === 'string' && explicit.model.length > 0) {
+    return { provider: explicit.provider, model: explicit.model }
+  }
+  const base = await deps.provider.getKnowledgeBase(knowledgeBaseId)
+  if (base !== undefined && base.writebackProvider !== undefined && base.writebackModel !== undefined) {
+    return { provider: base.writebackProvider, model: base.writebackModel }
+  }
+  return undefined
+}
+
+export async function handleDocsHttp(
+  deps: DocsHttpDeps,
+  method: string,
+  segments: readonly string[],
+  body: () => Promise<Record<string, unknown>>,
+  signal?: AbortSignal,
+): Promise<DocsHttpResult> {
+  const id = segments[1]
+  const action = segments[2]
+  if (id === undefined || id.length === 0) return fail(400, 'document id is required')
+
+  const entry = await deps.provider.get(id)
+  if (entry === undefined) return fail(404, `document ${id} was not found`)
+
+  if (method === 'GET' && action === 'text' && segments.length === 3) {
+    return ok({
+      id: entry.id,
+      title: entry.title,
+      knowledgeBaseId: entry.knowledgeBaseId,
+      version: entry.version,
+      body: entry.body,
+      editable: true,
+    })
+  }
+
+  if (method === 'PUT' && action === 'text' && segments.length === 3) {
+    const input = await body()
+    if (typeof input.body !== 'string') return fail(400, 'body must be a string')
+    if (typeof input.expectedVersion !== 'number') return fail(400, 'expectedVersion is required')
+    const draft = {
+      knowledgeBaseId: entry.knowledgeBaseId,
+      title: typeof input.title === 'string' && input.title.trim().length > 0 ? input.title.trim() : entry.title,
+      body: input.body,
+      type: entry.type,
+      tags: entry.tags,
+      scope: entry.scope,
+      confidence: entry.confidence,
+    }
+    try {
+      const updated = await deps.provider.update(entry.id, draft, signal, input.expectedVersion)
+      return ok({ id: updated.id, version: updated.version, body: updated.body })
+    } catch (error) {
+      const code = (error as { code?: string }).code
+      const message = error instanceof Error ? error.message : 'write failed'
+      if (code === 'CONFLICT' || /已被修改/.test(message)) return fail(409, message)
+      throw error
+    }
+  }
+
+  if (method === 'POST' && action === 'ai-edit' && segments.length === 3) {
+    const input = await body()
+    const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : ''
+    if (instruction.length === 0) return fail(400, 'instruction is required')
+    const selection = typeof input.selection === 'string' ? input.selection : ''
+    if (selection.trim().length === 0) return fail(400, 'selection is required: 请先在文档里选中要改写的段落')
+
+    const route = await resolveRoute(deps, entry.knowledgeBaseId, {
+      ...(typeof input.provider === 'string' ? { provider: input.provider } : {}),
+      ...(typeof input.model === 'string' ? { model: input.model } : {}),
+    })
+    if (route === undefined) {
+      return fail(409, '没有可用的模型路由：请先给该知识库设置 writeback 模型，或在请求里显式指定 provider/model')
+    }
+
+    const system = [
+      '你是文档编辑助手。只改写给定片段，保持原意与事实不变。',
+      '要求：',
+      '1. 只输出改写后的片段正文，不要解释、不要 Markdown 代码围栏、不要重复原片段以外的内容。',
+      '2. 不新增用户没有的事实；不确定就保留原文措辞。',
+      '3. 保留 Markdown 结构（标题/列表/表格/引用）与其中的数字、专有名词、代码。',
+    ].join('\n')
+    const user = [`## 需要改写的片段`, selection, '', `## 改写要求`, instruction].join('\n')
+
+    let rewritten = ''
+    for await (const chunk of deps.llm.stream({
+      provider: route.provider,
+      model: route.model,
+      system,
+      messages: [{ id: randomUUID(), role: 'user', content: [{ type: 'text', text: user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:doc-edit' } }],
+      temperature: 0.2,
+      maxTokens: 1200,
+      ...(signal === undefined ? {} : { signal }),
+    })) {
+      if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') rewritten += (chunk as { text: string }).text
+    }
+    rewritten = rewritten.replace(/^```[a-zA-Z]*\n?/, '').replace(/\n?```\s*$/, '').trim()
+    if (rewritten.length === 0) return fail(502, '模型没有返回内容，请重试或换一个模型')
+
+    const applied = applyDocEdits(entry.body, [{ target: selection, content: rewritten }])
+    if (!applied.ok) {
+      const reason = applied.failed?.reason === 'ambiguous' ? '选区在正文里出现了多次，无法唯一定位' : applied.failed?.reason === 'missing' ? '选区与正文不一致（可能已被修改），请重新选中' : '选区为空'
+      return fail(409, reason)
+    }
+    return ok({
+      provider: route.provider,
+      model: route.model,
+      before: selection,
+      after: rewritten,
+      preview: applied.text,
+      diff: summarizeDiff(entry.body, applied.text),
+      baseVersion: entry.version,
+    })
+  }
+
+  return fail(404, 'unknown document route')
+}

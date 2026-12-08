@@ -144,6 +144,10 @@ const state = {
 }
 
 let scrollRestoreFrame = 0
+const fileState = {
+  documents: [], current: null, text: '', version: 0, dirty: false,
+  message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
+}
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
 let navigationController = null
 let navigationRequest = 0
@@ -382,6 +386,7 @@ async function navigate(view) {
     }
     if (view === 'candidates') await Promise.all([loadChangeReview(), loadMarkdownPreview()])
     if (controller.signal.aborted) return
+    if (view === 'files') await loadFilesView(controller.signal)
     if (view === 'wiki') await loadWiki(controller.signal)
     if (view === 'overview') await loadOverview(controller.signal)
     if (view === 'bases') await loadKnowledgeBasesPage(controller.signal)
@@ -1401,7 +1406,7 @@ function renderSidebar() {
   const pending = state.candidateCounts?.pending
   const navGroups = [
     ['笔记工作区', [['notes', '笔记文档'], ['shares', '已分享']]],
-    ['知识工作区', [['entries', '知识文档'], ['wiki', 'Wiki 百科'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
+    ['知识工作区', [['entries', '知识文档'], ['files', '文件预览与编辑'], ['wiki', 'Wiki 百科'], ['recall', '召回排行'], ['candidates', '待审核'], ['writeback', '回写任务'], ['bases', '知识库与挂载']]],
     ['工作记录', [['calendar', '工作日历'], ['worklog', '工作日报']]],
     ['连接', [['tokens', '访问管理']].filter(([id]) => id !== 'tokens' || !state.service.remote)],
   ].filter(([, items]) => items.length)
@@ -1462,6 +1467,170 @@ async function buildWikiForBase() {
   renderShell()
 }
 
+
+async function loadFilesView(signal) {
+  fileState.loading = true
+  try {
+    await Promise.all([loadMarkdownPreview().catch(() => null), loadChangeReview().catch(() => null)])
+    const data = await api('documents?limit=40', { signal })
+    fileState.documents = Array.isArray(data.documents) ? data.documents : (Array.isArray(data.items) ? data.items : [])
+  } finally {
+    fileState.loading = false
+  }
+}
+
+async function openFileDocument(id) {
+  fileState.message = ''
+  fileState.proposal = null
+  try {
+    const data = await api(`docs/${encodeURIComponent(id)}/text`)
+    fileState.current = { id: data.id, title: data.title }
+    fileState.text = data.body ?? ''
+    fileState.version = data.version ?? 0
+    fileState.dirty = false
+    fileState.mode = 'preview'
+  } catch (error) {
+    fileState.message = error?.message || '读取失败'
+  }
+  renderShell()
+}
+
+async function saveFileDocument() {
+  if (fileState.current === null) return
+  try {
+    const data = await api(`docs/${encodeURIComponent(fileState.current.id)}/text`, {
+      method: 'PUT',
+      body: { body: fileState.text, expectedVersion: fileState.version },
+    })
+    fileState.version = data.version
+    fileState.dirty = false
+    fileState.message = `已保存 · v${data.version}`
+  } catch (error) {
+    fileState.message = error?.status === 409
+      ? '文档已被修改，请重新打开后再改（不会覆盖）'
+      : (error?.message || '保存失败')
+  }
+  renderShell()
+}
+
+async function proposeFileEdit(textarea) {
+  if (fileState.current === null || textarea === null) return
+  const start = textarea.selectionStart
+  const end = textarea.selectionEnd
+  const selection = fileState.text.slice(start, end)
+  if (selection.trim().length === 0) {
+    fileState.message = '请先在左侧正文里选中要改写的段落'
+    renderShell()
+    return
+  }
+  if (fileState.instruction.trim().length === 0) {
+    fileState.message = '请先写改写要求'
+    renderShell()
+    return
+  }
+  fileState.message = '正在生成改写提案…'
+  renderShell()
+  try {
+    const data = await api(`docs/${encodeURIComponent(fileState.current.id)}/ai-edit`, {
+      method: 'POST',
+      body: { instruction: fileState.instruction.trim(), selection },
+    })
+    fileState.proposal = data
+    fileState.message = `提案就绪（${data.provider}/${data.model}）`
+  } catch (error) {
+    fileState.proposal = null
+    fileState.message = error?.message || '生成失败'
+  }
+  renderShell()
+}
+
+function diffLines(before, after) {
+  if (window.DshKnowledgeReview?.createLineDiff) {
+    const diff = window.DshKnowledgeReview.createLineDiff(before, after)
+    return (window.DshKnowledgeReview.compactDiffLines?.(diff.lines, 2) ?? diff.lines)
+  }
+  return [{ kind: 'remove', text: before }, { kind: 'add', text: after }]
+}
+
+function renderFiles() {
+  const list = fileState.documents.length === 0
+    ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
+    : element('div', { class: 'wiki-list' }, fileState.documents.map(doc => element('button', {
+      type: 'button',
+      class: 'wiki-list-item' + (fileState.current?.id === doc.id ? ' is-active' : ''),
+      onClick: () => { void openFileDocument(doc.id) },
+    }, element('span', { class: 'wiki-list-title' }, doc.title || doc.relPath || doc.id))))
+
+  if (fileState.current === null) {
+    return element('div', { class: 'wiki-workspace' },
+      element('header', { class: 'wiki-toolbar' }, element('div', { class: 'wiki-toolbar-title' }, '文件预览与编辑'),
+        element('div', { class: 'wiki-toolbar-actions' }, actionButton('刷新', () => { void loadFilesView() }, 'ghost small'))),
+      fileState.message ? element('p', { class: 'wiki-message' }, fileState.message) : null,
+      element('div', { class: 'wiki-split' }, list,
+        element('section', { class: 'wiki-detail empty' }, element('p', { class: 'empty-hint' }, '从左侧选一个文档开始预览/编辑。'))))
+  }
+
+  const textarea = element('textarea', {
+    class: 'file-editor-body',
+    spellcheck: 'false',
+    onInput: (event) => { fileState.text = event.target.value; fileState.dirty = true },
+  })
+  textarea.value = fileState.text
+
+  const preview = element('div', { class: 'file-preview-body' })
+  if (window.DshKnowledgeMarkdown?.renderMarkdown) {
+    preview.innerHTML = window.DshKnowledgeMarkdown.renderMarkdown(fileState.text)
+  } else {
+    preview.textContent = fileState.text
+  }
+
+  const bodyPane = fileState.mode === 'edit'
+    ? textarea
+    : fileState.mode === 'split'
+      ? element('div', { class: 'file-split' }, preview, textarea)
+      : preview
+
+  const proposal = fileState.proposal === null ? null : element('section', { class: 'file-proposal' },
+    element('div', { class: 'file-proposal-head' },
+      element('strong', {}, 'AI 改写提案'),
+      element('span', { class: 'wiki-message' }, fileState.proposal.diff || '')),
+    element('div', { class: 'file-diff' }, diffLines(fileState.proposal.before, fileState.proposal.after).map(line => {
+      const text = typeof line === 'string' ? line : (line.text ?? '')
+      const kind = typeof line === 'string' ? 'context' : (line.kind || 'context')
+      return element('div', { class: `file-diff-line ${kind}` }, text.length === 0 ? ' ' : text)
+    })),
+    element('div', { class: 'file-proposal-actions' },
+      actionButton('应用到正文', () => {
+        fileState.text = fileState.proposal.preview
+        fileState.dirty = true
+        fileState.proposal = null
+        fileState.message = '已应用到编辑区，记得点保存'
+        renderShell()
+      }, 'primary small'),
+      actionButton('放弃', () => { fileState.proposal = null; renderShell() }, 'ghost small')))
+
+  return element('div', { class: 'wiki-workspace' },
+    element('header', { class: 'wiki-toolbar' },
+      element('div', { class: 'wiki-toolbar-title' }, fileState.current.title + (fileState.dirty ? ' ·未保存' : '')),
+      element('div', { class: 'wiki-toolbar-actions' },
+        fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
+        actionButton('预览', () => { fileState.mode = 'preview'; renderShell() }, fileState.mode === 'preview' ? 'primary small' : 'ghost small'),
+        actionButton('编辑', () => { fileState.mode = 'edit'; renderShell() }, fileState.mode === 'edit' ? 'primary small' : 'ghost small'),
+        actionButton('分栏', () => { fileState.mode = 'split'; renderShell() }, fileState.mode === 'split' ? 'primary small' : 'ghost small'),
+        actionButton('保存', () => { void saveFileDocument() }, 'primary small'))),
+    element('div', { class: 'wiki-split' }, list,
+      element('section', { class: 'wiki-detail' },
+        element('div', { class: 'file-ai-bar' },
+          element('input', {
+            class: 'input', type: 'text', placeholder: '改写要求，如：更简洁 / 改成表格 / 补上边界条件',
+            value: fileState.instruction,
+            onInput: (event) => { fileState.instruction = event.target.value },
+          }),
+          actionButton('AI 改写选中段落', () => { void proposeFileEdit(textarea) }, 'primary small')),
+        proposal,
+        bodyPane)))
+}
+
 function renderWiki() {
   const list = wikiState.pages.length === 0
     ? element('p', { class: 'empty-hint' }, wikiState.loading ? '正在加载…' : '这个知识库还没有 Wiki 页。点右上角「生成 Wiki」用当前会话模型编译。')
@@ -1518,6 +1687,7 @@ function renderCurrentView() {
     writebackWorkspace = createWritebackWorkspace({ element, actionButton, openConfirm, sessionId: mountContext.sessionId })
     return writebackWorkspace.root
   }
+  if (state.view === 'files') return renderFiles()
   if (state.view === 'wiki') return renderWiki()
   if (state.view === 'overview') return renderOverview()
   if (state.view === 'bases') return renderKnowledgeBases()

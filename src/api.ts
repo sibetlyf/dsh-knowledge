@@ -1,6 +1,7 @@
 import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
+import { handleDocsHttp } from './documents/http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   DEFAULT_KNOWLEDGE_BASE_ID, isKnowledgeType, normalizeDraft, normalizeKnowledgeBaseDraft,
@@ -294,6 +295,17 @@ async function dispatch(
     throw httpError(405,'unsupported note sync method')
   }
 
+  if (segments[0] === 'docs') {
+    requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
+    const result = await handleDocsHttp(
+      { provider, llm: options.wikiLlm! },
+      method,
+      segments,
+      () => readObject(req),
+    )
+    if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'document request failed')
+    return sendJson(res, 200, result.body)
+  }
   if (segments[0] === 'wiki') {
     const isRead = method === 'GET'
     requirePermission(actor.permissions, isRead ? 'read' : 'write')

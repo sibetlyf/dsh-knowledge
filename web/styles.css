@@ -2306,3 +2306,24 @@ html,
 .wiki-reason { font-size: 12px; color: #b45309; margin: 0 0 8px; }
 .wiki-body { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.6; margin: 0; }
 @media (max-width: 720px) { .wiki-split { grid-template-columns: 1fr; } }
+
+
+/* ── 文件预览与编辑 ─────────────────────────────────────────── */
+.file-ai-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.file-ai-bar .input { flex: 1; min-width: 0; }
+.file-editor-body { width: 100%; min-height: 320px; flex: 1; resize: vertical; border-radius: 8px; border: 1px solid var(--border, rgba(127,127,127,.25)); background: transparent; color: inherit; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.6; }
+.file-preview-body { overflow: auto; line-height: 1.7; font-size: 13.5px; }
+.file-preview-body h1, .file-preview-body h2, .file-preview-body h3 { margin: 14px 0 8px; line-height: 1.35; }
+.file-preview-body pre { padding: 10px 12px; border-radius: 8px; overflow: auto; background: rgba(127,127,127,.10); }
+.file-preview-body code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.file-preview-body table { border-collapse: collapse; }
+.file-preview-body th, .file-preview-body td { border: 1px solid var(--border, rgba(127,127,127,.28)); padding: 4px 8px; }
+.file-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; flex: 1; }
+.file-proposal { border: 1px solid var(--border, rgba(127,127,127,.28)); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: rgba(127,127,127,.05); }
+.file-proposal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.file-diff { max-height: 240px; overflow: auto; border-radius: 8px; border: 1px solid var(--border, rgba(127,127,127,.20)); }
+.file-diff-line { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.55; padding: 0 10px; }
+.file-diff-line.add { background: rgba(22,163,74,.13); }
+.file-diff-line.remove { background: rgba(220,38,38,.13); }
+.file-proposal-actions { display: flex; gap: 8px; margin-top: 10px; }
+@media (max-width: 900px) { .file-split { grid-template-columns: 1fr; } }
