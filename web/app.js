@@ -31,7 +31,37 @@ const resources = lazyModule.createLazyResources({ moduleUrl, scriptUrl: name =>
 const loadMarkdownPreview = () => resources.script('markdown-preview', 'DshKnowledgeMarkdown')
 const loadChangeReview = () => resources.script('change-review', 'DshKnowledgeReview')
 const loadOpenFile = () => resources.script('open-file', 'DshKnowledgeOpenFile')
-const loadBlockNote = () => resources.script('blocknote', 'DshKnowledgeBlockNote')
+const BLOCKNOTE_CDN = `https://cdn.jsdelivr.net/gh/sibetlyf/dsh-knowledge@main/web/blocknote.js${ASSET_VERSION ? `?v=${encodeURIComponent(ASSET_VERSION)}` : ''}`
+let cdnBlockNotePromise
+function loadBlockNoteFromCdn() {
+  if (globalThis.DshKnowledgeBlockNote) return Promise.resolve(globalThis.DshKnowledgeBlockNote)
+  if (cdnBlockNotePromise === undefined) {
+    cdnBlockNotePromise = new Promise((resolve, reject) => {
+      const node = document.createElement('script')
+      node.src = BLOCKNOTE_CDN
+      node.async = true
+      node.crossOrigin = 'anonymous'
+      node.onload = () => {
+        if (globalThis.DshKnowledgeBlockNote) resolve(globalThis.DshKnowledgeBlockNote)
+        else { node.remove(); reject(new Error('CDN 没有导出 BlockNote')) }
+      }
+      node.onerror = () => { node.remove(); reject(new Error('BlockNote CDN 下载失败')) }
+      document.head.append(node)
+    }).catch(error => { cdnBlockNotePromise = undefined; throw error })
+  }
+  return cdnBlockNotePromise
+}
+const loadBlockNote = async () => {
+  try {
+    return await withTimeout(resources.script('blocknote', 'DshKnowledgeBlockNote'), 2_500, '本地 BlockNote 加载超时')
+  } catch (localError) {
+    try {
+      return await withTimeout(loadBlockNoteFromCdn(), 8_000, 'BlockNote CDN 加载超时')
+    } catch (cdnError) {
+      throw new Error(`BlockNote 本地与 CDN 均加载失败：${localError instanceof Error ? localError.message : localError}`)
+    }
+  }
+}
 let blockNoteHandle = null
 let readModelCatalog
 let createWritebackWorkspace
