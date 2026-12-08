@@ -2,6 +2,7 @@ import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
 import { handleDocsHttp } from './documents/http.js'
+import { listArtifacts, readArtifactBytes } from './artifacts/http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   DEFAULT_KNOWLEDGE_BASE_ID, isKnowledgeType, normalizeDraft, normalizeKnowledgeBaseDraft,
@@ -47,6 +48,8 @@ export interface KnowledgeApiOptions {
   authMode?: 'bearer' | 'same-origin'
   /** Wiki 编译需要模型：由 index 注入 ctx.llm（HTTP 请求里没有会话上下文） */
   wikiLlm?: RuntimeContextLike['llm']
+  /** 制品根目录（预览用，只读） */
+  artifactsRoot?: string
   service?: {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
     update(patch: { publicApiEnabled?: boolean; writebackProvider?: string | null; writebackModel?: string | null; extractionEveryTurns?:number; extractionIdleSeconds?:number }): Promise<{ publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }>
@@ -295,6 +298,28 @@ async function dispatch(
     throw httpError(405,'unsupported note sync method')
   }
 
+  if (segments[0] === 'artifacts') {
+    requirePermission(actor.permissions, 'read')
+    const artifactsRoot = options.artifactsRoot
+    if (artifactsRoot === undefined) throw httpError(501, 'artifacts are not configured')
+    if (method === 'GET' && segments.length === 1) {
+      const result = await listArtifacts({ root: artifactsRoot }, url.searchParams)
+      return sendJson(res, result.status, result.body)
+    }
+    if (method === 'GET' && segments.length === 3 && segments[2] === 'raw') {
+      const result = await readArtifactBytes({ root: artifactsRoot }, segments[1] as string)
+      if (result.status !== 200 || result.bytes === undefined) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'artifact read failed')
+      res.writeHead(200, {
+        'content-type': result.contentType ?? 'application/octet-stream',
+        'content-length': String(result.bytes.byteLength),
+        'content-disposition': `inline; filename*=UTF-8''` + encodeURIComponent(result.fileName ?? 'artifact'),
+        'cache-control': 'private, max-age=60',
+      })
+      res.end(Buffer.from(result.bytes))
+      return
+    }
+    throw httpError(404, 'artifact route not found')
+  }
   if (segments[0] === 'docs') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
     const result = await handleDocsHttp(

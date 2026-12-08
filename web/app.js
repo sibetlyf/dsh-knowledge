@@ -29,6 +29,7 @@ const { createDocumentSync } = syncModule
 const resources = lazyModule.createLazyResources({ moduleUrl, scriptUrl: name => `${WEB_PATH.replace(/\/$/, '')}/${name}.js${ASSET_VERSION ? `?v=${encodeURIComponent(ASSET_VERSION)}` : ''}` })
 const loadMarkdownPreview = () => resources.script('markdown-preview', 'DshKnowledgeMarkdown')
 const loadChangeReview = () => resources.script('change-review', 'DshKnowledgeReview')
+const loadOpenFile = () => resources.script('open-file', 'DshKnowledgeOpenFile')
 let readModelCatalog
 let createWritebackWorkspace
 let createWorklogWorkspace
@@ -145,7 +146,7 @@ const state = {
 
 let scrollRestoreFrame = 0
 const fileState = {
-  documents: [], current: null, text: '', version: 0, dirty: false,
+  documents: [], artifacts: [], artifactPreview: null, current: null, text: '', version: 0, dirty: false,
   message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
@@ -1472,8 +1473,12 @@ async function loadFilesView(signal) {
   fileState.loading = true
   try {
     await Promise.all([loadMarkdownPreview().catch(() => null), loadChangeReview().catch(() => null)])
-    const data = await api('documents?limit=40', { signal })
+    const [data, artifactData] = await Promise.all([
+      api('documents?limit=40', { signal }),
+      api('artifacts?limit=40', { signal }).catch(() => ({ artifacts: [] })),
+    ])
     fileState.documents = Array.isArray(data.documents) ? data.documents : (Array.isArray(data.items) ? data.items : [])
+    fileState.artifacts = Array.isArray(artifactData.artifacts) ? artifactData.artifacts : []
   } finally {
     fileState.loading = false
   }
@@ -1550,14 +1555,91 @@ function diffLines(before, after) {
   return [{ kind: 'remove', text: before }, { kind: 'add', text: after }]
 }
 
+
+const FORMAT_BUTTONS = [
+  ['heading1', 'H1', '标题 1'],
+  ['heading2', 'H2', '标题 2'],
+  ['heading3', 'H3', '标题 3'],
+  ['paragraph', '正文', '正文段落'],
+  ['bold', 'B', '加粗（⌘B）'],
+  ['italic', 'I', '斜体（⌘I）'],
+  ['strike', 'S', '删除线'],
+  ['code', '代码', '行内代码'],
+  ['codeBlock', '代码块', '代码块'],
+  ['blockquote', '引用', '引用'],
+  ['bulletList', '• 列表', '无序列表'],
+  ['orderedList', '1. 列表', '有序列表'],
+  ['taskList', '☑ 待办', '任务列表'],
+  ['table', '表格', '插入 3×3 表格'],
+  ['link', '链接', '插入链接'],
+  ['horizontalRule', '分割线', '插入分割线'],
+  ['undo', '↶', '撤销'],
+  ['redo', '↷', '重做'],
+]
+
+/** 交互式排版工具栏：调用宿主 Markdown 编辑器的 format 命令（moraya 风格）。 */
+function renderFormatToolbar() {
+  return element('div', { class: 'file-format-toolbar', role: 'toolbar', 'aria-label': '排版工具栏' },
+    FORMAT_BUTTONS.map(([command, label, title]) => element('button', {
+      type: 'button',
+      class: 'file-format-button',
+      title,
+      'data-format-command': command,
+      onClick: () => {
+        if (command === 'link') {
+          const href = window.prompt('链接地址', 'https://')
+          if (href !== null && href.trim().length > 0) markdownEditorHandle?.format?.('link', href.trim())
+          return
+        }
+        markdownEditorHandle?.format?.(command)
+      },
+    }, label)))
+}
+
+
+async function openArtifactPreview(artifact) {
+  fileState.message = '正在打开预览…'
+  renderShell()
+  try {
+    if (!document.querySelector('link[data-knowledge-open-file]')) {
+      const link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = './open-file.css'
+      link.setAttribute('data-knowledge-open-file', '')
+      document.head.appendChild(link)
+    }
+    const [runtime, blob] = await Promise.all([
+      loadOpenFile(),
+      binaryRequest(`artifacts/${encodeURIComponent(artifact.id)}/raw`, { responseType: 'blob' }),
+    ])
+    fileState.artifactPreview = { artifact, blob, runtime }
+    fileState.message = ''
+  } catch (error) {
+    fileState.artifactPreview = null
+    fileState.message = error?.message || '预览失败'
+  }
+  renderShell()
+}
+
 function renderFiles() {
-  const list = fileState.documents.length === 0
+  const documentList = fileState.documents.length === 0
     ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
     : element('div', { class: 'wiki-list' }, fileState.documents.map(doc => element('button', {
       type: 'button',
       class: 'wiki-list-item' + (fileState.current?.id === doc.id ? ' is-active' : ''),
       onClick: () => { void openFileDocument(doc.id) },
     }, element('span', { class: 'wiki-list-title' }, doc.title || doc.relPath || doc.id))))
+
+  const artifactList = fileState.artifacts.length === 0 ? null : element('div', { class: 'file-artifacts' },
+    element('div', { class: 'file-section-label' }, '制品（可预览：PDF / 图片 / 音视频 / Office / 压缩包）'),
+    fileState.artifacts.map(item => element('button', {
+      type: 'button',
+      class: 'wiki-list-item' + (fileState.artifactPreview?.artifact?.id === item.id ? ' is-active' : ''),
+      title: item.display,
+      onClick: () => { void openArtifactPreview(item) },
+    }, element('span', { class: 'wiki-list-title' }, item.display))))
+
+  const list = element('div', { class: 'file-list-column' }, documentList, artifactList)
 
   if (fileState.current === null) {
     return element('div', { class: 'wiki-workspace' },
@@ -1582,7 +1664,7 @@ function renderFiles() {
     ? preview
     : element('div', { class: fileState.mode === 'split' ? 'file-split' : 'file-single' },
         ...(fileState.mode === 'split' ? [preview] : []),
-        editorHost)
+        element('div', { class: 'file-editor-pane' }, renderFormatToolbar(), editorHost))
 
   const proposal = fileState.proposal === null ? null : element('section', { class: 'file-proposal' },
     element('div', { class: 'file-proposal-head' },
@@ -1614,6 +1696,30 @@ function renderFiles() {
       isCurrent: () => state.view === 'files' && fileState.current !== null,
     })
   })
+
+  if (fileState.artifactPreview !== null) {
+    const previewHost = element('div', { class: 'file-artifact-preview', 'data-artifact-id': fileState.artifactPreview.artifact.id })
+    window.requestAnimationFrame(() => {
+      if (!previewHost.isConnected || fileState.artifactPreview === null) return
+      previewHost.replaceChildren()
+      try {
+        window.DshKnowledgeOpenFile.render({
+          container: previewHost,
+          data: fileState.artifactPreview.blob,
+          name: fileState.artifactPreview.artifact.display,
+        })
+      } catch (error) {
+        previewHost.replaceChildren(element('p', { class: 'empty-hint' }, '这个格式暂时预览不了，可下载查看。'))
+      }
+    })
+    return element('div', { class: 'wiki-workspace' },
+      element('header', { class: 'wiki-toolbar' },
+        element('div', { class: 'wiki-toolbar-title' }, fileState.artifactPreview.artifact.display),
+        element('div', { class: 'wiki-toolbar-actions' },
+          fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
+          actionButton('关闭预览', () => { fileState.artifactPreview = null; renderShell() }, 'ghost small'))),
+      element('div', { class: 'wiki-split' }, list, element('section', { class: 'wiki-detail' }, previewHost)))
+  }
 
   return element('div', { class: 'wiki-workspace' },
     element('header', { class: 'wiki-toolbar' },

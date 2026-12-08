@@ -2332,3 +2332,18 @@ html,
 .file-live-editor { min-height: 360px; flex: 1; overflow: auto; border-radius: 8px; }
 .file-editor-loading { padding: 14px; opacity: .7; font-size: 13px; }
 .file-single { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+
+
+/* ── 交互式排版工具栏 ─────────────────────────────────────── */
+.file-editor-pane { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 8px; }
+.file-format-toolbar { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border: 1px solid var(--border, rgba(127,127,127,.22)); border-radius: 8px; background: rgba(127,127,127,.04); }
+.file-format-button { min-width: 30px; height: 26px; padding: 0 8px; font-size: 12px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: inherit; cursor: pointer; }
+.file-format-button:hover { background: rgba(127,127,127,.14); }
+.file-format-button:active { transform: translateY(1px); }
+
+
+/* ── 制品预览 ─────────────────────────────────────────────── */
+.file-list-column { display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+.file-section-label { font-size: 11px; opacity: .65; padding: 4px 2px; }
+.file-artifacts { display: flex; flex-direction: column; gap: 4px; }
+.file-artifact-preview { min-height: 420px; height: 100%; width: 100%; }

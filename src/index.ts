@@ -145,6 +145,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     readFileStream?: (ref: Record<string, unknown>) => AsyncIterable<Uint8Array>
     readImage?: (ref: Record<string, unknown>) => Promise<{ data: Uint8Array; ref?: { mediaType?: string } }>
   } | undefined
+  const artifactsRoot = resolved.artifactArchivePath ?? (resolved.databasePath === undefined ? undefined : join(dirname(resolved.databasePath), 'artifacts'))
   const artifactArchiver = resolved.artifactArchiveEnabled && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
     ? new ArtifactArchiver({        root: resolved.artifactArchivePath ?? join(dirname(resolved.databasePath), 'artifacts'),
         provider,

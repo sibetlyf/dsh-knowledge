@@ -223,3 +223,36 @@ npm run build                    → 0（含 web/app.js 语法检查与 client �
 
 - **Office 预览/编辑**：插件内没有 OOXML 渲染器；需要把文件交给宿主 `dsh-univer-office` 面板打开、导出后回写（版本 +1 + 复检）。
 - **PDF / 图片 / 音视频 / 压缩包预览**：需把 `@open-file-viewer/core` 通过 bundling 打成浏览器资源（这正是 dsh-open-file-viewer 的做法：rolldown 打包进 `lib/client.js`），并补一个"制品列表 + 原始字节"接口。当前 `web/*.js` 是直接下发的静态文件，没有打包步骤，所以还没接。
+
+---
+
+## 9. 第六轮：交互式排版 + 文件预览（@open-file-viewer/core）
+
+### 9.1 交互式 Markdown 编辑（参考 solomd / moraya）
+
+- `src/web-note-editor.ts` 的 `MarkdownEditorHandle` 新增 `format(command, value?)`：
+  `paragraph / heading1-3 / bold / italic / strike / code / codeBlock / blockquote / bulletList / orderedList / taskList / table / link / horizontalRule / undo / redo`
+- 文件工作区编辑态加**排版工具栏**（18 个按钮，moraya 风格），点击直接作用于富文本编辑器；链接走输入框。
+- 参考结论：solomd 是 CodeMirror + markdown-it（源码 + 实时预览），moraya 是 ProseMirror 真 WYSIWYG；本插件复用已随包发布的 Tiptap（ProseMirror）内核，不引第三套编辑器。
+
+### 9.2 文件预览（参考 dsh-open-file-viewer 的实现方式）
+
+- 依赖 `@open-file-viewer/core@0.1.49`（含 pdfjs、Office、图片、音视频、压缩包插件）。
+- `src/web-open-file.ts` 薄包装 → esbuild 打成 IIFE `web/open-file.js`（全局 `DshKnowledgeOpenFile`），样式由 core 的 `dist/style.css` 下发为 `web/open-file.css`。
+- 打包关键：core 的可选插件静态引用 `@napi-rs/canvas` / `ag-psd` / Node 内建模块；用 esbuild 插件把它们替换成"浏览器空实现"，让这些格式走下载兜底，而不是把 Node 运行时塞进前端（体积 228 KB）。
+- 新增只读接口：`GET /artifacts?limit&query`（列表）、`GET /artifacts/:id/raw`（原始字节 + content-type + inline）；路径必须落在 artifacts 目录内。
+- 文件工作区左列新增「制品（可预览：PDF / 图片 / 音视频 / Office / 压缩包）」，点击即用预览器渲染。
+
+### 验收
+
+```
+npm run build（含 open-file 打包）                → 0
+web/open-file.js 228 KB · web/open-file.css 131 KB
+相关测试（wiki-http / docs-http / wiki-build / tool-entry / api-permissions）→ 17 pass / 0 fail
+部署入口 import：index / api / artifacts-http / documents-http / wiki-http 全 ok
+```
+
+### 仍未完成
+
+- **Office 在线编辑**：预览已支持（core 的 office 插件），**编辑**仍需宿主 Univer 面板（导出回写 + 版本 +1）。
+- 预览器的 PDF worker 未单独打包（当前走 core 默认，离线环境可能回退到下载）。

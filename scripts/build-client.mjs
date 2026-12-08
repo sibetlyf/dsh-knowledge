@@ -81,3 +81,30 @@ await build({
   target: 'es2022',
   minify: true,
 })
+
+const emptyNodePlugin = {
+  name: 'empty-node',
+  setup(b) {
+    b.onResolve({ filter: /^(fs|path|os|util|buffer|url|http|https|crypto|assert|events|stream(\/.*)?)$/ }, () => ({ path: 'empty', namespace: 'empty' }))
+    b.onResolve({ filter: /^(@napi-rs\/canvas.*|ag-psd|safer-buffer|safe-buffer|sharp)$/ }, () => ({ path: 'empty', namespace: 'empty' }))
+    b.onLoad({ filter: /.*/, namespace: 'empty' }, () => ({
+      contents: 'const e={};export default e;export const readFileSync=()=>{throw new Error("browser")};export const readFile=async()=>{throw new Error("browser")};export const inspect=(v)=>String(v);export const join=(...a)=>a.join("/");export const resolve=(...a)=>a.join("/");export const platform=()=>"browser";export const homedir=()=>"/";export class Readable{};export const Buffer=globalThis.Buffer;export const URL=globalThis.URL;',
+      loader: 'js',
+    }))
+  },
+}
+
+await build({
+  entryPoints: ['src/web-open-file.ts'],
+  outfile: 'web/open-file.js',
+  bundle: true,
+  format: 'iife',
+  globalName: 'DshKnowledgeOpenFile',
+  platform: 'browser',
+  target: 'es2022',
+  minify: true,
+  plugins: [emptyNodePlugin],
+})
+
+// 预览器样式单独下发（core 的 dist/style.css）
+await writeFile('web/open-file.css', await readFile('node_modules/@open-file-viewer/core/dist/style.css', 'utf8'))
