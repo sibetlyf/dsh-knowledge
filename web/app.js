@@ -2229,8 +2229,30 @@ function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePrevi
       : '该格式不适合在浏览器里直接编辑。已保留原文件，可下载后用本地应用或宿主 Univer 编辑，再将新版本上传回知识库。'),
     element('div', { class: 'file-preview-card-actions' },
       node.previewUrl ? actionButton('生成 PDF 预览', () => { window.open(node.previewUrl, '_blank', 'noopener') }, 'primary small') : null,
+      node.id ? actionButton('用 Univer 编辑', () => askUniverToEdit(node), 'ghost small') : null,
       actionButton('下载文件', () => downloadBlob(node.name, blob), node.previewUrl ? 'ghost small' : 'primary small'),
       actionButton('返回文件列表', onClose, 'ghost small')))
+}
+
+function askUniverToEdit(node) {
+  const prompt = [
+    `请使用 dsh-univer-office 编辑这个 Office 文件：${node.name}。`,
+    `笔记节点：${node.id}`,
+    '流程：univer_import 导入为 .univer 草稿 → 编辑 → 导出回原格式并回写；完成后告诉我导出路径和版本。',
+  ].join('\n')
+  if (window.parent !== window) {
+    window.parent.postMessage({
+      type: '@sibetlyf/dsh-knowledge/add-to-chat',
+      text: prompt,
+      title: node.name,
+      documentId: node.id,
+    }, '*')
+  } else {
+    void navigator.clipboard?.writeText(prompt).then(
+      () => showToast('已复制 Univer 编辑请求，可粘贴到 DSH 对话。'),
+      () => showToast('无法访问剪贴板，请手动复制。', 'error'),
+    )
+  }
 }
 
 function mountOfficeViewer(host, name, blob, onFallback) {
@@ -2529,6 +2551,7 @@ function renderFiles() {
         element('div', { class: 'wiki-toolbar-title' }, node.name),
         element('div', { class: 'wiki-toolbar-actions' },
           fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
+          officePreview ? actionButton('用 Univer 编辑', () => askUniverToEdit(node), 'ghost small') : null,
           actionButton('下载', () => downloadBlob(node.name, blob), 'ghost small'),
           actionButton('返回文件列表', () => { fileState.notePreview = null; renderShell() }, 'ghost small'))),
       element('div', { class: 'files-layout' }, list,
