@@ -32,6 +32,13 @@ const loadMarkdownPreview = () => resources.script('markdown-preview', 'DshKnowl
 const loadChangeReview = () => resources.script('change-review', 'DshKnowledgeReview')
 const loadOpenFile = () => resources.script('open-file', 'DshKnowledgeOpenFile')
 const BLOCKNOTE_CDN = `https://cdn.jsdelivr.net/gh/sibetlyf/dsh-knowledge@main/web/blocknote.js${ASSET_VERSION ? `?v=${encodeURIComponent(ASSET_VERSION)}` : ''}`
+const BLOCKNOTE_SOURCE_KEY = 'dsh-knowledge.blocknote-source'
+function blockNoteSource() {
+  try { return localStorage.getItem(BLOCKNOTE_SOURCE_KEY) || '' } catch { return '' }
+}
+function rememberBlockNoteSource(source) {
+  try { localStorage.setItem(BLOCKNOTE_SOURCE_KEY, source) } catch {}
+}
 let cdnBlockNotePromise
 function loadBlockNoteFromCdn() {
   if (globalThis.DshKnowledgeBlockNote) return Promise.resolve(globalThis.DshKnowledgeBlockNote)
@@ -42,7 +49,7 @@ function loadBlockNoteFromCdn() {
       node.async = true
       node.crossOrigin = 'anonymous'
       node.onload = () => {
-        if (globalThis.DshKnowledgeBlockNote) resolve(globalThis.DshKnowledgeBlockNote)
+        if (globalThis.DshKnowledgeBlockNote) { rememberBlockNoteSource('cdn'); resolve(globalThis.DshKnowledgeBlockNote) }
         else { node.remove(); reject(new Error('CDN 没有导出 BlockNote')) }
       }
       node.onerror = () => { node.remove(); reject(new Error('BlockNote CDN 下载失败')) }
@@ -51,16 +58,24 @@ function loadBlockNoteFromCdn() {
   }
   return cdnBlockNotePromise
 }
+function loadBlockNoteLocal() {
+  return withTimeout(resources.script('blocknote', 'DshKnowledgeBlockNote'), 2_500, '本地 BlockNote 加载超时')
+    .then(runtime => { rememberBlockNoteSource('local'); return runtime })
+}
 const loadBlockNote = async () => {
-  try {
-    return await withTimeout(resources.script('blocknote', 'DshKnowledgeBlockNote'), 2_500, '本地 BlockNote 加载超时')
-  } catch (localError) {
+  const source = blockNoteSource()
+  const loaders = source === 'cdn'
+    ? [loadBlockNoteFromCdn, loadBlockNoteLocal]
+    : [loadBlockNoteLocal, loadBlockNoteFromCdn]
+  let lastError
+  for (const loader of loaders) {
     try {
-      return await withTimeout(loadBlockNoteFromCdn(), 8_000, 'BlockNote CDN 加载超时')
-    } catch (cdnError) {
-      throw new Error(`BlockNote 本地与 CDN 均加载失败：${localError instanceof Error ? localError.message : localError}`)
+      return await withTimeout(loader(), loader === loadBlockNoteFromCdn ? 8_000 : 2_500, 'BlockNote 组件加载超时')
+    } catch (error) {
+      lastError = error
     }
   }
+  throw new Error(`BlockNote 本地与 CDN 均加载失败：${lastError instanceof Error ? lastError.message : lastError}`)
 }
 let blockNoteHandle = null
 let readModelCatalog
@@ -181,8 +196,8 @@ let scrollRestoreFrame = 0
 const skillState = { skills: [], proposals: [], message: '', loading: false }
 const fileState = {
   documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
-  collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', baseId: '',
-  fileQuery: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
+  collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', collabSelection: '', baseId: '',
+  fileQuery: '', kbId: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
 let navigationController = null
@@ -1568,6 +1583,7 @@ async function openFileDocument(id) {
     fileState.dirty = false
     fileState.mode = 'edit'
     fileState.editorKind = 'loading'
+    fileState.collabSelection = ''
     void ensureCollabModel()
   } catch (error) {
     fileState.message = error?.message || '读取失败'
@@ -1789,8 +1805,15 @@ const COLLAB_PRESETS = [
 ]
 
 function collabSelection() {
-  return String(window.getSelection?.()?.toString?.() ?? '').trim()
+  const current = String(window.getSelection?.()?.toString?.() ?? '').trim()
+  if (current.length > 0) fileState.collabSelection = current
+  return current.length > 0 ? current : fileState.collabSelection
 }
+
+document.addEventListener('selectionchange', () => {
+  const text = String(window.getSelection?.()?.toString?.() ?? '').trim()
+  if (text.length > 0) fileState.collabSelection = text
+})
 
 async function ensureCollabModel() {
   const catalog = Array.isArray(state.modelCatalog) ? state.modelCatalog : await loadModelCatalog()
@@ -2069,8 +2092,13 @@ function fileFolderRow(name, count, onClick) {
 
 function renderFileSidebar() {
   const query = fileState.fileQuery.trim().toLowerCase()
+  const knownBases = Array.isArray(state.kbs) ? state.kbs : []
+  const kbName = id => knownBases.find(base => base.id === id)?.name || id
+  const scopeDocuments = fileState.kbId === ''
+    ? fileState.documents
+    : fileState.documents.filter(doc => doc.knowledgeBaseId === fileState.kbId)
   const byPath = new Map()
-  for (const doc of fileState.documents) {
+  for (const doc of scopeDocuments) {
     const folder = fileDocFolder(doc)
     let first = byPath.get(folder.first)
     if (first === undefined) {
@@ -2098,14 +2126,25 @@ function renderFileSidebar() {
       ? element('div', { class: 'wiki-list' }, visible.map(fileSidebarDocument))
       : element('p', { class: 'empty-hint' }, '没有匹配的文档。')
     hint = matches.length > visible.length ? `共 ${matches.length} 篇匹配，仅显示前 ${visible.length} 篇` : ''
-  } else if (fileState.fileDir === '') {
-    const folders = [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
-      fileState.fileDir = folder.name
+  } else if (fileState.fileDir === '__artifacts__') {
+    content = fileState.artifacts.length > 0
+      ? element('div', { class: 'wiki-list' }, fileState.artifacts.map(fileSidebarArtifact))
+      : element('p', { class: 'empty-hint' }, '还没有制品文件。')
+  } else if (fileState.kbId === '') {
+    const counts = new Map()
+    for (const doc of fileState.documents) counts.set(doc.knowledgeBaseId, (counts.get(doc.knowledgeBaseId) ?? 0) + 1)
+    const bases = knownBases.length > 0
+      ? knownBases
+      : [...counts.keys()].map(id => ({ id, name: id }))
+    const folders = bases.map(base => fileFolderRow(kbName(base.id), counts.get(base.id) ?? 0, () => {
+      fileState.kbId = base.id
+      fileState.fileDir = ''
       fileState.fileSub = ''
       renderShell()
     }))
     if (fileState.artifacts.length > 0) {
       folders.push(fileFolderRow('制品文件', fileState.artifacts.length, () => {
+        fileState.kbId = ''
         fileState.fileDir = '__artifacts__'
         fileState.fileSub = ''
         renderShell()
@@ -2113,11 +2152,16 @@ function renderFileSidebar() {
     }
     content = folders.length > 0
       ? element('div', { class: 'file-folders' }, folders)
-      : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
-  } else if (fileState.fileDir === '__artifacts__') {
-    content = fileState.artifacts.length > 0
-      ? element('div', { class: 'wiki-list' }, fileState.artifacts.map(fileSidebarArtifact))
-      : element('p', { class: 'empty-hint' }, '还没有制品文件。')
+      : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有知识库。')
+  } else if (fileState.fileDir === '') {
+    const folders = [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
+      fileState.fileDir = folder.name
+      fileState.fileSub = ''
+      renderShell()
+    }))
+    content = folders.length > 0
+      ? element('div', { class: 'file-folders' }, folders)
+      : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '这个知识库还没有可编辑的文档。')
   } else {
     const first = byPath.get(fileState.fileDir)
     if (fileState.fileSub === '') {
@@ -2148,7 +2192,9 @@ function renderFileSidebar() {
   }
 
   const breadcrumb = element('nav', { class: 'file-breadcrumb', 'aria-label': '文件目录' },
-    element('button', { type: 'button', onClick: () => { fileState.fileDir = ''; fileState.fileSub = ''; renderShell() } }, '全部'),
+    element('button', { type: 'button', onClick: () => { fileState.kbId = ''; fileState.fileDir = ''; fileState.fileSub = ''; renderShell() } }, '全部'),
+    fileState.kbId !== '' ? element('span', {}, '/') : null,
+    fileState.kbId !== '' ? element('button', { type: 'button', onClick: () => { fileState.fileDir = ''; fileState.fileSub = ''; renderShell() } }, kbName(fileState.kbId)) : null,
     fileState.fileDir !== '' ? element('span', {}, '/') : null,
     fileState.fileDir !== '' ? element('button', { type: 'button', onClick: () => { fileState.fileSub = ''; renderShell() } }, fileState.fileDir === '__artifacts__' ? '制品文件' : fileState.fileDir) : null,
     fileState.fileSub !== '' ? element('span', {}, '/') : null,

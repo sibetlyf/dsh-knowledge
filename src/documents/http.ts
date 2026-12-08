@@ -118,16 +118,21 @@ export async function handleDocsHttp(
     const user = [`## 需要改写的片段`, selection, '', `## 改写要求`, instruction].join('\n')
 
     let rewritten = ''
-    for await (const chunk of deps.llm.stream({
-      provider: route.provider,
-      model: route.model,
-      system,
-      messages: [{ id: randomUUID(), role: 'user', content: [{ type: 'text', text: user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:doc-edit' } }],
-      temperature: 0.2,
-      maxTokens: 1200,
-      ...(signal === undefined ? {} : { signal }),
-    })) {
-      if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') rewritten += (chunk as { text: string }).text
+    try {
+      for await (const chunk of deps.llm.stream({
+        provider: route.provider,
+        model: route.model,
+        system,
+        messages: [{ id: randomUUID(), role: 'user', content: [{ type: 'text', text: user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:doc-edit' } }],
+        temperature: 0.2,
+        maxTokens: 1200,
+        ...(signal === undefined ? {} : { signal }),
+      })) {
+        if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') rewritten += (chunk as { text: string }).text
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return fail(502, `AI 改写失败：${message}`)
     }
     rewritten = rewritten.replace(/^```[a-zA-Z]*\n?/, '').replace(/\n?```\s*$/, '').trim()
     if (rewritten.length === 0) return fail(502, '模型没有返回内容，请重试或换一个模型')

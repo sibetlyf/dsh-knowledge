@@ -2416,7 +2416,7 @@ html,
 .files-layout > .file-list-column { padding: 14px 12px; border-right: 1px solid var(--border, rgba(127,127,127,.16)); background: color-mix(in srgb, var(--surface, #fff) 96%, var(--text, #111) 4%); }
 .files-layout > .wiki-detail { border: 0; border-radius: 0; padding: clamp(22px, 3.2vw, 42px) clamp(24px, 4.2vw, 64px); background: var(--surface, #fff); }
 .files-layout > .collab-panel { border: 0; border-left: 1px solid var(--border, rgba(127,127,127,.16)); border-radius: 0; padding: 16px; background: color-mix(in srgb, var(--surface, #fff) 97%, var(--text, #111) 3%); }
-.files-layout .file-document-head, .files-layout .file-live-editor, .files-layout .file-single, .files-layout .file-split, .files-layout .file-preview-body { width: 100%; max-width: 820px; margin-inline: auto; }
+.files-layout .file-document-head, .files-layout .file-live-editor, .files-layout .file-single, .files-layout .file-split, .files-layout .file-preview-body { width: 100%; max-width: none; margin-inline: 0; }
 .files-layout .file-document-head { margin-bottom: 18px; padding-bottom: 14px; border-bottom-color: var(--border, rgba(127,127,127,.14)); }
 .files-layout .file-document-head h2 { font-size: clamp(23px, 2.2vw, 31px); font-weight: 680; letter-spacing: -.025em; }
 .files-layout .file-live-editor { min-height: 460px; border-radius: 12px; }
