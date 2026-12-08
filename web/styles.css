@@ -2348,6 +2348,9 @@ html,
 .file-list-head > div { display: flex; flex-direction: column; gap: 2px; }
 .file-list-head .file-section-label { padding: 0; }
 .file-list-head strong { font-size: 15px; font-weight: 620; }
+.file-search { width: 100%; height: 30px; border: 1px solid var(--border, rgba(127,127,127,.20)); border-radius: 8px; background: transparent; color: inherit; padding: 0 9px; font-size: 12px; outline: none; }
+.file-search:focus { border-color: rgba(75,123,236,.55); box-shadow: 0 0 0 2px rgba(75,123,236,.12); }
+.file-list-hint { margin: -4px 2px 4px; color: var(--text-tertiary, #667085); font-size: 10.5px; line-height: 1.45; }
 .file-document-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border, rgba(127,127,127,.16)); }
 .file-document-head h2 { margin: 0; font-size: 18px; line-height: 1.35; }
 .file-document-head .file-section-label { padding: 0; white-space: nowrap; }
@@ -2366,6 +2369,9 @@ html,
 @media (max-width: 1200px) { .files-layout { grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); } .collab-panel { grid-column: 1 / -1; max-height: 340px; } }
 .collab-panel { display: flex; flex-direction: column; min-height: 0; gap: 8px; border: 1px solid var(--border, rgba(127,127,127,.22)); border-radius: 10px; padding: 10px 12px; }
 .collab-head { display: flex; align-items: center; justify-content: space-between; }
+.collab-model-controls { display: flex; align-items: center; gap: 6px; padding: 6px 0 8px; border-bottom: 1px solid var(--border, rgba(127,127,127,.14)); }
+.collab-select { min-width: 0; flex: 1; height: 28px; border: 1px solid var(--border, rgba(127,127,127,.24)); border-radius: 7px; background: transparent; color: inherit; font-size: 11px; padding: 0 6px; }
+.collab-model-empty { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0 8px; color: var(--text-tertiary, #667085); font-size: 11px; }
 .collab-busy { font-size: 11px; color: #7c3aed; }
 .collab-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .collab-preset { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border, rgba(127,127,127,.3)); background: transparent; color: inherit; cursor: pointer; }

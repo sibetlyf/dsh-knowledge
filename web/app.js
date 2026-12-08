@@ -150,8 +150,8 @@ let scrollRestoreFrame = 0
 const skillState = { skills: [], proposals: [], message: '', loading: false }
 const fileState = {
   documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
-  collab: { messages: [], busy: false, open: true }, collabInstruction: '', baseId: '',
-  message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
+  collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', baseId: '',
+  fileQuery: '', message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
 let navigationController = null
@@ -1508,7 +1508,7 @@ async function loadFilesView(signal) {
   try {
     await Promise.all([loadMarkdownPreview().catch(() => null), loadChangeReview().catch(() => null)])
     const [data, artifactData] = await Promise.all([
-      api('documents?limit=200', { signal }),
+      api('documents?limit=1000', { signal }),
       api('artifacts?limit=60', { signal }).catch(() => ({ artifacts: [] })),
     ])
     const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
@@ -1535,6 +1535,7 @@ async function openFileDocument(id) {
     fileState.version = data.version ?? 0
     fileState.dirty = false
     fileState.mode = 'edit'
+    void ensureCollabModel()
   } catch (error) {
     fileState.message = error?.message || '读取失败'
   }
@@ -1575,9 +1576,16 @@ async function proposeFileEdit() {
   fileState.message = '正在生成改写提案…'
   renderShell()
   try {
+    if (!fileState.collabProvider || !fileState.collabModel) await ensureCollabModel()
     const data = await api(`docs/${encodeURIComponent(fileState.current.id)}/ai-edit`, {
       method: 'POST',
-      body: { instruction: fileState.instruction.trim(), selection },
+      body: {
+        instruction: fileState.instruction.trim(),
+        selection,
+        ...(fileState.collabProvider && fileState.collabModel
+          ? { provider: fileState.collabProvider, model: fileState.collabModel }
+          : {}),
+      },
     })
     fileState.proposal = data
     fileState.message = `提案就绪（${data.provider}/${data.model}）`
@@ -1751,6 +1759,48 @@ function collabSelection() {
   return String(window.getSelection?.()?.toString?.() ?? '').trim()
 }
 
+async function ensureCollabModel() {
+  const catalog = Array.isArray(state.modelCatalog) ? state.modelCatalog : await loadModelCatalog()
+  if (!Array.isArray(catalog) || catalog.length === 0) return
+  const provider = catalog.find(item => item.id === fileState.collabProvider && Array.isArray(item.models) && item.models.length > 0)
+    ?? catalog.find(item => Array.isArray(item.models) && item.models.length > 0)
+  if (!provider) return
+  const model = provider.models.find(item => item.id === fileState.collabModel) ?? provider.models[0]
+  if (fileState.collabProvider !== provider.id || fileState.collabModel !== model.id) {
+    fileState.collabProvider = provider.id
+    fileState.collabModel = model.id
+    renderShell()
+  }
+}
+
+function collabModelControls() {
+  const catalog = Array.isArray(state.modelCatalog) ? state.modelCatalog : []
+  if (catalog.length === 0) {
+    return element('div', { class: 'collab-model-empty' },
+      element('span', {}, '未读取模型目录'),
+      actionButton('选择模型', () => { void ensureCollabModel() }, 'ghost small'))
+  }
+  const provider = catalog.find(item => item.id === fileState.collabProvider) ?? catalog[0]
+  const providerSelect = element('select', {
+    class: 'collab-select',
+    'aria-label': '模型提供方',
+    onChange: (event) => {
+      fileState.collabProvider = event.currentTarget.value
+      fileState.collabModel = ''
+      void ensureCollabModel()
+    },
+  }, catalog.map(item => element('option', { value: item.id, selected: item.id === provider.id }, item.name || item.id)))
+  const modelSelect = element('select', {
+    class: 'collab-select',
+    'aria-label': '模型',
+    onChange: (event) => { fileState.collabModel = event.currentTarget.value },
+  }, (provider.models || []).map(item => element('option', {
+    value: item.id, selected: item.id === fileState.collabModel,
+  }, item.name && item.name !== item.id ? `${item.name} · ${item.id}` : item.id)))
+  return element('div', { class: 'collab-model-controls' }, providerSelect, modelSelect,
+    actionButton('刷新', () => { state.modelCatalog = null; void ensureCollabModel() }, 'ghost small'))
+}
+
 async function sendCollabInstruction(instruction) {
   if (fileState.current === null) return
   const text = String(instruction ?? '').trim()
@@ -1765,9 +1815,16 @@ async function sendCollabInstruction(instruction) {
   fileState.collab.busy = true
   renderShell()
   try {
+    if (!fileState.collabProvider || !fileState.collabModel) await ensureCollabModel()
     const proposal = await api(`docs/${encodeURIComponent(fileState.current.id)}/ai-edit`, {
       method: 'POST',
-      body: { instruction: text, selection },
+      body: {
+        instruction: text,
+        selection,
+        ...(fileState.collabProvider && fileState.collabModel
+          ? { provider: fileState.collabProvider, model: fileState.collabModel }
+          : {}),
+      },
     })
     fileState.collab.messages.push({ role: 'assistant', text: proposal.diff || '', proposal })
   } catch (error) {
@@ -1824,6 +1881,7 @@ function renderCollabPanel() {
     element('header', { class: 'collab-head' },
       element('strong', {}, 'AI 协作'),
       fileState.collab.busy ? element('span', { class: 'collab-busy' }, '生成中…') : null),
+    collabModelControls(),
     element('div', { class: 'collab-presets' }, COLLAB_PRESETS.map(([label, instruction]) =>
       element('button', { type: 'button', class: 'collab-preset', onClick: () => { void sendCollabInstruction(instruction) } }, label))),
     element('div', { class: 'collab-stream' }, messages.length === 0
@@ -1918,14 +1976,40 @@ function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePrevi
       actionButton('返回文件列表', onClose, 'ghost small')))
 }
 
+function fileSearchInput() {
+  return element('input', {
+    class: 'file-search',
+    type: 'search',
+    placeholder: '搜索文档…',
+    value: fileState.fileQuery,
+    onInput: (event) => {
+      const value = event.currentTarget.value
+      fileState.fileQuery = value
+      renderShell()
+      const next = document.querySelector('.file-search')
+      if (next !== null) {
+        next.focus()
+        next.setSelectionRange(value.length, value.length)
+      }
+    },
+  })
+}
+
 function renderFiles() {
-  const documentList = fileState.documents.length === 0
-    ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
-    : element('div', { class: 'wiki-list' }, fileState.documents.map(doc => element('button', {
+  const query = fileState.fileQuery.trim().toLowerCase()
+  const filtered = query.length === 0
+    ? fileState.documents
+    : fileState.documents.filter(doc => String(doc.title || doc.relPath || doc.id).toLowerCase().includes(query))
+  const visible = filtered.slice(0, 60)
+  const documentList = filtered.length === 0
+    ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : query.length > 0 ? '没有匹配的文档。' : '还没有可编辑的文档。')
+    : element('div', { class: 'wiki-list' }, visible.map(doc => element('button', {
       type: 'button',
       class: 'wiki-list-item' + (fileState.current?.id === doc.id ? ' is-active' : ''),
       onClick: () => { void openFileDocument(doc.id) },
     }, element('span', { class: 'wiki-list-title' }, doc.title || doc.relPath || doc.id))))
+  const hiddenCount = filtered.length - visible.length
+  const fileHint = hiddenCount > 0 ? `仅显示前 ${visible.length} 篇，共 ${filtered.length} 篇；用搜索缩小范围` : ''
 
   const artifactList = fileState.artifacts.length === 0 ? null : element('div', { class: 'file-artifacts' },
     element('div', { class: 'file-section-label' }, '制品（可预览：PDF / 图片 / 音视频 / Office / 压缩包）'),
@@ -1938,8 +2022,10 @@ function renderFiles() {
 
   const list = element('div', { class: 'file-list-column' },
     element('header', { class: 'file-list-head' },
-      element('div', {}, element('span', { class: 'file-section-label' }, '文件'), element('strong', {}, fileState.documentsTotal > fileState.documents.length ? `${fileState.documents.length} / ${fileState.documentsTotal} 篇文档` : `${fileState.documents.length} 篇文档`)),
+      element('div', {}, element('span', { class: 'file-section-label' }, '文件'), element('strong', {}, fileState.documentsTotal > 0 ? `${fileState.documentsTotal} 篇文档` : `${fileState.documents.length} 篇文档`)),
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
+    fileSearchInput(),
+    fileHint ? element('p', { class: 'file-list-hint' }, fileHint) : null,
     documentList, artifactList)
 
   if (fileState.notePreview !== null) {
