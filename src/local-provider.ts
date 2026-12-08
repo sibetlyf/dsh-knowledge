@@ -409,6 +409,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         SELECT
           id, knowledge_base_id, rel_path, title, entry_count, content_hash, document_group,
           document_state, finalized_at, finalization_note, created_at, updated_at,
+          (SELECT source_path FROM knowledge_document_sources s
+            WHERE s.entry_id=knowledge_documents.id AND s.storage_mode='linked') AS source_path,
           CASE WHEN rel_path='README.md' THEN 0 ELSE 1 END AS sort_rank
         FROM knowledge_documents${sourceWhere}
       )
@@ -2341,6 +2343,7 @@ function rowToDocumentSummary(row: SqlRow): KnowledgeDocumentSummary {
     documentState: row.document_state == null ? 'open' : String(row.document_state) as KnowledgeDocument['documentState'],
     ...row.finalized_at == null ? {} : { finalizedAt: String(row.finalized_at) },
     ...row.finalization_note == null ? {} : { finalizationNote: String(row.finalization_note) },
+    ...row.source_path == null ? {} : { sourcePath: String(row.source_path) },
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   }

@@ -365,6 +365,22 @@ async function dispatch(
     const pdf = await renderOfficePdf(temp, { cacheDir: options.officePreviewDir })
     return sendOpaqueFile(res, `${note.name}.pdf`, 'application/pdf', await readFile(pdf), false)
   }
+  if (segments[0] === 'docs' && segments[2] === 'file' && segments.length === 3 && method === 'GET') {
+    requirePermission(actor.permissions, 'read')
+    const id = segments[1] as string
+    if (provider.linkedSourcePath === undefined) throw httpError(404, 'this document has no linked local source')
+    const source = await provider.linkedSourcePath(id)
+    if (source === undefined) throw httpError(404, 'this document has no linked local source')
+    const name = source.split(/[\\/]/u).pop() ?? id
+    const extension = name.split('.').pop()?.toLowerCase() ?? ''
+    const media = extension === 'pdf' ? 'application/pdf'
+      : extension === 'png' ? 'image/png'
+        : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg'
+          : extension === 'webp' ? 'image/webp'
+            : extension === 'gif' ? 'image/gif'
+              : 'application/octet-stream'
+    return sendOpaqueFile(res, name, media, await readFile(source), false)
+  }
   if (segments[0] === 'docs' && segments[2] === 'office-preview' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
     if (options.officePreviewDir === undefined) throw httpError(501, 'Office preview is not configured')

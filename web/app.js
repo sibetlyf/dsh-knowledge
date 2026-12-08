@@ -2300,7 +2300,57 @@ function fileDocFolder(doc) {
   return { first: parts[0] || '未分组', second: parts.slice(1).join('/') || '' }
 }
 
+function fileNameOf(path) {
+  return String(path ?? '').split(/[\\/]/u).pop() || '文件'
+}
+
+function fileMediaTypeOf(name) {
+  const ext = String(name).split('.').pop()?.toLowerCase() ?? ''
+  return ext === 'pdf' ? 'application/pdf'
+    : ext === 'png' ? 'image/png'
+      : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+        : ext === 'webp' ? 'image/webp'
+          : ext === 'gif' ? 'image/gif'
+            : 'application/octet-stream'
+}
+
+async function openLinkedFilePreview(doc) {
+  fileState.message = '正在打开文件预览…'
+  fileState.notePreview = null
+  fileState.artifactPreview = null
+  renderShell()
+  try {
+    const name = fileNameOf(doc.sourcePath)
+    const blob = await binaryRequest(`docs/${encodeURIComponent(doc.id)}/file`, { responseType: 'blob' })
+    fileState.current = null
+    fileState.notePreview = {
+      node: {
+        id: `doc:${doc.id}`,
+        docId: doc.id,
+        name,
+        mediaType: fileMediaTypeOf(name),
+        previewUrl: isOfficePreviewFile(name) ? `${API_BASE}/docs/${encodeURIComponent(doc.id)}/office-preview` : undefined,
+      },
+      blob,
+    }
+    fileState.message = ''
+  } catch (error) {
+    fileState.message = error?.message || '打开文件失败'
+  }
+  renderShell()
+}
+
 function fileSidebarDocument(doc) {
+  if (doc.sourcePath) {
+    return element('button', {
+      type: 'button',
+      class: 'wiki-list-item' + (fileState.notePreview?.node?.docId === doc.id ? ' is-active' : ''),
+      title: doc.sourcePath,
+      onClick: () => { void openLinkedFilePreview(doc) },
+    },
+      element('span', { class: 'file-doc-icon', 'aria-hidden': 'true' }, '◫'),
+      element('span', { class: 'wiki-list-title' }, fileNameOf(doc.sourcePath)))
+  }
   return element('button', {
     type: 'button',
     class: 'wiki-list-item' + (fileState.current?.id === doc.id ? ' is-active' : ''),
@@ -2533,7 +2583,7 @@ function renderFiles() {
     if (officePreview) {
       mountOfficeViewer(previewHost, node.name, blob, () => renderFilePreviewCard({
         ...node,
-        previewUrl: `${API_BASE}/notes/${encodeURIComponent(node.id)}/office-preview`,
+        previewUrl: node.previewUrl ?? `${API_BASE}/notes/${encodeURIComponent(node.id)}/office-preview`,
       }, blob))
     } else {
       window.requestAnimationFrame(() => {

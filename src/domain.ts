@@ -96,6 +96,8 @@ export interface KnowledgeDocument {
   documentState: KnowledgeDocumentState
   finalizedAt?: string
   finalizationNote?: string
+  /** Present only for linked local sources; the UI opens this file instead of the Markdown mirror. */
+  sourcePath?: string
   createdAt: string
   updatedAt: string
 }
