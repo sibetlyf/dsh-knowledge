@@ -2351,6 +2351,17 @@ html,
 .file-search { width: 100%; height: 30px; border: 1px solid var(--border, rgba(127,127,127,.20)); border-radius: 8px; background: transparent; color: inherit; padding: 0 9px; font-size: 12px; outline: none; }
 .file-search:focus { border-color: rgba(75,123,236,.55); box-shadow: 0 0 0 2px rgba(75,123,236,.12); }
 .file-list-hint { margin: -4px 2px 4px; color: var(--text-tertiary, #667085); font-size: 10.5px; line-height: 1.45; }
+.file-breadcrumb { display: flex; align-items: center; gap: 4px; min-height: 22px; color: var(--text-tertiary, #667085); font-size: 10.5px; }
+.file-breadcrumb button { border: 0; background: transparent; color: inherit; padding: 1px 2px; border-radius: 4px; cursor: pointer; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-breadcrumb button:hover { color: var(--text, #101828); background: rgba(127,127,127,.10); }
+.file-breadcrumb strong { color: var(--text-secondary, #475467); font-weight: 600; }
+.file-folders { display: flex; flex-direction: column; gap: 2px; }
+.file-folder-row { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px; border: 0; border-radius: 7px; padding: 6px 8px; background: transparent; color: var(--text, #101828); text-align: left; cursor: pointer; }
+.file-folder-row:hover { background: rgba(127,127,127,.09); }
+.file-folder-icon { color: var(--text-tertiary, #667085); font-size: 12px; }
+.file-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 550; }
+.file-folder-count { color: var(--text-tertiary, #667085); font-size: 10px; font-variant-numeric: tabular-nums; }
+.file-doc-icon { color: var(--text-tertiary, #667085); font-size: 11px; }
 .file-document-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border, rgba(127,127,127,.16)); }
 .file-document-head h2 { margin: 0; font-size: 18px; line-height: 1.35; }
 .file-document-head .file-section-label { padding: 0; white-space: nowrap; }
@@ -2409,7 +2420,7 @@ html,
 .files-layout .file-list-head { padding: 2px 4px 10px; }
 .files-layout .file-list-head strong { font-size: 14px; font-weight: 650; }
 .files-layout .wiki-list { gap: 2px; }
-.files-layout .wiki-list-item { border: 0; border-radius: 7px; padding: 7px 9px; font-size: 12.5px; color: var(--text-secondary, #475467); background: transparent; }
+.files-layout .wiki-list-item { display: flex; align-items: center; gap: 7px; border: 0; border-radius: 7px; padding: 7px 9px; font-size: 12.5px; color: var(--text-secondary, #475467); background: transparent; }
 .files-layout .wiki-list-item:hover { background: rgba(127,127,127,.09); }
 .files-layout .wiki-list-item.is-active { background: rgba(75,123,236,.12); color: var(--text, #101828); font-weight: 600; }
 .files-layout .collab-head strong { font-size: 13px; }

@@ -151,7 +151,7 @@ const skillState = { skills: [], proposals: [], message: '', loading: false }
 const fileState = {
   documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', baseId: '',
-  fileQuery: '', message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
+  fileQuery: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
 let navigationController = null
@@ -1507,14 +1507,11 @@ async function loadFilesView(signal) {
   fileState.message = ''
   try {
     await Promise.all([loadMarkdownPreview().catch(() => null), loadChangeReview().catch(() => null)])
-    const [data, artifactData] = await Promise.all([
-      api('documents?limit=1000', { signal }),
-      api('artifacts?limit=60', { signal }).catch(() => ({ artifacts: [] })),
-    ])
+    const data = await api('documents?limit=1000', { signal })
     const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
     fileState.documents = documents
     fileState.documentsTotal = Number(data?.total ?? documents.length) || documents.length
-    fileState.artifacts = Array.isArray(artifactData?.artifacts) ? artifactData.artifacts : []
+    fileState.artifacts = []
   } catch (error) {
     fileState.documents = Array.isArray(fileState.documents) ? fileState.documents : []
     fileState.message = error?.message || '读取文档列表失败'
@@ -1995,38 +1992,121 @@ function fileSearchInput() {
   })
 }
 
-function renderFiles() {
+function fileDocFolder(doc) {
+  let path = String(doc.group ?? '').trim().replace(/\\+/gu, '/')
+  if (path === '') {
+    const relative = String(doc.relPath ?? '').replace(/\\+/gu, '/')
+    const split = relative.lastIndexOf('/')
+    path = split > 0 ? relative.slice(0, split) : ''
+  }
+  const parts = path.split('/').filter(Boolean)
+  return { first: parts[0] || '未分组', second: parts.slice(1).join('/') || '' }
+}
+
+function fileSidebarDocument(doc) {
+  return element('button', {
+    type: 'button',
+    class: 'wiki-list-item' + (fileState.current?.id === doc.id ? ' is-active' : ''),
+    onClick: () => { void openFileDocument(doc.id) },
+  },
+    element('span', { class: 'file-doc-icon', 'aria-hidden': 'true' }, '▤'),
+    element('span', { class: 'wiki-list-title' }, doc.title || doc.relPath || doc.id))
+}
+
+function fileFolderRow(name, count, onClick) {
+  return element('button', { type: 'button', class: 'file-folder-row', onClick },
+    element('span', { class: 'file-folder-icon', 'aria-hidden': 'true' }, '▸'),
+    element('span', { class: 'file-folder-name' }, name),
+    element('span', { class: 'file-folder-count' }, String(count)))
+}
+
+function renderFileSidebar() {
   const query = fileState.fileQuery.trim().toLowerCase()
-  const filtered = query.length === 0
-    ? fileState.documents
-    : fileState.documents.filter(doc => String(doc.title || doc.relPath || doc.id).toLowerCase().includes(query))
-  const visible = filtered.slice(0, 60)
-  const documentList = filtered.length === 0
-    ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : query.length > 0 ? '没有匹配的文档。' : '还没有可编辑的文档。')
-    : element('div', { class: 'wiki-list' }, visible.map(doc => element('button', {
-      type: 'button',
-      class: 'wiki-list-item' + (fileState.current?.id === doc.id ? ' is-active' : ''),
-      onClick: () => { void openFileDocument(doc.id) },
-    }, element('span', { class: 'wiki-list-title' }, doc.title || doc.relPath || doc.id))))
-  const hiddenCount = filtered.length - visible.length
-  const fileHint = hiddenCount > 0 ? `仅显示前 ${visible.length} 篇，共 ${filtered.length} 篇；用搜索缩小范围` : ''
+  const byPath = new Map()
+  for (const doc of fileState.documents) {
+    const folder = fileDocFolder(doc)
+    let first = byPath.get(folder.first)
+    if (first === undefined) {
+      first = { name: folder.first, count: 0, direct: [], children: new Map() }
+      byPath.set(folder.first, first)
+    }
+    first.count += 1
+    if (folder.second === '') first.direct.push(doc)
+    else {
+      let child = first.children.get(folder.second)
+      if (child === undefined) {
+        child = { name: folder.second, docs: [] }
+        first.children.set(folder.second, child)
+      }
+      child.docs.push(doc)
+    }
+  }
 
-  const artifactList = fileState.artifacts.length === 0 ? null : element('div', { class: 'file-artifacts' },
-    element('div', { class: 'file-section-label' }, '制品（可预览：PDF / 图片 / 音视频 / Office / 压缩包）'),
-    fileState.artifacts.map(item => element('button', {
-      type: 'button',
-      class: 'wiki-list-item' + (fileState.artifactPreview?.artifact?.id === item.id ? ' is-active' : ''),
-      title: item.display,
-      onClick: () => { void openArtifactPreview(item) },
-    }, element('span', { class: 'wiki-list-title' }, item.display))))
+  let content
+  let hint = ''
+  if (query.length > 0) {
+    const matches = fileState.documents.filter(doc => String(doc.title || doc.relPath || doc.id).toLowerCase().includes(query))
+    const visible = matches.slice(0, 60)
+    content = visible.length > 0
+      ? element('div', { class: 'wiki-list' }, visible.map(fileSidebarDocument))
+      : element('p', { class: 'empty-hint' }, '没有匹配的文档。')
+    hint = matches.length > visible.length ? `共 ${matches.length} 篇匹配，仅显示前 ${visible.length} 篇` : ''
+  } else if (fileState.fileDir === '') {
+    content = byPath.size > 0
+      ? element('div', { class: 'file-folders' }, [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
+          fileState.fileDir = folder.name
+          fileState.fileSub = ''
+          renderShell()
+        })))
+      : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
+  } else {
+    const first = byPath.get(fileState.fileDir)
+    if (fileState.fileSub === '') {
+      const children = first === undefined ? [] : [...first.children.values()]
+      const direct = (first?.direct ?? []).slice(0, 60)
+      content = element('div', {},
+        children.length > 0
+          ? element('div', { class: 'file-folders' }, children.map(child => fileFolderRow(child.name, child.docs.length, () => {
+              fileState.fileSub = child.name
+              renderShell()
+            })))
+          : null,
+        direct.length > 0
+          ? element('div', {},
+              element('div', { class: 'file-section-label' }, '本目录文档'),
+              element('div', { class: 'wiki-list' }, direct.map(fileSidebarDocument)))
+          : null)
+      if (children.length === 0 && direct.length === 0) content = element('p', { class: 'empty-hint' }, '这个目录没有文档。')
+      else if (children.length === 0 && (first?.direct?.length ?? 0) > direct.length) hint = `仅显示前 ${direct.length} 篇，用搜索缩小范围`
+    } else {
+      const child = first?.children.get(fileState.fileSub)
+      const docs = (child?.docs ?? []).slice(0, 60)
+      content = docs.length > 0
+        ? element('div', { class: 'wiki-list' }, docs.map(fileSidebarDocument))
+        : element('p', { class: 'empty-hint' }, '这个目录没有文档。')
+      hint = (child?.docs.length ?? 0) > docs.length ? `仅显示前 ${docs.length} 篇，用搜索缩小范围` : ''
+    }
+  }
 
-  const list = element('div', { class: 'file-list-column' },
+  const breadcrumb = element('nav', { class: 'file-breadcrumb', 'aria-label': '文件目录' },
+    element('button', { type: 'button', onClick: () => { fileState.fileDir = ''; fileState.fileSub = ''; renderShell() } }, '全部'),
+    fileState.fileDir !== '' ? element('span', {}, '/') : null,
+    fileState.fileDir !== '' ? element('button', { type: 'button', onClick: () => { fileState.fileSub = ''; renderShell() } }, fileState.fileDir) : null,
+    fileState.fileSub !== '' ? element('span', {}, '/') : null,
+    fileState.fileSub !== '' ? element('strong', {}, fileState.fileSub) : null)
+
+  return element('div', { class: 'file-list-column' },
     element('header', { class: 'file-list-head' },
-      element('div', {}, element('span', { class: 'file-section-label' }, '文件'), element('strong', {}, fileState.documentsTotal > 0 ? `${fileState.documentsTotal} 篇文档` : `${fileState.documents.length} 篇文档`)),
+      element('div', {}, element('span', { class: 'file-section-label' }, '文档'), element('strong', {}, `${fileState.documentsTotal || fileState.documents.length} 篇`)),
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
     fileSearchInput(),
-    fileHint ? element('p', { class: 'file-list-hint' }, fileHint) : null,
-    documentList, artifactList)
+    breadcrumb,
+    hint ? element('p', { class: 'file-list-hint' }, hint) : null,
+    content)
+}
+
+function renderFiles() {
+  const list = renderFileSidebar()
 
   if (fileState.notePreview !== null) {
     const { node, blob } = fileState.notePreview
