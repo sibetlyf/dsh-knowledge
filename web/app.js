@@ -2233,6 +2233,21 @@ function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePrevi
       actionButton('返回文件列表', onClose, 'ghost small')))
 }
 
+function mountOfficeViewer(host, name, blob, onFallback) {
+  window.requestAnimationFrame(async () => {
+    if (!host.isConnected) return
+    try {
+      const runtime = await loadOpenFile()
+      const buffer = await blob.arrayBuffer()
+      if (!host.isConnected) return
+      host.replaceChildren()
+      runtime.render({ container: host, data: buffer, name })
+    } catch {
+      if (host.isConnected) host.replaceChildren(onFallback())
+    }
+  })
+}
+
 function fileSearchInput() {
   return element('input', {
     class: 'file-search',
@@ -2494,8 +2509,8 @@ function renderFiles() {
     const officePreview = isOfficePreviewFile(node.name)
     const previewHost = element('div', { class: 'file-artifact-preview', 'data-note-file': node.id })
     if (officePreview) {
-      previewHost.append(renderFilePreviewCard({
-        name: node.name,
+      mountOfficeViewer(previewHost, node.name, blob, () => renderFilePreviewCard({
+        ...node,
         previewUrl: `${API_BASE}/notes/${encodeURIComponent(node.id)}/office-preview`,
       }, blob))
     } else {
@@ -2616,7 +2631,7 @@ function renderFiles() {
     const artifact = fileState.artifactPreview.artifact
     const previewHost = element('div', { class: 'file-artifact-preview', 'data-artifact-id': artifact.id })
     if (isOfficePreviewFile(artifact.display)) {
-      previewHost.append(renderFilePreviewCard({ name: artifact.display }, fileState.artifactPreview.blob, () => { fileState.artifactPreview = null; renderShell() }))
+      mountOfficeViewer(previewHost, artifact.display, fileState.artifactPreview.blob, () => renderFilePreviewCard({ name: artifact.display }, fileState.artifactPreview.blob, () => { fileState.artifactPreview = null; renderShell() }))
     } else {
       window.requestAnimationFrame(() => {
         if (!previewHost.isConnected || fileState.artifactPreview === null) return
