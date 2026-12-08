@@ -2344,6 +2344,13 @@ html,
 
 /* ── 制品预览 ─────────────────────────────────────────────── */
 .file-list-column { display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+.file-list-head { display: flex; align-items: end; justify-content: space-between; gap: 8px; padding: 2px 2px 8px; border-bottom: 1px solid var(--border, rgba(127,127,127,.22)); }
+.file-list-head > div { display: flex; flex-direction: column; gap: 2px; }
+.file-list-head .file-section-label { padding: 0; }
+.file-list-head strong { font-size: 15px; font-weight: 620; }
+.file-document-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border, rgba(127,127,127,.16)); }
+.file-document-head h2 { margin: 0; font-size: 18px; line-height: 1.35; }
+.file-document-head .file-section-label { padding: 0; white-space: nowrap; }
 .file-section-label { font-size: 11px; opacity: .65; padding: 4px 2px; }
 .file-artifacts { display: flex; flex-direction: column; gap: 4px; }
 .file-artifact-preview { min-height: 420px; height: 100%; width: 100%; }
@@ -2355,7 +2362,7 @@ html,
 
 
 /* ── AI 协作（三栏） ───────────────────────────────────────── */
-.files-layout { display: grid; grid-template-columns: minmax(190px, 250px) minmax(0, 1fr) minmax(280px, 360px); gap: 14px; min-height: 0; flex: 1; }
+.files-layout { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr) minmax(300px, 380px); gap: 14px; min-height: 0; flex: 1; }
 @media (max-width: 1200px) { .files-layout { grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); } .collab-panel { grid-column: 1 / -1; max-height: 340px; } }
 .collab-panel { display: flex; flex-direction: column; min-height: 0; gap: 8px; border: 1px solid var(--border, rgba(127,127,127,.22)); border-radius: 10px; padding: 10px 12px; }
 .collab-head { display: flex; align-items: center; justify-content: space-between; }

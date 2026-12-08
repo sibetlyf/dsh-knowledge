@@ -1869,7 +1869,11 @@ function renderFiles() {
       onClick: () => { void openArtifactPreview(item) },
     }, element('span', { class: 'wiki-list-title' }, item.display))))
 
-  const list = element('div', { class: 'file-list-column' }, documentList, artifactList)
+  const list = element('div', { class: 'file-list-column' },
+    element('header', { class: 'file-list-head' },
+      element('div', {}, element('span', { class: 'file-section-label' }, '文件'), element('strong', {}, `${fileState.documents.length} 篇文档`)),
+      actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
+    documentList, artifactList)
 
   if (fileState.current === null) {
     return element('div', { class: 'wiki-workspace' },
@@ -1987,15 +1991,12 @@ function renderFiles() {
         actionButton('保存', () => { void saveFileDocument() }, 'primary small'))),
     element('div', { class: 'files-layout' }, list,
       element('section', { class: 'wiki-detail' },
-        element('div', { class: 'file-ai-bar' },
-          element('input', {
-            class: 'input', type: 'text', placeholder: '改写要求，如：更简洁 / 改成表格 / 补上边界条件',
-            value: fileState.instruction,
-            onInput: (event) => { fileState.instruction = event.target.value },
-          }),
-          actionButton('AI 改写选中内容', () => { void proposeFileEdit() }, 'primary small')),
+        element('header', { class: 'file-document-head' },
+          element('h2', {}, fileState.current.title),
+          element('p', { class: 'file-section-label' }, `Markdown · v${fileState.version}${fileState.dirty ? ' · 未保存' : ''}`)),
         proposal,
-        bodyPane)))
+        bodyPane),
+      renderCollabPanel()))
 }
 
 function renderWiki() {
