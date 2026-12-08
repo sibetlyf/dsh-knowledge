@@ -59,6 +59,8 @@ export interface KnowledgeApiOptions {
     current(): unknown
     update(patch: Record<string, unknown>): Promise<unknown>
   }
+  /** 零拷贝外链文件登记（仅本地 Provider 支持）。 */
+  docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
 }
 
 export function registerKnowledgeApi(
@@ -342,6 +344,18 @@ async function dispatch(
     const result = await handleSkillsHttp({ provider }, method, segments, url.searchParams, () => readObject(req))
     if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'skill request failed')
     return sendJson(res, 200, result.body)
+  }
+  if (segments[0] === 'doc-link' && segments.length === 1 && options.docLink !== undefined) {
+    if (method !== 'POST') throw httpError(405, 'method not allowed')
+    requirePermission(actor.permissions, 'write')
+    const body = await readObject(req)
+    if (typeof body.path !== 'string' || body.path.trim().length === 0) throw httpError(400, 'path is required')
+    return sendJson(res, 200, await options.docLink({
+      path: body.path.trim(),
+      ...(typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? { knowledgeBaseId: body.knowledgeBaseId.trim() } : {}),
+      ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
+      ...(typeof body.fuelRole === 'string' ? { fuelRole: body.fuelRole } : {}),
+    }))
   }
   if (segments[0] === 'docs') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')

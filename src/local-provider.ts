@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { migrateKnowledgeDatabase } from './storage/migrations.js'
@@ -1735,6 +1736,19 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       truncated: file.truncated,
       refreshed,
     }
+  }
+
+  /** 仅在源文件 mtime/size 变化时刷新；检索和打开前可低成本调用。 */
+  async refreshLinkedSourceIfChanged(entryId: string): Promise<LinkedSourceResult | undefined> {
+    const source = this.db.prepare('SELECT source_path,source_mtime_ms,source_size FROM knowledge_document_sources WHERE entry_id=? AND storage_mode=?').get(entryId, 'linked') as SqlRow | undefined
+    if (source === undefined || typeof source.source_path !== 'string') return undefined
+    try {
+      const info = await stat(source.source_path)
+      if (Math.trunc(info.mtimeMs) === Number(source.source_mtime_ms) && info.size === Number(source.source_size)) return undefined
+    } catch {
+      return undefined
+    }
+    return this.refreshLinkedSource(entryId)
   }
 
   /** 外链文档对应的本机源文件路径。 */

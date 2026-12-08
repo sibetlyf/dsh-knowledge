@@ -523,6 +523,15 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(localNoteVault?{noteWorkspace:{vault:localNoteVault}}:{}),
           service: { current: publicApiView, update: updateClientSettings },
           config: { current: configView, update: updateConfigOverrides },
+          ...(managementProvider === undefined ? {} : { docLink: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => {
+            const fuelRole = input.fuelRole === 'sop' || input.fuelRole === 'spec' || input.fuelRole === 'template' || input.fuelRole === 'postmortem' ? input.fuelRole : undefined
+            return managementProvider.linkSource({
+              path: input.path,
+              ...(input.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: input.knowledgeBaseId }),
+              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(fuelRole === undefined ? {} : { fuelRole }),
+            })
+          } }),
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           tencentDocs,

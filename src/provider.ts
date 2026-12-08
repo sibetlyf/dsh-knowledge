@@ -121,6 +121,8 @@ export interface KnowledgeProvider {
   linkSource?(input: LinkedSourceInput): Promise<LinkedSourceResult>
   /** 原文件 mtime/sha 变化后重新解析并更新同一知识文档。 */
   refreshLinkedSource?(entryId: string): Promise<LinkedSourceResult>
+  /** 仅在 mtime/size 变化时刷新；无变化返回 undefined。 */
+  refreshLinkedSourceIfChanged?(entryId: string): Promise<LinkedSourceResult | undefined>
   /** 外链文档对应的本机源文件路径。 */
   linkedSourcePath?(entryId: string): Promise<string | undefined>
   /**

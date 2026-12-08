@@ -2226,6 +2226,34 @@ function fileFolderRow(name, count, onClick) {
     element('span', { class: 'file-folder-count' }, String(count)))
 }
 
+function openLinkLocalFile() {
+  const path = formField('本机文件绝对路径', 'text', '', { placeholder: 'G:\\docs\\发布规范.docx', spellcheck: 'false' })
+  const bases = Array.isArray(state.knowledgeBases) ? state.knowledgeBases.filter(base => base.status === 'active') : []
+  const preferred = fileState.kbId && bases.some(base => base.id === fileState.kbId)
+    ? fileState.kbId
+    : bases.find(base => base.name.includes('资料库'))?.id ?? bases[0]?.id ?? ''
+  const base = selectField('目标知识库', bases.map(item => ({ value: item.id, label: item.name })), preferred)
+  const form = element('div', { class: 'form-grid' },
+    path.wrapper,
+    base.wrapper,
+    element('p', { class: 'field-hint span-2' }, '只保存路径、sha256、mtime 和解析出的正文，不复制源文件。原文件移动后重新关联同一路径即可。'))
+  openSheet({
+    title: '关联本地文件',
+    description: '把本机 Word / Excel / PPT / PDF / Markdown 解析进知识库，不复制源文件。',
+    body: form,
+    primaryLabel: '解析并入库',
+    onPrimary: async () => {
+      const value = path.input.value.trim()
+      if (value.length === 0) { path.input.focus(); return false }
+      const result = await api('doc-link', { method: 'POST', body: { path: value, ...(base.input.value ? { knowledgeBaseId: base.input.value } : {}) } })
+      showToast(`已${result.refreshed ? '刷新' : '关联'}：${result.title}（${result.chars} 字符）`)
+      await loadFilesView()
+      renderShell()
+      return true
+    },
+  })
+}
+
 function renderFileSidebar() {
   const query = fileState.fileQuery.trim().toLowerCase()
   const knownBases = Array.isArray(state.knowledgeBases) ? state.knowledgeBases : []
@@ -2339,6 +2367,7 @@ function renderFileSidebar() {
   return element('div', { class: 'file-list-column' },
     element('header', { class: 'file-list-head' },
       element('div', {}, element('span', { class: 'file-section-label' }, '文档'), element('strong', {}, `${fileState.documentsTotal || fileState.documents.length} 篇`)),
+      actionButton('关联本地文件', openLinkLocalFile, 'ghost small'),
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
     fileSearchInput(),
     breadcrumb,

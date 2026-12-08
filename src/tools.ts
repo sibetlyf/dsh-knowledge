@@ -629,6 +629,7 @@ function officeQueryTool(provider: KnowledgeProvider): ToolDefinitionLike {
       const sourcePath = typeof args.sourcePath === 'string' ? args.sourcePath.trim() : ''
       let path = sourcePath
       if (path.length === 0 && entryId.length > 0) {
+        if (provider.refreshLinkedSourceIfChanged !== undefined) await provider.refreshLinkedSourceIfChanged(entryId)
         if (provider.linkedSourcePath === undefined) return 'This knowledge provider does not expose linked source paths.'
         path = (await provider.linkedSourcePath(entryId)) ?? ''
       }
