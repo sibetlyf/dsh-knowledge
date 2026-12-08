@@ -2413,6 +2413,13 @@ html,
 .blocknote-source-badge[data-source="cdn"] { color: #1769aa; border-color: rgba(23,105,170,.25); background: rgba(23,105,170,.07); }
 .blocknote-source-badge[data-source="local"] { color: #157347; border-color: rgba(21,115,71,.25); background: rgba(21,115,71,.07); }
 .blocknote-source-badge[data-source="plain"] { color: #9a6700; border-color: rgba(154,103,0,.25); background: rgba(154,103,0,.07); }
+.ai-live-card { display: grid; gap: 8px; margin: 0 0 14px; border: 1px solid rgba(75,123,236,.28); border-radius: 12px; padding: 12px 14px; background: rgba(75,123,236,.045); }
+.ai-live-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text-secondary, #475467); font-size: 12px; }
+.ai-live-head strong { color: var(--text, #101828); font-size: 12.5px; }
+.ai-live-dot { color: #4b7bec; animation: ai-live-pulse 1s ease-in-out infinite; }
+.ai-live-text { max-height: 240px; overflow: auto; margin: 0; color: var(--text, #344054); font: 12.5px/1.55 var(--font-reading, ui-serif, serif); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-live-actions { display: flex; gap: 8px; }
+@keyframes ai-live-pulse { 50% { opacity: .25; } }
 .app-shell[data-view="files"] .page { width: 100%; max-width: none; padding: 14px clamp(12px, 1.6vw, 26px) 18px; }
 .app-shell[data-view="files"] .view-stage { min-height: 0; height: 100%; }
 .app-shell[data-view="files"] .wiki-workspace { height: calc(100dvh - 136px); min-height: 520px; }

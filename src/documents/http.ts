@@ -14,6 +14,7 @@ import type { LlmLike } from '../runtime.js'
 export interface DocsHttpDeps {
   provider: LocalKnowledgeProvider
   llm: LlmLike
+  onDelta?: (text: string) => void
 }
 
 export interface DocsHttpResult {
@@ -93,7 +94,7 @@ export async function handleDocsHttp(
     }
   }
 
-  if (method === 'POST' && action === 'ai-edit' && segments.length === 3) {
+  if (method === 'POST' && (action === 'ai-edit' || action === 'ai-edit-stream') && segments.length === 3) {
     const input = await body()
     const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : ''
     if (instruction.length === 0) return fail(400, 'instruction is required')
@@ -128,11 +129,14 @@ export async function handleDocsHttp(
         maxTokens: 1200,
         ...(signal === undefined ? {} : { signal }),
       })) {
-        if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') rewritten += (chunk as { text: string }).text
+        if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') {
+          rewritten += (chunk as { text: string }).text
+          deps.onDelta?.((chunk as { text: string }).text)
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      return fail(502, `AI 改写失败：${message}`)
+      return fail(422, `AI 改写失败：${message}`)
     }
     rewritten = rewritten.replace(/^```[a-zA-Z]*\n?/, '').replace(/\n?```\s*$/, '').trim()
     if (rewritten.length === 0) return fail(502, '模型没有返回内容，请重试或换一个模型')

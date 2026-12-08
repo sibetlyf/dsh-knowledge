@@ -311,7 +311,7 @@ function restoreScrollPosition(view) {
   })
 }
 
-const { api, binaryRequest, binaryUploadRequest } = createApiClient({
+const { api, binaryRequest, binaryUploadRequest, stream } = createApiClient({
   apiBase: API_BASE,
   authMode: AUTH_MODE,
   getToken: () => state.token,
@@ -1841,8 +1841,13 @@ async function ensureCollabModel() {
   if (fileState.collabProvider !== provider.id || fileState.collabModel !== model.id) {
     fileState.collabProvider = provider.id
     fileState.collabModel = model.id
-    renderShell()
+    refreshCollabPanel()
   }
+}
+
+function refreshCollabPanel() {
+  const panel = document.querySelector('.collab-panel')
+  if (panel !== null) panel.replaceWith(renderCollabPanel())
 }
 
 function collabModelControls() {
@@ -1873,23 +1878,66 @@ function collabModelControls() {
     actionButton('刷新', () => { state.modelCatalog = null; void ensureCollabModel() }, 'ghost small'))
 }
 
+function ensureAiLiveOverlay() {
+  let overlay = document.querySelector('[data-ai-live]')
+  if (overlay !== null) return overlay
+  const host = document.querySelector('.files-layout > .wiki-detail .file-live-editor')
+  const parent = host?.parentElement
+  if (parent === undefined || parent === null) return null
+  overlay = element('section', { class: 'ai-live-card', 'data-ai-live': '' })
+  parent.insertBefore(overlay, host)
+  return overlay
+}
+
+function renderAiLiveOverlay(status, text, proposal = null) {
+  const overlay = ensureAiLiveOverlay()
+  if (overlay === null) return
+  if (proposal !== null) {
+    overlay.replaceChildren(
+      element('div', { class: 'ai-live-head' },
+        element('strong', {}, 'AI 改写完成'),
+        element('span', {}, `${proposal.provider || ''}/${proposal.model || ''}`)),
+      element('pre', { class: 'ai-live-text' }, proposal.after || proposal.diff || ''),
+      element('div', { class: 'ai-live-actions' },
+        actionButton('应用到正文', () => {
+          fileState.text = proposal.preview
+          fileState.dirty = true
+          fileState.proposal = null
+          overlay.remove()
+          fileState.collab.messages.push({ role: 'system', text: '已应用到正文，记得点「保存」写回。' })
+          refreshCollabPanel()
+          renderShell()
+        }, 'primary small'),
+        actionButton('放弃', () => {
+          fileState.proposal = null
+          overlay.remove()
+        }, 'ghost small')))
+    return
+  }
+  overlay.replaceChildren(
+    element('div', { class: 'ai-live-head' },
+      element('strong', {}, status),
+      element('span', { class: 'ai-live-dot' }, '●')),
+    element('pre', { class: 'ai-live-text' }, text.length > 0 ? text : '等待模型返回…'))
+}
+
 async function sendCollabInstruction(instruction) {
-  if (fileState.current === null) return
+  if (fileState.current === null || fileState.collab.busy) return
   const text = String(instruction ?? '').trim()
   if (text.length === 0) return
   const selection = collabSelection()
   if (selection.length === 0) {
     fileState.collab.messages.push({ role: 'system', text: '先在正文里选中要改写的段落，再发指令。' })
-    renderShell()
+    refreshCollabPanel()
     return
   }
   fileState.collab.messages.push({ role: 'user', text })
   fileState.collab.busy = true
-  renderShell()
+  refreshCollabPanel()
+  renderAiLiveOverlay('AI 正在改写选中段落…', '')
   try {
     if (!fileState.collabProvider || !fileState.collabModel) await ensureCollabModel()
-    const proposal = await api(`docs/${encodeURIComponent(fileState.current.id)}/ai-edit`, {
-      method: 'POST',
+    const response = await stream(`docs/${encodeURIComponent(fileState.current.id)}/ai-edit-stream`, {
       body: {
         instruction: text,
         selection,
@@ -1898,12 +1946,50 @@ async function sendCollabInstruction(instruction) {
           : {}),
       },
     })
+    if (response.body === null) throw new Error('浏览器不支持流式读取')
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let streamed = ''
+    let proposal = null
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let split = buffer.indexOf('\n\n')
+      while (split >= 0) {
+        const block = buffer.slice(0, split)
+        buffer = buffer.slice(split + 2)
+        const line = block.split('\n').find(item => item.startsWith('data:'))
+        if (line !== undefined) {
+          const event = JSON.parse(line.slice(5).trim())
+          if (event.type === 'delta') {
+            streamed += event.text
+            renderAiLiveOverlay('AI 正在改写选中段落…', streamed)
+          } else if (event.type === 'done') {
+            proposal = event.proposal
+          } else if (event.type === 'error') {
+            throw new Error(event.error || 'AI 改写失败')
+          }
+        }
+        split = buffer.indexOf('\n\n')
+      }
+    }
+    if (proposal === null) throw new Error('AI 没有返回提案')
+    fileState.proposal = proposal
     fileState.collab.messages.push({ role: 'assistant', text: proposal.diff || '', proposal })
+    renderAiLiveOverlay('AI 改写完成', '', proposal)
   } catch (error) {
     fileState.collab.messages.push({ role: 'system', text: error?.message || '生成失败' })
+    const overlay = document.querySelector('[data-ai-live]')
+    if (overlay !== null) {
+      overlay.replaceChildren(
+        element('div', { class: 'ai-live-head' }, element('strong', {}, 'AI 改写失败')),
+        element('pre', { class: 'ai-live-text' }, error?.message || '生成失败'))
+    }
   } finally {
     fileState.collab.busy = false
-    renderShell()
+    refreshCollabPanel()
   }
 }
 

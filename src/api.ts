@@ -339,6 +339,37 @@ async function dispatch(
     if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'skill request failed')
     return sendJson(res, 200, result.body)
   }
+  if (segments[0] === 'docs' && method === 'POST' && segments[2] === 'ai-edit-stream') {
+    requirePermission(actor.permissions, 'write')
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    const emit = (event: unknown): void => {
+      if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`)
+    }
+    try {
+      const result = await handleDocsHttp(
+        { provider, llm: options.wikiLlm!, onDelta: text => emit({ type: 'delta', text }) },
+        method,
+        segments,
+        () => readObject(req),
+      )
+      if (result.status !== 200) {
+        const message = typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'AI 改写失败'
+        emit({ type: 'error', error: message })
+      } else {
+        emit({ type: 'done', proposal: result.body })
+      }
+    } catch (error) {
+      emit({ type: 'error', error: error instanceof Error ? error.message : String(error) })
+    } finally {
+      res.end()
+    }
+    return
+  }
   if (segments[0] === 'docs') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
     const result = await handleDocsHttp(

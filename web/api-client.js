@@ -109,5 +109,16 @@ export function createApiClient({ apiBase, authMode, getToken, readTimeoutMs = 3
     })
   }
 
-  return { api, binaryRequest, binaryUploadRequest }
+  async function stream(path, options = {}) {
+    const response = await fetchRequest(endpoint(path), {
+      method: options.method || 'POST',
+      headers: requestHeaders({ json: options.body !== undefined }),
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+    })
+    if (!response.ok) throw await responseError(response)
+    return response
+  }
+
+  return { api, binaryRequest, binaryUploadRequest, stream }
 }
