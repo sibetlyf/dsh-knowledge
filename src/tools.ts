@@ -79,6 +79,7 @@ export function registerKnowledgeTools(
   register(wikiBuildTool(ctx, provider))
   register(skillListTool(provider))
   register(skillHarvestTool(ctx, provider))
+  register(skillFuelTool(ctx, provider))
   register(skillApplyTool(provider))
   register(skillRollbackTool(provider))
   ctx.tools.register(knowledgeEntry(operations))
@@ -486,6 +487,71 @@ function skillHarvestTool(ctx: RuntimeContextLike, provider: KnowledgeProvider):
         result.hash ? 'proposal: ' + result.hash : '',
         '确认后用 skill_apply 落地（不会自动激活）。',
       ].filter(line => line.length > 0).join('\n')
+    },
+  }
+}
+
+function skillFuelTool(ctx: RuntimeContextLike, provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'knowledge_skill_fuel',
+    description: 'Use selected Office/Wiki-backed knowledge documents as fuel to create or refine a skill candidate. action=list lists skills; action=propose_from_docs or evolve generates a candidate/proposal. Nothing becomes active without skill_apply.',
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['list', 'propose_from_docs', 'evolve'] },
+        entryIds: { type: 'array', items: { type: 'string' }, description: 'Knowledge entry ids used as fuel, maximum 10.' },
+        knowledgeBaseId: { type: 'string', description: 'Optional target knowledge base.' },
+        targetSkill: { type: 'string', description: 'Existing skill name for evolve.' },
+        status: { type: 'string', enum: ['active', 'candidate', 'rejected', 'deprecated'], description: 'Status filter for action=list.' },
+      },
+      required: ['action'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => false,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      const agent = requireAgent(exec)
+      const args = asRecord(raw)
+      if (args.action === 'list') {
+        if (provider.listSkills === undefined) return 'This knowledge provider does not support skills.'
+        const status = args.status === 'active' || args.status === 'candidate' || args.status === 'rejected' || args.status === 'deprecated' ? args.status : undefined
+        const skills = provider.listSkills(status)
+        return JSON.stringify({ skills, proposals: provider.listSkillProposals?.() ?? [] })
+      }
+      if (args.action !== 'propose_from_docs' && args.action !== 'evolve') return 'action must be list, propose_from_docs or evolve.'
+      const entryIds = Array.isArray(args.entryIds)
+        ? args.entryIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 10)
+        : []
+      if (entryIds.length === 0) return 'entryIds is required.'
+      if (provider.fuelSkillFromEntries === undefined) return 'This knowledge provider does not support document-driven skills.'
+      const route = resolveSessionModelRoute(agent)
+      if (route === undefined) return 'Cannot generate skill: this session has no resolved model route yet.'
+      const callModel = async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
+        let text = ''
+        for await (const chunk of ctx.llm.stream({
+          provider: route.provider,
+          model: route.model,
+          system: request.system,
+          messages: [{ id: randomUUID(), role: 'user', content: [{ type: 'text', text: request.user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:skill-fuel' } }],
+          maxTokens: request.maxTokens,
+          temperature: 0.2,
+          signal: exec.signal,
+        })) {
+          if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+        }
+        return text
+      }
+      const result = await provider.fuelSkillFromEntries({
+        entryIds,
+        ...(typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? { knowledgeBaseId: args.knowledgeBaseId.trim() } : {}),
+        ...(typeof args.targetSkill === 'string' && args.targetSkill.trim() ? { targetSkill: args.targetSkill.trim() } : {}),
+        callModel,
+      })
+      return [
+        '技能候选：' + (result.name ?? '（未生成）') + ' · ' + result.decision,
+        result.reason ? 'reason: ' + result.reason : '',
+        result.hash ? 'proposal: ' + result.hash : '',
+        '确认后用 skill_apply 落地（不会自动激活）。',
+      ].filter(Boolean).join('\n')
     },
   }
 }

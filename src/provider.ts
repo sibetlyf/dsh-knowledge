@@ -125,6 +125,13 @@ export interface KnowledgeProvider {
   refreshLinkedSourceIfChanged?(entryId: string): Promise<LinkedSourceResult | undefined>
   /** 外链文档对应的本机源文件路径。 */
   linkedSourcePath?(entryId: string): Promise<string | undefined>
+  /** 以指定知识文档为燃料生成/更新技能候选；不自动激活。 */
+  fuelSkillFromEntries?(input: {
+    entryIds: string[]
+    knowledgeBaseId?: string
+    targetSkill?: string
+    callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>
+  }): Promise<{ name?: string; decision: string; reason: string; hash?: string }>
   /**
    * 为一篇知识条目构建/更新 Wiki（可选能力）。callModel 由调用方注入，
    * 因此模型路由由上层决定（与 DSH 会话模型一致），提供者只管落库与校验。

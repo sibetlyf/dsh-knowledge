@@ -1976,6 +1976,31 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.skillStore().save({ doc: doc.doc, status: 'candidate', source: 'wiki:' + input.knowledgeBaseId, changeKind: parsed.proposal.action === 'update' ? 'update' : 'create' })
     return { name, decision: gate.decision, reason: gate.reason, hash }
   }
+  /** 以指定知识文档（含外链 Office）为燃料生成/更新技能候选。 */
+  async fuelSkillFromEntries(input: {
+    entryIds: string[]
+    knowledgeBaseId?: string
+    targetSkill?: string
+    callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>
+  }): Promise<{ name?: string; decision: string; reason: string; hash?: string }> {
+    const entries = (await Promise.all(input.entryIds.map(id => this.get(id)))).filter((entry): entry is KnowledgeEntry => entry !== undefined)
+    if (entries.length === 0) throw new Error('没有找到可用于 Skill 燃料的知识文档')
+    const knowledgeBaseId = input.knowledgeBaseId ?? entries[0]!.knowledgeBaseId
+    const pages = entries.map(entry => ({
+      slug: `doc:${entry.id}`,
+      title: entry.title,
+      summary: entry.body.replace(/\s+/gu, ' ').slice(0, 300),
+      contentMd: entry.body,
+      status: 'done',
+    }))
+    return this.saveSkillCandidate({
+      knowledgeBaseId,
+      pages,
+      ...(input.targetSkill === undefined ? {} : { targetSkill: input.targetSkill }),
+      callModel: input.callModel,
+    })
+  }
+
   /** 列出某知识库的 Wiki 页（供控制台列表；不做检索打分）。 */
   wikiPages(kbId: string): WikiPageRecord[] {
     return this.wikiServiceInstance().listWikiPages(kbId)
