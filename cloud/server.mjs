@@ -493,7 +493,9 @@ function draftFrom(entry, changes = {}) {
   }
 }
 
-async function listAllDocuments(baseId, query) {  const documents = []
+async function listAllDocuments(baseId, query, limit = 200) {
+  const max = Math.min(Math.max(Number(limit) || 200, 1), 2000)
+  const documents = []
   let cursor
   let total = 0
   do {
@@ -506,8 +508,8 @@ async function listAllDocuments(baseId, query) {  const documents = []
     documents.push(...page.items)
     total = page.total
     cursor = page.nextCursor
-  } while (cursor !== undefined && documents.length < 2000)
-  return { documents, total }
+  } while (cursor !== undefined && documents.length < max)
+  return { documents: documents.slice(0, max), total }
 }
 
 function citationFromDocument(hit, index, baseId) {
@@ -1030,8 +1032,9 @@ async function handle(req, res) {
       const base = await provider.getKnowledgeBase(baseId)
       if (base === undefined || base.status !== 'active') throw new HttpError(404, '知识库不存在')
     }
-    const all = await listAllDocuments(baseId, query)
-    return sendJson(res, 200, { documents: all.documents, total: all.total, truncated: all.documents.length >= 2000 && all.total > all.documents.length })
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 200) || 200, 1), 2000)
+    const all = await listAllDocuments(baseId, query, limit)
+    return sendJson(res, 200, { documents: all.documents, total: all.total, truncated: all.documents.length < all.total })
   }
 
   if (path === '/api/search' && method === 'GET') {

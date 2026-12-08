@@ -149,7 +149,7 @@ const state = {
 let scrollRestoreFrame = 0
 const skillState = { skills: [], proposals: [], message: '', loading: false }
 const fileState = {
-  documents: [], artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
+  documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', baseId: '',
   message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
 }
@@ -356,6 +356,16 @@ function signOut() {
   else renderLogin()
 }
 
+function withTimeout(promise, milliseconds, message) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error(message)), milliseconds)
+    }),
+  ]).finally(() => window.clearTimeout(timer))
+}
+
 async function navigate(view) {
   const request = ++navigationRequest
   navigationSave = navigationSave.then(() => saveBeforeNavigation(), () => saveBeforeNavigation())
@@ -392,7 +402,7 @@ async function navigate(view) {
     if (view === 'candidates') await Promise.all([loadChangeReview(), loadMarkdownPreview()])
     if (controller.signal.aborted) return
     if (view === 'skills') await loadSkillsView(controller.signal)
-    if (view === 'files') await loadFilesView(controller.signal)
+    if (view === 'files') await withTimeout(loadFilesView(controller.signal), 20_000, '文件列表加载超时，请稍后重试')
     if (view === 'wiki') await loadWiki(controller.signal)
     if (view === 'overview') await loadOverview(controller.signal)
     if (view === 'bases') await loadKnowledgeBasesPage(controller.signal)
@@ -1498,11 +1508,12 @@ async function loadFilesView(signal) {
   try {
     await Promise.all([loadMarkdownPreview().catch(() => null), loadChangeReview().catch(() => null)])
     const [data, artifactData] = await Promise.all([
-      api('documents', { signal }),
+      api('documents?limit=200', { signal }),
       api('artifacts?limit=60', { signal }).catch(() => ({ artifacts: [] })),
     ])
     const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
     fileState.documents = documents
+    fileState.documentsTotal = Number(data?.total ?? documents.length) || documents.length
     fileState.artifacts = Array.isArray(artifactData?.artifacts) ? artifactData.artifacts : []
   } catch (error) {
     fileState.documents = Array.isArray(fileState.documents) ? fileState.documents : []
@@ -1904,7 +1915,7 @@ function renderFiles() {
 
   const list = element('div', { class: 'file-list-column' },
     element('header', { class: 'file-list-head' },
-      element('div', {}, element('span', { class: 'file-section-label' }, '文件'), element('strong', {}, `${fileState.documents.length} 篇文档`)),
+      element('div', {}, element('span', { class: 'file-section-label' }, '文件'), element('strong', {}, fileState.documentsTotal > fileState.documents.length ? `${fileState.documents.length} / ${fileState.documentsTotal} 篇文档` : `${fileState.documents.length} 篇文档`)),
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
     documentList, artifactList)
 
