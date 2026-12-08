@@ -62,7 +62,7 @@ if (!pageParams.has('citation') && location.pathname.startsWith(`${WEB_PATH.repl
 const initialKnowledgeBaseId = pageParams.get('knowledgeBaseId')?.trim() || ''
 const initialDocumentId = pageParams.get('documentId')?.trim() || ''
 let pendingCitation = pageParams.get('citation')
-const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall'].includes(pageParams.get('view')) ? pageParams.get('view') : 'entries'
+const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall', 'files', 'wiki'].includes(pageParams.get('view')) ? pageParams.get('view') : 'entries'
 const initialNoteId = pageParams.get('noteId')?.trim() || ''
 const mountContext = {
   sessionId: pageParams.get('sessionId')?.trim() || '',
@@ -147,6 +147,7 @@ const state = {
 let scrollRestoreFrame = 0
 const fileState = {
   documents: [], artifacts: [], artifactPreview: null, current: null, text: '', version: 0, dirty: false,
+  collab: { messages: [], busy: false, open: true }, collabInstruction: '', baseId: '',
   message: '', instruction: '', proposal: null, loading: false, mode: 'preview',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
@@ -1436,11 +1437,16 @@ async function loadWiki(signal) {
   wikiState.loading = true
   wikiState.message = ''
   try {
-    const data = await api(`wiki/pages?knowledgeBaseId=${encodeURIComponent(wikiState.baseId)}`, { signal })
+    const baseId = wikiState.baseId || await resolveFileBaseId()
+    wikiState.baseId = baseId
+    const data = await api(`wiki/pages?knowledgeBaseId=${encodeURIComponent(baseId)}`, { signal })
     wikiState.pages = Array.isArray(data.pages) ? data.pages : []
     if (wikiState.current !== null && !wikiState.pages.some(page => page.slug === wikiState.current.slug)) {
       wikiState.current = null
     }
+  } catch (error) {
+    wikiState.pages = []
+    wikiState.message = 'Wiki 列表读取失败：' + (error?.message || String(error))
   } finally {
     wikiState.loading = false
   }
@@ -1456,9 +1462,10 @@ async function buildWikiForBase() {
   wikiState.message = '正在用会话模型编译 Wiki…'
   renderShell()
   try {
+    const baseId = wikiState.baseId || await resolveFileBaseId()
     const result = await api('wiki/build', {
       method: 'POST',
-      body: { knowledgeBaseId: wikiState.baseId, limit: 5 },
+      body: { knowledgeBaseId: baseId, limit: 5 },
     })
     wikiState.message = `已编译：${result.pages ?? 0} 页（${result.status ?? 'unknown'}）`
     await loadWiki()
@@ -1469,16 +1476,30 @@ async function buildWikiForBase() {
 }
 
 
+async function resolveFileBaseId() {
+  if (fileState.baseId) return fileState.baseId
+  const data = await api('knowledge-bases').catch(() => null)
+  const list = Array.isArray(data) ? data : (Array.isArray(data?.knowledgeBases) ? data.knowledgeBases : [])
+  const picked = list.find(base => base && typeof base.id === 'string' && base.id.length > 0)
+  fileState.baseId = picked?.id ?? 'default'
+  return fileState.baseId
+}
+
 async function loadFilesView(signal) {
   fileState.loading = true
+  fileState.message = ''
   try {
     await Promise.all([loadMarkdownPreview().catch(() => null), loadChangeReview().catch(() => null)])
     const [data, artifactData] = await Promise.all([
-      api('documents?limit=40', { signal }),
-      api('artifacts?limit=40', { signal }).catch(() => ({ artifacts: [] })),
+      api('documents', { signal }),
+      api('artifacts?limit=60', { signal }).catch(() => ({ artifacts: [] })),
     ])
-    fileState.documents = Array.isArray(data.documents) ? data.documents : (Array.isArray(data.items) ? data.items : [])
-    fileState.artifacts = Array.isArray(artifactData.artifacts) ? artifactData.artifacts : []
+    const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
+    fileState.documents = documents
+    fileState.artifacts = Array.isArray(artifactData?.artifacts) ? artifactData.artifacts : []
+  } catch (error) {
+    fileState.documents = Array.isArray(fileState.documents) ? fileState.documents : []
+    fileState.message = error?.message || '读取文档列表失败'
   } finally {
     fileState.loading = false
   }
@@ -1666,6 +1687,102 @@ async function openArtifactPreview(artifact) {
   renderShell()
 }
 
+
+const COLLAB_PRESETS = [
+  ['更简洁', '把这段改得更简洁，信息不丢。'],
+  ['更正式', '改成对领导汇报的正式口径。'],
+  ['改成表格', '把这段整理成 Markdown 表格。'],
+  ['补边界条件', '补上执行的前置条件与失败处理。'],
+  ['中英对照', '保持中文，并在关键术语后加英文括注。'],
+]
+
+function collabSelection() {
+  return String(window.getSelection?.()?.toString?.() ?? '').trim()
+}
+
+async function sendCollabInstruction(instruction) {
+  if (fileState.current === null) return
+  const text = String(instruction ?? '').trim()
+  if (text.length === 0) return
+  const selection = collabSelection()
+  if (selection.length === 0) {
+    fileState.collab.messages.push({ role: 'system', text: '先在正文里选中要改写的段落，再发指令。' })
+    renderShell()
+    return
+  }
+  fileState.collab.messages.push({ role: 'user', text })
+  fileState.collab.busy = true
+  renderShell()
+  try {
+    const proposal = await api(`docs/${encodeURIComponent(fileState.current.id)}/ai-edit`, {
+      method: 'POST',
+      body: { instruction: text, selection },
+    })
+    fileState.collab.messages.push({ role: 'assistant', text: proposal.diff || '', proposal })
+  } catch (error) {
+    fileState.collab.messages.push({ role: 'system', text: error?.message || '生成失败' })
+  } finally {
+    fileState.collab.busy = false
+    renderShell()
+  }
+}
+
+function applyCollabProposal(message) {
+  if (!message?.proposal) return
+  fileState.text = message.proposal.preview
+  fileState.dirty = true
+  message.applied = true
+  fileState.collab.messages.push({ role: 'system', text: '已应用到正文，记得点「保存」写回。' })
+  renderShell()
+}
+
+function renderCollabPanel() {
+  const messages = fileState.collab.messages.map(message => {
+    if (message.role === 'user') {
+      return element('div', { class: 'collab-msg collab-user' }, element('div', { class: 'collab-bubble' }, message.text))
+    }
+    if (message.role === 'system') {
+      return element('div', { class: 'collab-msg collab-system' }, element('div', { class: 'collab-bubble' }, message.text))
+    }
+    const lines = diffLines(message.proposal.before, message.proposal.after)
+    return element('div', { class: 'collab-msg collab-assistant' },
+      element('div', { class: 'collab-bubble' },
+        element('div', { class: 'collab-meta' }, (message.proposal.provider || '') + '/' + (message.proposal.model || '') + ' · ' + (message.proposal.diff || '')),
+        element('div', { class: 'file-diff' }, lines.map(line => {
+          const text = typeof line === 'string' ? line : (line.text ?? '')
+          const kind = typeof line === 'string' ? 'context' : (line.kind || 'context')
+          return element('div', { class: `file-diff-line ${kind}` }, text.length === 0 ? ' ' : text)
+        })),
+        message.applied
+          ? element('div', { class: 'collab-applied' }, '已应用')
+          : element('div', { class: 'file-proposal-actions' },
+              actionButton('应用到正文', () => { applyCollabProposal(message) }, 'primary small'),
+              actionButton('复制', () => {
+                void navigator.clipboard?.writeText?.(message.proposal.after)
+              }, 'ghost small'))))
+  })
+
+  const input = element('textarea', {
+    class: 'collab-input',
+    rows: '3',
+    placeholder: '说明怎么改，例如：改成给领导看的版本，控制在 200 字内',
+  })
+  input.value = fileState.collabInstruction || ''
+
+  return element('aside', { class: 'collab-panel', 'aria-label': 'AI 协作' },
+    element('header', { class: 'collab-head' },
+      element('strong', {}, 'AI 协作'),
+      fileState.collab.busy ? element('span', { class: 'collab-busy' }, '生成中…') : null),
+    element('div', { class: 'collab-presets' }, COLLAB_PRESETS.map(([label, instruction]) =>
+      element('button', { type: 'button', class: 'collab-preset', onClick: () => { void sendCollabInstruction(instruction) } }, label))),
+    element('div', { class: 'collab-stream' }, messages.length === 0
+      ? element('p', { class: 'empty-hint' }, '选中正文里的一段，点上面的快捷指令或直接输入要求。')
+      : messages),
+    element('div', { class: 'collab-compose' },
+      input,
+      actionButton('发送', () => { fileState.collabInstruction = input.value; void sendCollabInstruction(input.value) }, 'primary small')))
+}
+
 function renderFiles() {
   const documentList = fileState.documents.length === 0
     ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
@@ -1776,7 +1893,7 @@ function renderFiles() {
         actionButton('编辑', () => { fileState.mode = 'edit'; renderShell() }, fileState.mode === 'edit' ? 'primary small' : 'ghost small'),
         actionButton('分栏', () => { fileState.mode = 'split'; renderShell() }, fileState.mode === 'split' ? 'primary small' : 'ghost small'),
         actionButton('保存', () => { void saveFileDocument() }, 'primary small'))),
-    element('div', { class: 'wiki-split' }, list,
+    element('div', { class: 'files-layout' }, list,
       element('section', { class: 'wiki-detail' },
         element('div', { class: 'file-ai-bar' },
           element('input', {

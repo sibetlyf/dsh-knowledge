@@ -2352,3 +2352,24 @@ html,
 /* ── Office 编辑委派 ───────────────────────────────────────── */
 .file-office-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 8px; border: 1px dashed var(--border, rgba(127,127,127,.35)); border-radius: 8px; background: rgba(127,127,127,.05); }
 .file-hidden-input { display: none; }
+
+
+/* ── AI 协作（三栏） ───────────────────────────────────────── */
+.files-layout { display: grid; grid-template-columns: minmax(190px, 250px) minmax(0, 1fr) minmax(280px, 360px); gap: 14px; min-height: 0; flex: 1; }
+@media (max-width: 1200px) { .files-layout { grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); } .collab-panel { grid-column: 1 / -1; max-height: 340px; } }
+.collab-panel { display: flex; flex-direction: column; min-height: 0; gap: 8px; border: 1px solid var(--border, rgba(127,127,127,.22)); border-radius: 10px; padding: 10px 12px; }
+.collab-head { display: flex; align-items: center; justify-content: space-between; }
+.collab-busy { font-size: 11px; color: #7c3aed; }
+.collab-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.collab-preset { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border, rgba(127,127,127,.3)); background: transparent; color: inherit; cursor: pointer; }
+.collab-preset:hover { background: rgba(127,127,127,.12); }
+.collab-stream { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 8px; min-height: 120px; }
+.collab-msg { display: flex; }
+.collab-user { justify-content: flex-end; }
+.collab-bubble { max-width: 92%; padding: 8px 10px; border-radius: 10px; background: rgba(127,127,127,.10); font-size: 12.5px; line-height: 1.55; }
+.collab-user .collab-bubble { background: rgba(75,123,236,.16); }
+.collab-system .collab-bubble { background: rgba(217,119,6,.14); }
+.collab-meta { font-size: 11px; opacity: .7; margin-bottom: 6px; }
+.collab-applied { font-size: 11px; color: #16a34a; }
+.collab-compose { display: flex; flex-direction: column; gap: 6px; }
+.collab-input { width: 100%; resize: vertical; border-radius: 8px; border: 1px solid var(--border, rgba(127,127,127,.28)); background: transparent; color: inherit; padding: 8px 10px; font-size: 12.5px; line-height: 1.5; }
