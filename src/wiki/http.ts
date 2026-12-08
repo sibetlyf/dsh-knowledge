@@ -55,6 +55,20 @@ export async function handleWikiHttp(
 ): Promise<WikiHttpResult> {
   const resource = segments[1]
 
+  if (method === 'GET' && resource === 'index' && segments.length === 2) {
+    return ok({ markdown: deps.provider.wikiIndexMarkdown() })
+  }
+
+  if (method === 'GET' && resource === 'log' && segments.length === 2) {
+    const tail = Math.max(1, Math.min(Number(query.get('tail') ?? 20) || 20, 200))
+    return ok({ markdown: deps.provider.wikiLogMarkdown(), tail })
+  }
+
+  if (method === 'POST' && resource === 'lint' && segments.length === 2) {
+    const report = deps.provider.lintWikiPages()
+    deps.provider.appendWikiLog('lint', report.summary, '')
+    return ok(report)
+  }
   if (method === 'GET' && resource === 'pages' && segments.length === 2) {
     const knowledgeBaseId = query.get('knowledgeBaseId') ?? undefined
     const pages = knowledgeBaseId === undefined

@@ -10,7 +10,7 @@ type SqlRow = Record<string, unknown>
 /** Versioned upgrades preserve the provider's database and transaction boundaries. */
 export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): void {
   let version = Number((db.prepare('PRAGMA user_version').get() as SqlRow).user_version ?? 0)
-  if (version > 16) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
+  if (version > 17) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
   if (version === 0) db.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE knowledge_entries (
@@ -301,6 +301,14 @@ export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): vo
       db.exec('CREATE INDEX IF NOT EXISTS knowledge_entries_document_group ON knowledge_entries(knowledge_base_id,status,document_group); PRAGMA user_version = 15; COMMIT')
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
+  if (version <= 16) {
+    // v17：把两个默认库的语义说清楚 —— AI 写入库 vs 上传资料库
+    db.prepare("UPDATE knowledge_bases SET name='AI 知识库（AI 写入）' WHERE id=? AND name='默认知识库'").run(DEFAULT_KNOWLEDGE_BASE_ID)
+    db.prepare("UPDATE knowledge_bases SET name='资料库（上传与解析）' WHERE name='制品归档'").run()
+    db.exec('PRAGMA user_version = 17')
+    version = 17
+  }
+
   // Alpha v2 used a migration note as the default base's routing description.
   // Clear only that exact placeholder so existing user-authored descriptions stay untouched.
   db.prepare("UPDATE knowledge_bases SET description='' WHERE id=? AND description=?")

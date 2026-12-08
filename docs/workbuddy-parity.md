@@ -54,3 +54,30 @@
 
 - 团队空间、跨用户权限矩阵、云端同步、分享链接的访问统计
 - 多人实时协同（CRDT）
+
+
+---
+
+## 7. LLM Wiki 模式落地（对应 alphaxiv 2608.27454 的三层架构）
+
+| LLM Wiki 概念 | 我们对应实现 | 状态 |
+|---|---|---|
+| 原始资料层（只读、不可改） | `资料库（上传与解析）`：制品归档（内容寻址 blob + index.json），只读 | ✅ v17 命名 |
+| Wiki 层（LLM 独占维护） | `AI 知识库（AI 写入）` 的 wiki_pages：页面 + 版本 + citations | ✅ |
+| 模式文件（约定与工作流） | 本文件 + `docs/knowledge-hub.md` + 系统提示里的 wiki 规则 | ◐ 有文档，尚未做成可编辑的模式文件 |
+| index.md（内容目录） | `GET /wiki/index` → 按知识库分组、每页一行（链接 + 摘要 + 引用数 + 状态） | ✅ |
+| log.md（只追加事件） | `GET /wiki/log` + `appendWikiLog(ingest/query/lint/build)`，格式 `## [ISO] kind \| subject` 可 grep | ✅ |
+| 导入（ingest） | `wiki_build` 单篇/批量；建议下一步接入"文档写入后自动触发" | ✅ 手动 |
+| 查询（query） | `wiki_search` → `wiki_read` → 回答；**回答归档为页面**（`POST /wiki/answers`） | ◐ 检索与读已通，答案归档待接线 |
+| 定期健康检查（lint） | `POST /wiki/lint`：孤立页 / 死链 / 缺引用 / 过时（>90 天）/ 疑似矛盾（同名页数字不一致）→ Markdown 报告并写日志 | ✅ |
+| 矛盾标记 | lint 的 contradiction 项；ingest 时的自动矛盾检测待做 | ◐ |
+| 命令行搜索工具 | 不需要：插件内已有 `wiki_search`（中文二元组 + 标题加权） | ✅ |
+
+### 两个默认知识库的分工（v17）
+
+| 库 | 用途 | 写者 |
+|---|---|---|
+| `AI 知识库（AI 写入）`（id=default） | 会话沉淀的知识、wiki 页、AI 生成的文档 | AI 回写 / wiki_build |
+| `资料库（上传与解析）` | 用户上传的原始文件与解析产物，作为只读来源 | 归档器 / 上传 |
+
+> 迁移 v17 会把旧的「默认知识库」改名成「AI 知识库（AI 写入）」，把「制品归档」改名成「资料库（上传与解析）」；重复执行为幂等。

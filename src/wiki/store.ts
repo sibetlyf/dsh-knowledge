@@ -176,6 +176,14 @@ export class WikiStore {
     return rows.map(toPage)
   }
 
+  /** 全库页面（索引与健康检查使用，跨知识库） */
+  listAllPages(limit = 5000): WikiPageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM wiki_pages ORDER BY kb_id, title LIMIT ?')
+      .all(limit) as Row[]
+    return rows.map(toPage)
+  }
+
   listSlugs(kbId: string): string[] {
     const rows = this.db.prepare('SELECT slug FROM wiki_pages WHERE kb_id=?').all(kbId) as Row[]
     return rows.map((r) => String(r.slug ?? ''))

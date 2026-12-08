@@ -57,6 +57,7 @@ import { knowledgeDocumentPath } from './documents/path.js'
 import { KnowledgeDocumentStore } from './documents/store.js'
 import { WikiSkillService } from './wiki/service.js'
 import { runWikiIngest } from './wiki/ingest.js'
+import { appendLog, formatLogLine, lintWiki, renderWikiIndex, type LintReport, type WikiLogKind } from './wiki/maintenance.js'
 import { splitEntrySections } from './wiki/sections.js'
 import { searchWikiPages, type WikiSearchHit } from './wiki/search.js'
 import type { WikiPageRecord } from './wiki/store.js'
@@ -1695,6 +1696,29 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       },
     )
     return { status: run.status, pages: run.pages, tokensEst: run.tokensEst, reason: run.reason }
+  }
+  /** Wiki 索引（index.md）：面向内容的目录，由 LLM 维护 */
+  wikiIndexMarkdown(): string {
+    return renderWikiIndex(this.wikiServiceInstance().wiki.listAllPages())
+  }
+
+  /** 追加一条 wiki 日志（log.md），返回最新内容 */
+  appendWikiLog(kind: string, subject: string, detail = ""): string {
+    const next = appendLog(this.wikiLogMarkdown(), formatLogLine(kind as WikiLogKind, subject, new Date(), detail))
+    this.wikiLogCache = next
+    return next
+  }
+
+  /** 读取 wiki 日志（进程内累积；调用方需要可写入文件） */
+  wikiLogMarkdown(): string {
+    return this.wikiLogCache ?? ""
+  }
+
+  private wikiLogCache: string | undefined
+
+  /** 健康检查：孤立页 / 死链 / 缺引用 / 过时 / 疑似矛盾 */
+  lintWikiPages(): LintReport {
+    return lintWiki(this.wikiServiceInstance().wiki.listAllPages())
   }
   /** 列出某知识库的 Wiki 页（供控制台列表；不做检索打分）。 */
   wikiPages(kbId: string): WikiPageRecord[] {
