@@ -7,6 +7,28 @@
 
 **[产品手册](docs/product-manual.md)** · [系统架构](docs/architecture.md) · [使用与配置](docs/usage.md) · [团队云端部署](cloud/README.md)
 
+
+## 自动 Wiki 与文档编辑（会话可调用）
+
+插件把「知识库 + Wiki + 文档编辑」收敛进同一个 `knowledge` 工具（27 个操作），模型在会话里可以直接完成"查 → 读 → 改 → 编译"。
+
+```
+wiki_search   { query, limit? }                     # 检索 Wiki 页（自动召回之外的手动深挖）
+wiki_read     { slug }                              # 读整页（含 citations 与 status）
+doc_read      { id }                                # 读条目正文 + 当前 version
+doc_apply_edit{ id, expectedVersion, edits[] }      # 锚点替换，版本不符直接拒绝（不覆盖）
+wiki_build    { id } | { knowledgeBaseId, limit }   # 编译 Wiki（单篇/批量，用当前会话模型）
+```
+
+- **自动召回**：每轮用户请求前，先召回知识条目，再**并列**召回 Wiki 页；Wiki 查询失败只丢那一段，不影响知识召回。
+- **模型一致**：`wiki_build` 用当前会话最近一条 assistant 消息的 provider/model，不另存模型配置。
+- **安全写入**：锚点必须唯一命中，缺失/重复整份拒绝；`expectedVersion` 不符返回"文档已被修改"。
+- **Wiki 质量门**：结构 / 引用（每段 ≥1 个 chunk 引用）/ 覆盖 / 去重 / 幂等，任一不过标 `partial` 或 `needs_review`，不写半成品。
+
+### 未包含（下一版）
+
+右侧栏的可视化**预览与编辑器 UI**（`@open-file-viewer/core` + `EditorAdapter`/`@moraya/core`）、Office 双向桥（宿主 Univer）、技能进化审核面板。
+
 ## 独立团队知识库
 
 `cloud/` 提供一个不需要安装 DSH 的独立团队知识库服务：浏览器登录、成员邀请、角色权限、共同编辑与版本冲突保护，另有任意类型文件库和 `cloud/sync-local.mjs` 本地知识库同步工具。插件设置页还提供「云端同步」卡片，连接后自动建立本地镜像并双向同步。部署方式见 [cloud/README.md](cloud/README.md)。这是独立服务，不会改变 DSH 插件本身的本地/远程模式。
