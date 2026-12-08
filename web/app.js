@@ -2,6 +2,7 @@ const API_BASE = document.querySelector('meta[name="dsh-knowledge-api"]')?.conte
 const AUTH_MODE = document.querySelector('meta[name="dsh-knowledge-auth-mode"]')?.content || 'bearer'
 const WEB_PATH = document.querySelector('meta[name="dsh-knowledge-web"]')?.content || '/knowledge'
 const ASSET_VERSION = document.querySelector('meta[name="dsh-knowledge-asset-version"]')?.content || ''
+const webAssetUrl = name => `${WEB_PATH.replace(/\/$/, '')}/${name}`
 const moduleUrl = name => `./${name}.js${ASSET_VERSION ? `?v=${encodeURIComponent(ASSET_VERSION)}` : ''}`
 const [apiModule, themeModule, uiModule, dialogModule, selectModule, documentActionsModule, groupsModule, baseGroupsModule, syncModule, lazyModule, infiniteModule, stepsModule, shellModule] = await Promise.all([
   import(moduleUrl('api-client')),
@@ -1700,7 +1701,7 @@ async function openArtifactPreview(artifact) {
     if (!document.querySelector('link[data-knowledge-open-file]')) {
       const link = document.createElement('link')
       link.rel = 'stylesheet'
-      link.href = './open-file.css'
+      link.href = webAssetUrl('open-file.css')
       link.setAttribute('data-knowledge-open-file', '')
       document.head.appendChild(link)
     }
@@ -1724,7 +1725,7 @@ async function openNoteFileInFiles(node) {
     if (!document.querySelector('link[data-knowledge-open-file]')) {
       const link = document.createElement('link')
       link.rel = 'stylesheet'
-      link.href = './open-file.css'
+      link.href = webAssetUrl('open-file.css')
       link.setAttribute('data-knowledge-open-file', '')
       document.head.appendChild(link)
     }
@@ -2247,7 +2248,7 @@ function renderFiles() {
       if (!document.querySelector('link[data-knowledge-blocknote]')) {
         const link = document.createElement('link')
         link.rel = 'stylesheet'
-        link.href = './blocknote.css'
+        link.href = webAssetUrl('blocknote.css')
         link.setAttribute('data-knowledge-blocknote', '')
         document.head.appendChild(link)
       }
