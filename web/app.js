@@ -1534,7 +1534,7 @@ async function openFileDocument(id) {
     fileState.text = data.body ?? ''
     fileState.version = data.version ?? 0
     fileState.dirty = false
-    fileState.mode = 'preview'
+    fileState.mode = 'edit'
   } catch (error) {
     fileState.message = error?.message || '读取失败'
   }
@@ -1895,6 +1895,29 @@ function renderSkills() {
         proposals.length === 0 ? element('p', { class: 'empty-hint' }, '暂无提案记录。') : proposals)))
 }
 
+function isOfficePreviewFile(name) {
+  return /\.(?:pptx?|docx?|xlsx?|odp|odt|ods)$/iu.test(String(name ?? ''))
+}
+
+function downloadBlob(name, blob) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+}
+
+function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePreview = null; renderShell() }) {
+  return element('div', { class: 'file-preview-card' },
+    element('div', { class: 'file-preview-card-icon', 'aria-hidden': 'true' }, '▤'),
+    element('h3', {}, node.name),
+    element('p', {}, '该格式不适合在浏览器里直接编辑。已保留原文件，可下载后用本地应用或宿主 Univer 编辑，再将新版本上传回知识库。'),
+    element('div', { class: 'file-preview-card-actions' },
+      actionButton('下载文件', () => downloadBlob(node.name, blob), 'primary small'),
+      actionButton('返回文件列表', onClose, 'ghost small')))
+}
+
 function renderFiles() {
   const documentList = fileState.documents.length === 0
     ? element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有可编辑的文档。')
@@ -1921,29 +1944,27 @@ function renderFiles() {
 
   if (fileState.notePreview !== null) {
     const { node, blob } = fileState.notePreview
+    const officePreview = isOfficePreviewFile(node.name)
     const previewHost = element('div', { class: 'file-artifact-preview', 'data-note-file': node.id })
-    window.requestAnimationFrame(() => {
-      if (!previewHost.isConnected || fileState.notePreview === null) return
-      previewHost.replaceChildren()
-      try {
-        window.DshKnowledgeOpenFile.render({ container: previewHost, data: blob, name: node.name })
-      } catch (error) {
-        previewHost.replaceChildren(element('p', { class: 'empty-hint' }, error?.message || '这个格式暂时预览不了，可下载查看。'))
-      }
-    })
+    if (officePreview) {
+      previewHost.append(renderFilePreviewCard(node, blob))
+    } else {
+      window.requestAnimationFrame(() => {
+        if (!previewHost.isConnected || fileState.notePreview === null) return
+        previewHost.replaceChildren()
+        try {
+          window.DshKnowledgeOpenFile.render({ container: previewHost, data: blob, name: node.name })
+        } catch (error) {
+          previewHost.replaceChildren(renderFilePreviewCard(node, blob))
+        }
+      })
+    }
     return element('div', { class: 'wiki-workspace' },
       element('header', { class: 'wiki-toolbar' },
         element('div', { class: 'wiki-toolbar-title' }, node.name),
         element('div', { class: 'wiki-toolbar-actions' },
           fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
-          actionButton('下载', () => {
-            const url = URL.createObjectURL(blob)
-            const link = document.createElement('a')
-            link.href = url
-            link.download = node.name
-            link.click()
-            window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-          }, 'ghost small'),
+          actionButton('下载', () => downloadBlob(node.name, blob), 'ghost small'),
           actionButton('返回文件列表', () => { fileState.notePreview = null; renderShell() }, 'ghost small'))),
       element('div', { class: 'files-layout' }, list,
         element('section', { class: 'wiki-detail' },
@@ -1953,7 +1974,9 @@ function renderFiles() {
           previewHost),
         element('aside', { class: 'collab-panel', 'aria-label': '文件预览说明' },
           element('header', { class: 'collab-head' }, element('strong', {}, '文件预览')),
-          element('p', { class: 'empty-hint' }, '该文件已自动进入文件预览与编辑工作区。Office 文件可下载后使用本地应用或宿主 Univer 编辑，再把新版本上传回知识库。'))))
+          element('p', { class: 'empty-hint' }, officePreview
+            ? 'Office 文件保持原格式存储。编辑器内不伪造可编辑预览；下载或使用宿主 Univer 编辑后再上传新版本。'
+            : '该文件已自动进入文件预览与编辑工作区。'))))
   }
 
   if (fileState.current === null) {
@@ -2037,28 +2060,41 @@ function renderFiles() {
   })
 
   if (fileState.artifactPreview !== null) {
-    const previewHost = element('div', { class: 'file-artifact-preview', 'data-artifact-id': fileState.artifactPreview.artifact.id })
-    window.requestAnimationFrame(() => {
-      if (!previewHost.isConnected || fileState.artifactPreview === null) return
-      previewHost.replaceChildren()
-      try {
-        window.DshKnowledgeOpenFile.render({
-          container: previewHost,
-          data: fileState.artifactPreview.blob,
-          name: fileState.artifactPreview.artifact.display,
-        })
-      } catch (error) {
-        previewHost.replaceChildren(element('p', { class: 'empty-hint' }, '这个格式暂时预览不了，可下载查看。'))
-      }
-    })
+    const artifact = fileState.artifactPreview.artifact
+    const previewHost = element('div', { class: 'file-artifact-preview', 'data-artifact-id': artifact.id })
+    if (isOfficePreviewFile(artifact.display)) {
+      previewHost.append(renderFilePreviewCard({ name: artifact.display }, fileState.artifactPreview.blob, () => { fileState.artifactPreview = null; renderShell() }))
+    } else {
+      window.requestAnimationFrame(() => {
+        if (!previewHost.isConnected || fileState.artifactPreview === null) return
+        previewHost.replaceChildren()
+        try {
+          window.DshKnowledgeOpenFile.render({
+            container: previewHost,
+            data: fileState.artifactPreview.blob,
+            name: artifact.display,
+          })
+        } catch (error) {
+          previewHost.replaceChildren(renderFilePreviewCard({ name: artifact.display }, fileState.artifactPreview.blob, () => { fileState.artifactPreview = null; renderShell() }))
+        }
+      })
+    }
     return element('div', { class: 'wiki-workspace' },
       element('header', { class: 'wiki-toolbar' },
-        element('div', { class: 'wiki-toolbar-title' }, fileState.artifactPreview.artifact.display),
+        element('div', { class: 'wiki-toolbar-title' }, artifact.display),
         element('div', { class: 'wiki-toolbar-actions' },
           fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
           actionButton('关闭预览', () => { fileState.artifactPreview = null; renderShell() }, 'ghost small'))),
-      element('div', { class: 'wiki-split' }, list,
-        element('section', { class: 'wiki-detail' }, officeDelegationBar(fileState.artifactPreview.artifact), previewHost)))
+      element('div', { class: 'files-layout' }, list,
+        element('section', { class: 'wiki-detail' },
+          element('header', { class: 'file-document-head' },
+            element('h2', {}, artifact.display),
+            element('p', { class: 'file-section-label' }, artifact.mediaType || '文件预览')),
+          officeDelegationBar(artifact),
+          previewHost),
+        element('aside', { class: 'collab-panel', 'aria-label': '文件预览说明' },
+          element('header', { class: 'collab-head' }, element('strong', {}, '文件预览')),
+          element('p', { class: 'empty-hint' }, '文件保持原格式存储。Office 编辑依赖宿主 Univer 或本地应用，编辑完成后从这里上传新版本。'))))
   }
 
   return element('div', { class: 'wiki-workspace' },

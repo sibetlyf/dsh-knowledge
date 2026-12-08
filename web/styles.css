@@ -2391,7 +2391,34 @@ html,
 @media (prefers-color-scheme: dark) { .slash-menu { background: #1b1d22; } }
 
 
-/* ── 技能库 ───────────────────────────────────────────────── */
+/* ── 文件工作区：BlockNote 风格三栏 ───────────────────────── */
+.files-layout { gap: 0; overflow: hidden; border: 1px solid var(--border, rgba(127,127,127,.20)); border-radius: 16px; background: var(--surface, #fff); box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.files-layout > .file-list-column { padding: 14px 12px; border-right: 1px solid var(--border, rgba(127,127,127,.16)); background: color-mix(in srgb, var(--surface, #fff) 96%, var(--text, #111) 4%); }
+.files-layout > .wiki-detail { border: 0; border-radius: 0; padding: clamp(22px, 3.2vw, 42px) clamp(24px, 4.2vw, 64px); background: var(--surface, #fff); }
+.files-layout > .collab-panel { border: 0; border-left: 1px solid var(--border, rgba(127,127,127,.16)); border-radius: 0; padding: 16px; background: color-mix(in srgb, var(--surface, #fff) 97%, var(--text, #111) 3%); }
+.files-layout .file-document-head, .files-layout .file-live-editor, .files-layout .file-single, .files-layout .file-split, .files-layout .file-preview-body { width: 100%; max-width: 820px; margin-inline: auto; }
+.files-layout .file-document-head { margin-bottom: 18px; padding-bottom: 14px; border-bottom-color: var(--border, rgba(127,127,127,.14)); }
+.files-layout .file-document-head h2 { font-size: clamp(23px, 2.2vw, 31px); font-weight: 680; letter-spacing: -.025em; }
+.files-layout .file-live-editor { min-height: 460px; border-radius: 12px; }
+.files-layout .file-list-head { padding: 2px 4px 10px; }
+.files-layout .file-list-head strong { font-size: 14px; font-weight: 650; }
+.files-layout .wiki-list { gap: 2px; }
+.files-layout .wiki-list-item { border: 0; border-radius: 7px; padding: 7px 9px; font-size: 12.5px; color: var(--text-secondary, #475467); background: transparent; }
+.files-layout .wiki-list-item:hover { background: rgba(127,127,127,.09); }
+.files-layout .wiki-list-item.is-active { background: rgba(75,123,236,.12); color: var(--text, #101828); font-weight: 600; }
+.files-layout .collab-head strong { font-size: 13px; }
+.files-layout .collab-presets { margin-bottom: 2px; }
+.files-layout .collab-input { min-height: 84px; border-radius: 10px; }
+.file-preview-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: min(100%, 460px); margin: clamp(32px, 9vh, 120px) auto; padding: 42px 32px; border: 1px dashed var(--border, rgba(127,127,127,.32)); border-radius: 18px; text-align: center; background: color-mix(in srgb, var(--surface, #fff) 95%, var(--text, #111) 5%); }
+.file-preview-card-icon { display: grid; place-items: center; width: 58px; height: 58px; border-radius: 15px; font-size: 27px; color: var(--text-secondary, #475467); background: rgba(127,127,127,.10); }
+.file-preview-card h3 { margin: 2px 0 0; font-size: 16px; font-weight: 650; word-break: break-word; }
+.file-preview-card p { margin: 0; max-width: 340px; color: var(--text-tertiary, #667085); font-size: 12.5px; line-height: 1.65; }
+.file-preview-card-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+@media (max-width: 1200px) {
+  .files-layout > .file-list-column { border-right: 1px solid var(--border, rgba(127,127,127,.16)); }
+  .files-layout > .collab-panel { border-left: 0; border-top: 1px solid var(--border, rgba(127,127,127,.16)); }
+}
+
 .skill-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border, rgba(127,127,127,.22)); border-radius: 8px; margin-bottom: 6px; }
 .skill-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .skill-meta { font-size: 11px; opacity: .65; }
