@@ -469,6 +469,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(localNoteVault?{noteWorkspace:{vault:localNoteVault}}:{}),
           service: { current: publicApiView, update: updateClientSettings },
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
+          ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           tencentDocs,
           morning: morningBrief,
           knowledgeShares,

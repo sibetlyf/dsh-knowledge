@@ -1528,6 +1528,7 @@ async function openFileDocument(id) {
   fileState.proposal = null
   fileState.notePreview = null
   fileState.artifactPreview = null
+  void loadBlockNote().catch(() => {})
   try {
     const data = await api(`docs/${encodeURIComponent(id)}/text`)
     fileState.current = { id: data.id, title: data.title }
