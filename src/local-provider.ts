@@ -1737,6 +1737,12 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
   }
 
+  /** 外链文档对应的本机源文件路径。 */
+  async linkedSourcePath(entryId: string): Promise<string | undefined> {
+    const row = this.db.prepare('SELECT source_path FROM knowledge_document_sources WHERE entry_id=? AND storage_mode=?').get(entryId, 'linked') as SqlRow | undefined
+    return typeof row?.source_path === 'string' ? row.source_path : undefined
+  }
+
   /** 原文件 mtime/大小变化后重新解析，沿用同一 entry 与版本历史。 */
   async refreshLinkedSource(entryId: string): Promise<LinkedSourceResult> {
     this.assertOpen()

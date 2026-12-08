@@ -123,6 +123,7 @@
     "mammoth": "^1.13.0",
     "marked": "^18.0.10",
     "pdfjs-dist": "^6.5.438",
+    "xlsx": "^1.0.10",
     "yaml": "^2.9.0"
   },
   "peerDependencies": {

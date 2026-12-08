@@ -1,4 +1,5 @@
 import { readZipEntries } from './zip.js'
+import * as XLSX from 'xlsx'
 
 /**
  * Dependency-free text extraction for Office Open XML and OpenDocument
@@ -49,7 +50,7 @@ export function extractOfficeText(extension: string, buffer: Buffer, maxChars: n
   }
   if (kind === 'docx') return clip(docxText(entries), maxChars)
   if (kind === 'pptx') return clip(pptxText(entries), maxChars)
-  return clip(xlsxText(entries, maxChars), maxChars)
+  return clip(xlsxSpreadsheetText(buffer, maxChars), maxChars)
 }
 
 function docxText(entries: Map<string, Buffer>): string {
@@ -89,6 +90,55 @@ function pptxText(entries: Map<string, Buffer>): string {
     parts.push(block)
   }
   return parts.join('\n\n')
+}
+
+function xlsxSpreadsheetText(buffer: Buffer, maxChars: number): string {
+  try {
+    const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true })
+    const parts: string[] = []
+    let used = 0
+    for (const name of workbook.SheetNames) {
+      const sheet = workbook.Sheets[name]
+      if (sheet === undefined) continue
+      const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '', blankrows: false }) as unknown[][]
+      const merges = (sheet['!merges'] ?? []) as XLSX.Range[]
+      for (const merge of merges) {
+        const source = matrix[merge.s.r]?.[merge.s.c]
+        if (source === undefined || source === '') continue
+        for (let row = merge.s.r; row <= merge.e.r; row += 1) {
+          const targetRow = matrix[row] ?? []
+          for (let column = merge.s.c; column <= merge.e.c; column += 1) targetRow[column] = source
+          matrix[row] = targetRow
+        }
+      }
+      const width = Math.min(20, matrix.reduce((max, row) => Math.max(max, row.length), 0))
+      const rows = matrix.slice(0, 30).map(row => row.slice(0, width).map(value => String(value ?? '').replace(/\|/gu, '\\|').replace(/\r?\n/gu, ' ')))
+      if (rows.length === 0) continue
+      const header = (rows[0] ?? []).map((value, index) => value || `列${index + 1}`)
+      const body = rows.slice(1)
+      const table = [
+        `| ${header.join(' | ')} |`,
+        `| ${header.map(() => '---').join(' | ')} |`,
+        ...body.map(row => `| ${row.join(' | ')} |`),
+      ].join('\n')
+      const block = `## 工作表：${name}\n\n共 ${matrix.length} 行 × ${width} 列（预览前 30 行）\n\n${table}`
+      if (used + block.length > maxChars) {
+        parts.push(block.slice(0, Math.max(0, maxChars - used)))
+        break
+      }
+      parts.push(block)
+      used += block.length
+    }
+    return parts.join('\n\n')
+  } catch {
+    const entries = readZipEntries(buffer, {
+      match: name => name.startsWith('xl/') && name.endsWith('.xml'),
+      maxEntries: 512,
+      maxEntryBytes: 24 * 1024 * 1024,
+      maxTotalBytes: 48 * 1024 * 1024,
+    })
+    return xlsxText(entries, maxChars)
+  }
 }
 
 function xlsxText(entries: Map<string, Buffer>, maxChars: number): string {

@@ -29,6 +29,7 @@ import { usageRecorder } from './recall-usage.js'
 import { knowledgeEntry } from './tool-entry.js'
 import { applyDocEdits, summarizeDiff } from './documents/anchored-edit.js'
 import { formatWikiHits } from './wiki/search.js'
+import { queryOfficeFile, readOfficeSchema } from './office-query.js'
 import { calendarTools } from './calendar-tools.js'
 import { worklogTools } from './worklog-tools.js'
 import type { JournalRuntime } from './worklog-runtime.js'
@@ -71,6 +72,8 @@ export function registerKnowledgeTools(
   register(wikiSearchTool(provider, 'knowledge_wiki_search'))
   register(wikiReadTool(provider, 'knowledge_wiki_read'))
   register(docLinkTool(provider))
+  register(docRefreshTool(provider))
+  register(officeQueryTool(provider))
   register(docReadTool(provider))
   register(docApplyEditTool(provider))
   register(wikiBuildTool(ctx, provider))
@@ -578,6 +581,62 @@ function docLinkTool(provider: KnowledgeProvider): ToolDefinitionLike {
         `sha256：${result.sha256}`,
         `文本：${result.chars} 字符${result.truncated ? '（已截断）' : ''}`,
       ].join('\n')
+    },
+  }
+}
+
+function docRefreshTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'knowledge_doc_refresh',
+    description: 'Re-parse a linked local document after its source file changed and update the same knowledge document.',
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: { entryId: { type: 'string', description: 'Linked knowledge entry id.' } },
+      required: ['entryId'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => false,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const entryId = requireNonEmptyString(asRecord(raw).entryId, 'entryId', 200)
+      if (provider.refreshLinkedSource === undefined) return 'This knowledge provider does not support linked sources.'
+      const result = await provider.refreshLinkedSource(entryId)
+      return JSON.stringify(result)
+    },
+  }
+}
+
+function officeQueryTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'knowledge_office_query',
+    description: 'Read schema or run a bounded read-only SELECT over an Excel/CSV linked source. Use action=schema first to learn sheet/table and column names; results are capped at 50 rows. Never returns the whole spreadsheet.',
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        entryId: { type: 'string', description: 'Linked knowledge entry id.' },
+        sourcePath: { type: 'string', description: 'Absolute Excel/CSV path when no entryId is available.' },
+        action: { type: 'string', enum: ['schema', 'sql'], description: 'schema or sql.' },
+        sql: { type: 'string', description: 'Single read-only SELECT for action=sql.' },
+      },
+      required: ['action'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const args = asRecord(raw)
+      const entryId = typeof args.entryId === 'string' ? args.entryId.trim() : ''
+      const sourcePath = typeof args.sourcePath === 'string' ? args.sourcePath.trim() : ''
+      let path = sourcePath
+      if (path.length === 0 && entryId.length > 0) {
+        if (provider.linkedSourcePath === undefined) return 'This knowledge provider does not expose linked source paths.'
+        path = (await provider.linkedSourcePath(entryId)) ?? ''
+      }
+      if (path.length === 0) return 'entryId or sourcePath is required.'
+      if (args.action === 'schema') return JSON.stringify(await readOfficeSchema(path))
+      if (args.action !== 'sql') return 'action must be schema or sql.'
+      const sql = requireNonEmptyString(args.sql, 'sql', 4000)
+      return JSON.stringify(await queryOfficeFile(path, sql))
     },
   }
 }

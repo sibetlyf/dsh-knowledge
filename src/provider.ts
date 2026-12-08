@@ -121,6 +121,8 @@ export interface KnowledgeProvider {
   linkSource?(input: LinkedSourceInput): Promise<LinkedSourceResult>
   /** 原文件 mtime/sha 变化后重新解析并更新同一知识文档。 */
   refreshLinkedSource?(entryId: string): Promise<LinkedSourceResult>
+  /** 外链文档对应的本机源文件路径。 */
+  linkedSourcePath?(entryId: string): Promise<string | undefined>
   /**
    * 为一篇知识条目构建/更新 Wiki（可选能力）。callModel 由调用方注入，
    * 因此模型路由由上层决定（与 DSH 会话模型一致），提供者只管落库与校验。
