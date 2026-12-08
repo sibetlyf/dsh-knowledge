@@ -25,6 +25,7 @@ const STATIC_ASSETS = new Map<string, Asset>([
   ['note-editor.js', loadAsset('../web/note-editor.js', 'text/javascript; charset=utf-8')],
   ['open-file.js', loadAsset('../web/open-file.js', 'text/javascript; charset=utf-8')],
   ['open-file.css', loadAsset('../web/open-file.css', 'text/css; charset=utf-8')],
+  ['open-file-worker.mjs', loadAsset('../web/open-file-worker.mjs', 'text/javascript; charset=utf-8')],
   ['note-history.js', loadAsset('../web/note-history.js', 'text/javascript; charset=utf-8')],
   ['note-excerpt.js', loadAsset('../web/note-excerpt.js', 'text/javascript; charset=utf-8')],
   ['ui-primitives.js', loadAsset('../web/ui-primitives.js', 'text/javascript; charset=utf-8')],

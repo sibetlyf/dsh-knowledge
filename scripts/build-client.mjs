@@ -94,6 +94,15 @@ const emptyNodePlugin = {
   },
 }
 
+// PDF worker 源码注入：让预览器在离线环境也能解析 PDF（不依赖 CDN）
+let pdfWorkerFile = ''
+try {
+  await writeFile('web/open-file-worker.mjs', await readFile('node_modules/pdfjs-dist/build/pdf.worker.min.mjs'))
+  pdfWorkerFile = 'open-file-worker.mjs'
+} catch {
+  pdfWorkerFile = ''
+}
+
 await build({
   entryPoints: ['src/web-open-file.ts'],
   outfile: 'web/open-file.js',
@@ -101,6 +110,7 @@ await build({
   format: 'iife',
   globalName: 'DshKnowledgeOpenFile',
   platform: 'browser',
+  define: { __PDF_WORKER_FILE__: JSON.stringify(pdfWorkerFile) },
   target: 'es2022',
   minify: true,
   plugins: [emptyNodePlugin],

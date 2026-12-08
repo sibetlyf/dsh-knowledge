@@ -256,3 +256,36 @@ web/open-file.js 228 KB · web/open-file.css 131 KB
 
 - **Office 在线编辑**：预览已支持（core 的 office 插件），**编辑**仍需宿主 Univer 面板（导出回写 + 版本 +1）。
 - 预览器的 PDF worker 未单独打包（当前走 core 默认，离线环境可能回退到下载）。
+
+---
+
+## 10. 第七轮：PDF worker 离线化 + Office 编辑委派
+
+### 10.1 PDF 离线
+
+- `src/web-open-file.ts` 显式声明插件列表，并把 **pdf.worker** 交给 `pdfPlugin({ workerSrc })`；
+- worker 由构建脚本从 `pdfjs-dist/build/pdf.worker.min.mjs` 拷贝为 `web/open-file-worker.mjs`（1.24 MB），运行时用同目录 URL 引用，**不依赖 CDN**；
+- 插件体系只启用需要的：image / video / audio / pdf / office / text / archive / epub / email / xmind / drawing / fallback。
+
+### 10.2 Office 编辑委派（不自己写 OOXML 编辑器）
+
+| 环节 | 实现 |
+|---|---|
+| 打开编辑 | 预览面板顶部「复制原始路径」→ 用宿主 Univer 面板打开该文件 |
+| 导出回写 | 「上传新版本（导出后回写）」→ `PUT /artifacts/:id/raw?expectedSha256=…` |
+| 版本与安全 | 内容寻址写新 blob + 版本 +1；`expectedSha256` 不符返回 409（不覆盖别人新版本）；旧 blob 保留可回滚 |
+| 预览刷新 | 上传成功后自动重载预览与列表 |
+
+### 验收
+
+```
+npm run build                          → 0
+web/open-file.js 10.3 MB（懒加载）· open-file-worker.mjs 1.24 MB · open-file.css 131 KB
+node --test artifacts-http docs-http wiki-http api-permissions tool-entry
+ℹ tests 17   ℹ pass 17   ℹ fail 0
+```
+
+### 已知取舍
+
+- 预览 bundle 约 10 MB：包含 heic、pptx 渲染、hls、mermaid、cytoscape、xlsx、pdfjs 等全部插件。仅首次打开预览时加载（懒加载），后续走浏览器缓存。
+- Office **编辑**仍由宿主 Univer 完成；插件负责"打开路径 + 导出回写 + 版本 + 复检预览"，不重复实现 OOXML 编辑器。

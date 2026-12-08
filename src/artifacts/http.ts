@@ -10,6 +10,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 
 export interface ArtifactIndexEntry {
+  sha256: string
   id: string
   display: string
   extension: string
@@ -17,6 +18,7 @@ export interface ArtifactIndexEntry {
   contentKind?: string
   size: number
   blob: string
+  version?: number
   archivedAt?: string
   updatedAt?: string
 }
@@ -103,4 +105,55 @@ export async function readArtifactBytes(deps: ArtifactsHttpDeps, id: string): Pr
   } catch {
     return { status: 404, body: { error: 'artifact blob is missing' } }
   }
+}
+
+
+/** 用新字节替换某个制品的版本：内容寻址写 blob + 更新索引（保留旧 blob 以便回滚）。 */
+export async function replaceArtifactBytes(
+  deps: ArtifactsHttpDeps,
+  id: string,
+  bytes: Uint8Array,
+  options: { expectedSha256?: string } = {},
+): Promise<ArtifactsHttpResult> {
+  const { createHash } = await import('node:crypto')
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const { dirname } = await import('node:path')
+  const indexPath = join(deps.root, 'index.json')
+  let parsed: IndexFile
+  try {
+    parsed = JSON.parse(await readFile(indexPath, 'utf8')) as IndexFile
+  } catch {
+    return { status: 500, body: { error: 'artifact index is unreadable' } }
+  }
+  const artifacts = parsed.artifacts ?? {}
+  const key = Object.keys(artifacts).find((item) => artifacts[item]?.id === id)
+  const entry = key === undefined ? undefined : artifacts[key]
+  if (key === undefined || entry === undefined) return { status: 404, body: { error: `artifact ${id} was not found` } }
+  if (options.expectedSha256 !== undefined && options.expectedSha256 !== entry.sha256) {
+    return { status: 409, body: { error: 'artifact 已被替换，请刷新后重试（不会覆盖他人的新版本）' } }
+  }
+
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const extension = entry.extension || 'bin'
+  const blob = `blobs/${sha256.slice(0, 2)}/${sha256}.${extension}`
+  const target = resolve(resolve(deps.root), blob)
+  const rootResolved = resolve(deps.root)
+  if (!target.startsWith(rootResolved + sep)) return { status: 400, body: { error: 'blob path escaped the artifacts directory' } }
+  await mkdir(dirname(target), { recursive: true })
+  await writeFile(target, bytes)
+
+  artifacts[key] = {
+    ...entry,
+    blob,
+    sha256,
+    size: bytes.byteLength,
+    version: (entry.version ?? 1) + 1,
+    updatedAt: new Date().toISOString(),
+  }
+  const tmp = indexPath + '.tmp'
+  await writeFile(tmp, JSON.stringify({ ...parsed, artifacts }, null, 2))
+  const { rename } = await import('node:fs/promises')
+  await rename(tmp, indexPath)
+  cached = undefined
+  return { status: 200, body: { id, version: artifacts[key]?.version ?? 1, sha256, size: bytes.byteLength } }
 }

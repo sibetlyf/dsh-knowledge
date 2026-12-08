@@ -2347,3 +2347,8 @@ html,
 .file-section-label { font-size: 11px; opacity: .65; padding: 4px 2px; }
 .file-artifacts { display: flex; flex-direction: column; gap: 4px; }
 .file-artifact-preview { min-height: 420px; height: 100%; width: 100%; }
+
+
+/* ── Office 编辑委派 ───────────────────────────────────────── */
+.file-office-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 8px; border: 1px dashed var(--border, rgba(127,127,127,.35)); border-radius: 8px; background: rgba(127,127,127,.05); }
+.file-hidden-input { display: none; }

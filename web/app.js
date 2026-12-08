@@ -1597,6 +1597,51 @@ function renderFormatToolbar() {
 }
 
 
+
+/** Office 编辑委派：插件不做 OOXML 编辑，交给宿主 Univer；导出后从这里上传新版本回写。 */
+async function uploadArtifactVersion(artifact, file) {
+  if (file === null || file === undefined) return
+  fileState.message = '正在上传新版本…'
+  renderShell()
+  try {
+    const buffer = await file.arrayBuffer()
+    const result = await binaryUploadRequest(
+      `artifacts/${encodeURIComponent(artifact.id)}/raw?expectedSha256=${encodeURIComponent(artifact.sha256 || '')}`,
+      new Blob([buffer], { type: file.type || 'application/octet-stream' }),
+      { method: 'PUT' },
+    )
+    fileState.message = `已更新到 v${result?.version ?? '?'}（旧版本保留可回滚）`
+    await loadFilesView()
+    await openArtifactPreview({ ...artifact, size: file.size })
+  } catch (error) {
+    fileState.message = error?.status === 409
+      ? '这个制品已被别的操作替换，请刷新后再上传'
+      : (error?.message || '上传失败')
+    renderShell()
+  }
+}
+
+function officeDelegationBar(artifact) {
+  const picker = element('input', {
+    type: 'file',
+    class: 'file-hidden-input',
+    onChange: (event) => { void uploadArtifactVersion(artifact, event.target.files?.[0] ?? null) },
+  })
+  const ext = String(artifact.extension || '').toLowerCase()
+  const office = ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'odt', 'ods', 'odp'].includes(ext)
+  if (!office) return null
+  return element('div', { class: 'file-office-bar' },
+    element('span', { class: 'wiki-message' }, 'Office 编辑走宿主 Univer：用 Univer 面板打开该文件、编辑后导出，再从这里上传新版本。'),
+    element('button', { type: 'button', class: 'file-format-button', onClick: () => {
+      const text = artifact.path || artifact.display
+      void navigator.clipboard?.writeText?.(text).then(() => { fileState.message = '路径已复制：' + text; renderShell() }).catch(() => {
+        fileState.message = '路径：' + text; renderShell()
+      })
+    } }, '复制原始路径'),
+    element('button', { type: 'button', class: 'file-format-button', onClick: () => picker.click() }, '上传新版本（导出后回写）'),
+    picker)
+}
+
 async function openArtifactPreview(artifact) {
   fileState.message = '正在打开预览…'
   renderShell()
@@ -1718,7 +1763,8 @@ function renderFiles() {
         element('div', { class: 'wiki-toolbar-actions' },
           fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
           actionButton('关闭预览', () => { fileState.artifactPreview = null; renderShell() }, 'ghost small'))),
-      element('div', { class: 'wiki-split' }, list, element('section', { class: 'wiki-detail' }, previewHost)))
+      element('div', { class: 'wiki-split' }, list,
+        element('section', { class: 'wiki-detail' }, officeDelegationBar(fileState.artifactPreview.artifact), previewHost)))
   }
 
   return element('div', { class: 'wiki-workspace' },

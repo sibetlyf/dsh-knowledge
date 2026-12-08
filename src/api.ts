@@ -2,7 +2,7 @@ import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
 import { handleDocsHttp } from './documents/http.js'
-import { listArtifacts, readArtifactBytes } from './artifacts/http.js'
+import { listArtifacts, readArtifactBytes, replaceArtifactBytes } from './artifacts/http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   DEFAULT_KNOWLEDGE_BASE_ID, isKnowledgeType, normalizeDraft, normalizeKnowledgeBaseDraft,
@@ -305,6 +305,18 @@ async function dispatch(
     if (method === 'GET' && segments.length === 1) {
       const result = await listArtifacts({ root: artifactsRoot }, url.searchParams)
       return sendJson(res, result.status, result.body)
+    }
+    if (method === 'PUT' && segments.length === 3 && segments[2] === 'raw') {
+      requirePermission(actor.permissions, 'write')
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const bytes = new Uint8Array(Buffer.concat(chunks))
+      if (bytes.byteLength === 0) throw httpError(400, 'empty body')
+      if (bytes.byteLength > 64 * 1024 * 1024) throw httpError(413, 'artifact replacement is limited to 64 MiB')
+      const expected = url.searchParams.get('expectedSha256') ?? undefined
+      const result = await replaceArtifactBytes({ root: artifactsRoot }, segments[1] as string, bytes, expected === undefined ? {} : { expectedSha256: expected })
+      if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'artifact write failed')
+      return sendJson(res, 200, result.body)
     }
     if (method === 'GET' && segments.length === 3 && segments[2] === 'raw') {
       const result = await readArtifactBytes({ root: artifactsRoot }, segments[1] as string)
