@@ -3228,6 +3228,37 @@ function configReadonly(label, value) {
     element('strong', {}, value === undefined || value === '' ? '未设置' : String(value)))
 }
 
+function configSourceValue(value, secret = false, configured = false) {
+  if (secret) return configured ? '已配置凭据' : '未配置'
+  if (Array.isArray(value)) return value.length === 0 ? '[]' : value.join(', ')
+  if (value === undefined || value === null || value === '') return '—'
+  return String(value)
+}
+
+function renderConfigSources() {
+  const defaults = state.config?.defaults || {}
+  const overrides = state.config?.overrides || {}
+  const effective = state.config?.effective || {}
+  const secrets = state.config?.configuredSecrets || {}
+  const keys = [...new Set([...Object.keys(defaults), ...Object.keys(effective), ...Object.keys(overrides)])].sort()
+  const rows = keys.map(key => {
+    const secret = Object.hasOwn(secrets, key)
+    return element('tr', {},
+      element('td', {}, element('code', {}, key)),
+      element('td', {}, configSourceValue(defaults[key], secret, secrets[key] === true)),
+      element('td', {}, configSourceValue(overrides[key], secret, secrets[key] === true)),
+      element('td', { class: 'config-source-effective' }, configSourceValue(effective[key], secret, secrets[key] === true)))
+  })
+  return element('section', { class: 'config-section config-sources' },
+    element('div', { class: 'config-section-head' },
+      element('div', {}, element('h3', {}, '配置来源对照'), element('p', {}, '逐项对照 DSH YML、配置页覆盖和最终生效值；凭据不回显明文。'))),
+    element('div', { class: 'config-source-table-wrap' },
+      element('table', { class: 'config-source-table' },
+        element('thead', {}, element('tr', {},
+          element('th', {}, '配置键'), element('th', {}, 'DSH YML'), element('th', {}, '配置页覆盖'), element('th', {}, '最终生效'))),
+        element('tbody', {}, rows))))
+}
+
 function renderConfigPage() {
   if (state.config === null) return element('p', { class: 'empty-hint' }, '正在读取配置…')
   const effective = state.config.effective || {}
@@ -3249,6 +3280,7 @@ function renderConfigPage() {
       configReadonly('连接配置', runtime.connectionPath),
       configReadonly('服务配置', runtime.servicePath),
     ]),
+    renderConfigSources(),
     configSection('连接与存储', '知识库后端、数据库与持久化路径。', [
       configField('backend', '知识库来源', 'select', effective.backend, [{ value: 'local', label: '本地 SQLite' }, { value: 'remote', label: '远程中央服务' }]),
       configField('databasePath', 'SQLite 路径', 'string', effective.databasePath),
