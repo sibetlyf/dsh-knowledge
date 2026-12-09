@@ -1,4 +1,5 @@
 import { exportUniverSource, openUniverEditor } from './univer-bridge.js'
+import { GitSyncService } from './git-sync.js'
 import { normalizeWritebackFrequency } from './service-settings.js'
 import { CloudSyncManager } from './cloud-sync.js'
 import { NoteVault } from './notes/vault.js'
@@ -117,6 +118,23 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           timeoutMs: resolved.ocrTimeoutMs,
         },
       })
+  const gitSync = resolved.databasePath === undefined || resolved.databasePath === ':memory:' || resolved.gitSyncPath === undefined
+    ? undefined
+    : new GitSyncService({
+        root: resolved.gitSyncPath,
+        documentsPath: join(dirname(resolved.databasePath), 'documents'),
+        ...(resolved.gitRemoteUrl === undefined ? {} : { remoteUrl: resolved.gitRemoteUrl }),
+        branch: resolved.gitBranch,
+        ...(resolved.gitToken === undefined ? {} : { token: resolved.gitToken }),
+        authorName: resolved.gitAuthorName,
+        authorEmail: resolved.gitAuthorEmail,
+      })
+  if (gitSync !== undefined && resolved.gitAutoPush) {
+    const timer = setInterval(() => {
+      void gitSync.push(`knowledge auto sync ${new Date().toISOString()}`).catch(error => runtime.logger.warn(`dsh-knowledge: git auto push failed: ${error instanceof Error ? error.message : String(error)}`))
+    }, resolved.gitPushIntervalMinutes * 60_000)
+    timer.unref?.()
+  }
   if (managementProvider !== undefined && resolved.autoArchiveEnabled) {
     const timer = setInterval(() => {
       void managementProvider.archiveDocuments({
@@ -410,7 +428,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return operation
   }
 
-  const configSecrets = new Set(['remoteToken', 'apiToken', 'ocrApiKey'])
+  const configSecrets = new Set(['remoteToken', 'apiToken', 'ocrApiKey', 'gitToken'])
   const configExtraDefaults = {
     ocrEnabled: false,
     ocrBaseUrl: 'https://api.siliconflow.cn/v1',
@@ -556,6 +574,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           service: { current: publicApiView, update: updateClientSettings },
           config: { current: configView, update: updateConfigOverrides },
           ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
+          ...(gitSync === undefined ? {} : { gitSync: {
+            status: () => gitSync.status(),
+            push: (message?: string) => gitSync.push(message),
+            pull: () => gitSync.pull(),
+          } }),
           ...(managementProvider === undefined ? {} : { documentCleanup: {
             preview: (input: { groups: string[]; olderThanDays: number }) => managementProvider.previewDocumentCleanup(input),
             archive: (input: { groups: string[]; olderThanDays: number; limit?: number }) => managementProvider.archiveDocuments(input),

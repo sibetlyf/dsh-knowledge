@@ -73,6 +73,11 @@ export interface KnowledgeApiOptions {
   }
   univerOpen?: (input: { documentId: string; name: string; source: string }) => Promise<unknown>
   univerExport?: (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => Promise<unknown>
+  gitSync?: {
+    status(): Promise<unknown>
+    push(message?: string): Promise<unknown>
+    pull(): Promise<unknown>
+  }
 }
 
 export function registerKnowledgeApi(
@@ -417,6 +422,21 @@ async function dispatch(
     if (source === undefined) throw httpError(404, 'this document has no linked local source')
     const pdf = await renderOfficePdf(source, { cacheDir: options.officePreviewDir })
     return sendOpaqueFile(res, `${id}.pdf`, 'application/pdf', await readFile(pdf), false)
+  }
+  if (segments[0] === 'git' && options.gitSync !== undefined) {
+    if (method === 'GET' && segments[1] === 'status' && segments.length === 2) {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, await options.gitSync.status())
+    }
+    if (method === 'POST' && segments[1] === 'push' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      return sendJson(res, 200, await options.gitSync.push(typeof body.message === 'string' ? body.message : undefined))
+    }
+    if (method === 'POST' && segments[1] === 'pull' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      return sendJson(res, 200, await options.gitSync.pull())
+    }
   }
   if (segments[0] === 'doc-link' && segments[1] === 'scan' && options.docLinkScan !== undefined) {
     if (method !== 'POST') throw httpError(405, 'method not allowed')

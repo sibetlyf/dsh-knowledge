@@ -83,6 +83,19 @@ export function apply(ctx: ClientContext): void {
       noteId => workspace.openDocument({ view: 'notes', noteId }),
     )), 'dsh-knowledge: @ note documents')
   })
+  // Native DSH sidebar tab when dsh-better-sidebar is installed. Optional on purpose.
+  ctx.inject(['betterSidebar'], scoped => {
+    const sidebar = (scoped as unknown as { betterSidebar?: { registerTab?: (descriptor: unknown) => () => void } }).betterSidebar
+    if (sidebar?.registerTab === undefined) return
+    scoped.effect(() => sidebar.registerTab!({
+      id: `${PLUGIN_ID}:knowledge`,
+      title: () => '知识库',
+      order: 40,
+      component: (props: { scope?: { sessionId?: string } }) => (
+        <KnowledgeSidebarTab sessionId={props.scope?.sessionId} />
+      ),
+    }), 'dsh-knowledge: native sidebar tab')
+  })
   activity = createKnowledgeActivityController(ctx, {
     beforeOpen: () => { workspace.close(); if (!docked) activatePluginWorkspace(PLUGIN_ID) },
     openWorkspace: target => { if (target === undefined) workspace.open(); else workspace.openDocument(target) },
@@ -816,6 +829,13 @@ function KnowledgeWorkspace({
         </div>}
     </section>
   )
+}
+
+function KnowledgeSidebarTab({ sessionId }: { sessionId: string | undefined }) {
+  const cached = connectionClient.peek()
+  const path = cached?.managementAvailable === true && typeof cached.managementPath === 'string' ? cached.managementPath : '/knowledge'
+  const url = `${knowledgePanelUrl(path, sessionId, undefined, undefined)}${path.includes('?') ? '&' : '?'}embed=sidebar`
+  return <iframe className="dsh-knowledge-sidebar-frame" src={url} title="知识库侧边栏" />
 }
 
 function knowledgePanelUrl(managementPath: string, sessionId?: string, projectId?: string, target?: KnowledgeDocumentTarget): string {

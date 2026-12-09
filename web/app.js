@@ -125,6 +125,8 @@ if (!pageParams.has('citation') && location.pathname.startsWith(`${WEB_PATH.repl
 const initialKnowledgeBaseId = pageParams.get('knowledgeBaseId')?.trim() || ''
 const initialDocumentId = pageParams.get('documentId')?.trim() || ''
 let pendingCitation = pageParams.get('citation')
+const embeddedSidebar = pageParams.get('embed') === 'sidebar'
+if (embeddedSidebar) document.body.classList.add('knowledge-embed-sidebar')
 const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall', 'files', 'wiki', 'settings'].includes(pageParams.get('view')) ? pageParams.get('view') : 'files'
 const initialNoteId = pageParams.get('noteId')?.trim() || ''
 const mountContext = {
@@ -2438,6 +2440,26 @@ function cleanupGroups() {
   return present
 }
 
+async function gitPushKnowledge() {
+  if (!window.confirm('把当前本地知识库的 Markdown 投影提交并推送到 Git/Gitee？')) return
+  try {
+    const result = await api('git/push', { method: 'POST', body: { message: `knowledge sync ${new Date().toISOString()}` } })
+    showToast(result.committed ? '已提交并推送' : '没有新变更')
+  } catch (error) {
+    showToast(error?.message || 'Git 推送失败', 'error')
+  }
+}
+
+async function gitPullKnowledge() {
+  if (!window.confirm('从 Git/Gitee 拉取会更新本地工作副本，冲突时停止并保留现场。继续？')) return
+  try {
+    await api('git/pull', { method: 'POST', body: {} })
+    showToast('已拉取远端更新')
+  } catch (error) {
+    showToast(error?.message || 'Git 拉取失败', 'error')
+  }
+}
+
 function openCleanupDialog() {
   fileState.cleanupOpen = true
   fileState.cleanupPreview = null
@@ -2728,6 +2750,8 @@ function renderFileSidebar() {
     element('header', { class: 'file-list-head' },
       element('div', {}, element('span', { class: 'file-section-label' }, '文档'), element('strong', {}, `${fileState.documentsTotal || fileState.documents.length} 篇`)),
       actionButton('关联本地文件', openLinkLocalFile, 'ghost small'),
+      actionButton('Git 推送', () => { void gitPushKnowledge() }, 'ghost small'),
+      actionButton('Git 拉取', () => { void gitPullKnowledge() }, 'ghost small'),
       actionButton('清理', openCleanupDialog, 'ghost small'),
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
     fileSearchInput(),
@@ -3185,6 +3209,16 @@ function renderConfigPage() {
       configField('autoArchiveEnabled', '启用自动清理', 'boolean', effective.autoArchiveEnabled),
       configField('autoArchiveAfterDays', '早于多少天', 'number', effective.autoArchiveAfterDays),
       configField('autoArchiveGroups', '自动清理分组', 'array', effective.autoArchiveGroups),
+    ]),
+    configSection('Git / Gitee', '把本地 Markdown 投影同步到 Git 仓库；Gitee 使用同一套 Git 协议。', [
+      configField('gitRemoteUrl', '远端地址', 'string', effective.gitRemoteUrl),
+      configField('gitSyncPath', '本地工作副本', 'string', effective.gitSyncPath),
+      configField('gitBranch', '分支', 'string', effective.gitBranch),
+      configField('gitToken', '访问令牌', 'secret', ''),
+      configField('gitAutoPush', '自动推送', 'boolean', effective.gitAutoPush),
+      configField('gitPushIntervalMinutes', '自动推送间隔（分钟）', 'number', effective.gitPushIntervalMinutes),
+      configField('gitAuthorName', '提交作者名', 'string', effective.gitAuthorName),
+      configField('gitAuthorEmail', '提交作者邮箱', 'string', effective.gitAuthorEmail),
     ]),
     configSection('自动挂载', '项目没有可写挂载时自动补齐。', [
       configField('autoWritableMountEnabled', '启用自动挂载', 'boolean', effective.autoWritableMountEnabled),

@@ -2,7 +2,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { isIP } from 'node:net'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, parse } from 'node:path'
+import { dirname, join, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeRemoteKnowledgeUrl } from './remote-url.js'
 
@@ -33,6 +33,14 @@ export interface Config {
   autoArchiveEnabled: boolean
   autoArchiveAfterDays: number
   autoArchiveGroups: string[]
+  gitSyncPath?: string
+  gitRemoteUrl?: string
+  gitBranch: string
+  gitToken?: string
+  gitAutoPush: boolean
+  gitPushIntervalMinutes: number
+  gitAuthorName: string
+  gitAuthorEmail: string
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -77,6 +85,14 @@ export const Config: Schema<Config> = Schema.object({
   autoArchiveEnabled: Schema.boolean().default(false),
   autoArchiveAfterDays: Schema.number().min(1).max(3650).default(30),
   autoArchiveGroups: Schema.array(Schema.string()).default(['制品 · 代码', '制品 · 图片', '制品 · 音视频', '制品 · 其他', '制品 · 压缩包']),
+  gitSyncPath: Schema.string(),
+  gitRemoteUrl: Schema.string(),
+  gitBranch: Schema.string().default('main'),
+  gitToken: Schema.string().role('secret'),
+  gitAutoPush: Schema.boolean().default(false),
+  gitPushIntervalMinutes: Schema.number().min(5).max(1440).default(30),
+  gitAuthorName: Schema.string().default('dsh-knowledge'),
+  gitAuthorEmail: Schema.string().default('dsh-knowledge@localhost'),
   defaultScope: Schema.union(['project', 'global']).default('project'),
   autoRecallLimit: Schema.number().min(0).max(10).default(3),
   autoRecallMinScore: Schema.number().min(0).max(1).default(0.2),
@@ -110,6 +126,14 @@ export interface ResolvedConfig extends Config {
   autoArchiveEnabled: boolean
   autoArchiveAfterDays: number
   autoArchiveGroups: string[]
+  gitSyncPath?: string
+  gitRemoteUrl?: string
+  gitBranch: string
+  gitToken?: string
+  gitAutoPush: boolean
+  gitPushIntervalMinutes: number
+  gitAuthorName: string
+  gitAuthorEmail: string
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -143,6 +167,14 @@ export function resolveConfig(config: Config): ResolvedConfig {
     autoArchiveEnabled: config.autoArchiveEnabled ?? false,
     autoArchiveAfterDays: config.autoArchiveAfterDays ?? 30,
     autoArchiveGroups: config.autoArchiveGroups ?? ['制品 · 代码', '制品 · 图片', '制品 · 音视频', '制品 · 其他', '制品 · 压缩包'],
+    gitSyncPath: config.gitSyncPath ?? (databasePath === undefined || databasePath === ':memory:' ? join(preferred, 'git-sync') : join(dirname(databasePath), 'git-sync')),
+    ...(config.gitRemoteUrl === undefined ? {} : { gitRemoteUrl: config.gitRemoteUrl }),
+    gitBranch: config.gitBranch ?? 'main',
+    ...(config.gitToken === undefined ? {} : { gitToken: config.gitToken }),
+    gitAutoPush: config.gitAutoPush ?? false,
+    gitPushIntervalMinutes: config.gitPushIntervalMinutes ?? 30,
+    gitAuthorName: config.gitAuthorName ?? 'dsh-knowledge',
+    gitAuthorEmail: config.gitAuthorEmail ?? 'dsh-knowledge@localhost',
     defaultScope: config.defaultScope ?? 'project',
     autoRecallLimit: config.autoRecallLimit ?? 3,
     autoRecallMinScore: config.autoRecallMinScore ?? 0.2,
