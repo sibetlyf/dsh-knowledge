@@ -42,7 +42,11 @@ function pdfWorkerSrc(): string | undefined {
   if (workerUrl !== undefined) return workerUrl
   const fileName = typeof __PDF_WORKER_FILE__ === 'string' ? __PDF_WORKER_FILE__ : ''
   if (fileName.length === 0) return undefined
-  workerUrl = new URL('./' + fileName, window.location.href).href
+  const base = new URL(window.location.href)
+  base.search = ''
+  base.hash = ''
+  if (!base.pathname.endsWith('/')) base.pathname += '/'
+  workerUrl = new URL(fileName, base).href
   return workerUrl
 }
 
