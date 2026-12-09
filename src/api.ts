@@ -1038,6 +1038,10 @@ async function dispatch(
   }
 
   if (segments[0] === 'documents') {
+    if (method === 'GET' && segments[1] === 'stats' && segments.length === 2) {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, await provider.documentStats())
+    }
     if (method === 'POST' && segments[2] === 'rename' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')
       const body = await readObject(req)
@@ -1060,6 +1064,7 @@ async function dispatch(
       requirePermission(actor.permissions, 'read')
       const knowledgeBaseId = url.searchParams.get('knowledgeBaseId') ?? undefined
       const query = url.searchParams.get('q') ?? undefined
+      const group = url.searchParams.get('group') ?? undefined
       if (url.searchParams.get('index') === '1') {
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 1000) || 1000, 1), 2000)
         const items: Awaited<ReturnType<typeof provider.listDocumentIndex>>['items'] = []
@@ -1069,6 +1074,7 @@ async function dispatch(
           const page = await provider.listDocumentIndex({
             ...(knowledgeBaseId === undefined ? {} : { knowledgeBaseIds: [knowledgeBaseId] }),
             ...(query === undefined || query === '' ? {} : { query }),
+            ...(group === undefined || group === '' ? {} : { group }),
             limit: 100,
             ...(cursor === undefined ? {} : { cursor }),
           })

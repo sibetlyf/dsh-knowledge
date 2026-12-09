@@ -219,6 +219,7 @@ const fileState = {
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', collabSelection: '', baseId: '',
   fileQuery: '', kbId: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, kbLoading: false, mode: 'preview',
   cleanupOpen: false, cleanupDays: 30, cleanupGroups: [], cleanupPreview: null, cleanupBusy: false, univerFrameUrl: null, univerEdit: null,
+  stats: [], groups: [],
   blockNoteSource: '',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
@@ -1577,16 +1578,14 @@ async function loadFilesView(signal) {
   fileState.loading = true
   fileState.message = ''
   try {
-    if (state.knowledgeBases.length === 0) {
-      try {
-        const bases = await api('knowledge-bases', { signal })
-        state.knowledgeBases = Array.isArray(bases) ? bases : (Array.isArray(bases?.knowledgeBases) ? bases.knowledgeBases : [])
-      } catch { /* names are cosmetic; the file list can still load */ }
-    }
-    const data = await api('documents?index=1&limit=2000', { signal })
-    const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
-    fileState.documents = documents
-    fileState.documentsTotal = Number(data?.total ?? documents.length) || documents.length
+    const [basesResult, statsResult] = await Promise.all([
+      api('knowledge-bases', { signal }).catch(() => []),
+      api('documents/stats', { signal }).catch(() => []),
+    ])
+    state.knowledgeBases = Array.isArray(basesResult) ? basesResult : (Array.isArray(basesResult?.knowledgeBases) ? basesResult.knowledgeBases : [])
+    fileState.stats = Array.isArray(statsResult) ? statsResult : []
+    fileState.documents = []
+    fileState.documentsTotal = 0
     // Artifact index is large; never block the document tree on it.
     void api('artifacts?limit=120', { signal }).then(artifactData => {
       fileState.artifacts = Array.isArray(artifactData?.artifacts) ? artifactData.artifacts : []
@@ -2473,9 +2472,16 @@ const DEFAULT_CLEANUP_GROUPS = ['制品 · 代码', '制品 · 图片', '制品 
 
 function cleanupGroups() {
   const counts = new Map()
-  for (const doc of fileState.documents) {
-    const group = String(doc.group ?? '').trim() || '未分组'
-    counts.set(group, (counts.get(group) ?? 0) + 1)
+  if (Array.isArray(fileState.stats) && fileState.stats.length > 0) {
+    for (const stat of fileState.stats) {
+      const group = String(stat.group ?? '').trim() || '未分组'
+      counts.set(group, (counts.get(group) ?? 0) + Number(stat.count ?? 0))
+    }
+  } else {
+    for (const doc of fileState.documents) {
+      const group = String(doc.group ?? '').trim() || '未分组'
+      counts.set(group, (counts.get(group) ?? 0) + 1)
+    }
   }
   const present = [...counts.entries()].sort((left, right) => right[1] - left[1])
   if (fileState.cleanupGroups.length === 0) {
@@ -2653,24 +2659,38 @@ async function openFileKnowledgeBase(id) {
   fileState.fileDir = ''
   fileState.fileSub = ''
   fileState.message = ''
-  if (fileState.documents.some(doc => doc.knowledgeBaseId === id)) {
-    renderShell()
-    return
-  }
+  fileState.documents = []
+  fileState.documentsTotal = 0
   fileState.kbLoading = true
   renderShell()
   try {
     await api('doc-link/scan', { method: 'POST', body: { knowledgeBaseId: id } }).catch(() => {})
-    const data = await api(`documents?index=1&knowledgeBaseId=${encodeURIComponent(id)}&limit=2000`)
-    const documents = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : (Array.isArray(data?.documents) ? data.documents : []))
-    const known = new Map(fileState.documents.map(doc => [doc.id, doc]))
-    for (const doc of documents) known.set(doc.id, doc)
-    fileState.documents = [...known.values()]
-    fileState.documentsTotal = Math.max(fileState.documentsTotal, Number(data?.total ?? documents.length) || documents.length)
+    const groups = await api(`document-groups?knowledgeBaseId=${encodeURIComponent(id)}`)
+    fileState.groups = Array.isArray(groups) ? groups : (Array.isArray(groups?.groups) ? groups.groups : [])
   } catch (error) {
-    fileState.message = error?.message || '读取该知识库文档失败'
+    fileState.message = error?.message || '读取该知识库分组失败'
   } finally {
     fileState.kbLoading = false
+    renderShell()
+  }
+}
+
+async function openFileGroup(group) {
+  fileState.fileDir = group
+  fileState.fileSub = ''
+  fileState.documents = []
+  fileState.documentsTotal = 0
+  fileState.loading = true
+  renderShell()
+  try {
+    const data = await api(`documents?index=1&knowledgeBaseId=${encodeURIComponent(fileState.kbId)}&group=${encodeURIComponent(group)}&limit=200`)
+    const docs = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : (Array.isArray(data?.documents) ? data.documents : []))
+    fileState.documents = docs
+    fileState.documentsTotal = Number(data?.total ?? docs.length) || docs.length
+  } catch (error) {
+    fileState.message = error?.message || '读取目录失败'
+  } finally {
+    fileState.loading = false
     renderShell()
   }
 }
@@ -2707,28 +2727,6 @@ function renderFileSidebar() {
   const query = fileState.fileQuery.trim().toLowerCase()
   const knownBases = Array.isArray(state.knowledgeBases) ? state.knowledgeBases : []
   const kbName = id => knownBases.find(base => base.id === id)?.name || id
-  const scopeDocuments = fileState.kbId === ''
-    ? fileState.documents
-    : fileState.documents.filter(doc => doc.knowledgeBaseId === fileState.kbId)
-  const byPath = new Map()
-  for (const doc of scopeDocuments) {
-    const folder = fileDocFolder(doc)
-    let first = byPath.get(folder.first)
-    if (first === undefined) {
-      first = { name: folder.first, count: 0, direct: [], children: new Map() }
-      byPath.set(folder.first, first)
-    }
-    first.count += 1
-    if (folder.second === '') first.direct.push(doc)
-    else {
-      let child = first.children.get(folder.second)
-      if (child === undefined) {
-        child = { name: folder.second, docs: [] }
-        first.children.set(folder.second, child)
-      }
-      child.docs.push(doc)
-    }
-  }
 
   let content
   let hint = ''
@@ -2745,11 +2743,11 @@ function renderFileSidebar() {
       : element('p', { class: 'empty-hint' }, '还没有制品文件。')
   } else if (fileState.kbId === '') {
     const counts = new Map()
-    for (const doc of fileState.documents) counts.set(doc.knowledgeBaseId, (counts.get(doc.knowledgeBaseId) ?? 0) + 1)
+    for (const stat of fileState.stats) counts.set(stat.knowledgeBaseId, (counts.get(stat.knowledgeBaseId) ?? 0) + Number(stat.count ?? 0))
     const bases = knownBases.length > 0
       ? knownBases
       : [...counts.keys()].map(id => ({ id, name: id }))
-    const folders = bases.map(base => fileFolderRow(kbName(base.id), counts.get(base.id) ?? 0, () => {
+    const folders = bases.map(base => fileFolderRow(base.name || kbName(base.id), counts.get(base.id) ?? 0, () => {
       void openFileKnowledgeBase(base.id)
     }))
     if (fileState.artifacts.length > 0) {
@@ -2765,45 +2763,22 @@ function renderFileSidebar() {
       : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '还没有知识库。')
   } else if (fileState.fileDir === '') {
     if (fileState.kbLoading) {
-      content = element('p', { class: 'empty-hint' }, '正在读取该知识库的文档…')
+      content = element('p', { class: 'empty-hint' }, '正在读取该知识库的分组…')
       hint = ''
     } else {
-      const folders = [...byPath.values()].sort((left, right) => left.name.localeCompare(right.name)).map(folder => fileFolderRow(folder.name, folder.count, () => {
-        fileState.fileDir = folder.name
-        fileState.fileSub = ''
-        renderShell()
+      const folders = [...fileState.groups].sort((left, right) => String(left.name).localeCompare(String(right.name))).map(group => fileFolderRow(group.name || '未分组', Number(group.count ?? 0), () => {
+        void openFileGroup(group.name || '')
       }))
       content = folders.length > 0
         ? element('div', { class: 'file-folders' }, folders)
-        : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '这个知识库还没有可编辑的文档。')
+        : element('p', { class: 'empty-hint' }, '这个知识库还没有分组。')
     }
   } else {
-    const first = byPath.get(fileState.fileDir)
-    if (fileState.fileSub === '') {
-      const children = first === undefined ? [] : [...first.children.values()]
-      const direct = (first?.direct ?? []).slice(0, 60)
-      content = element('div', {},
-        children.length > 0
-          ? element('div', { class: 'file-folders' }, children.map(child => fileFolderRow(child.name, child.docs.length, () => {
-              fileState.fileSub = child.name
-              renderShell()
-            })))
-          : null,
-        direct.length > 0
-          ? element('div', {},
-              element('div', { class: 'file-section-label' }, '本目录文档'),
-              element('div', { class: 'wiki-list' }, direct.map(fileSidebarDocument)))
-          : null)
-      if (children.length === 0 && direct.length === 0) content = element('p', { class: 'empty-hint' }, '这个目录没有文档。')
-      else if (children.length === 0 && (first?.direct?.length ?? 0) > direct.length) hint = `仅显示前 ${direct.length} 篇，用搜索缩小范围`
-    } else {
-      const child = first?.children.get(fileState.fileSub)
-      const docs = (child?.docs ?? []).slice(0, 60)
-      content = docs.length > 0
-        ? element('div', { class: 'wiki-list' }, docs.map(fileSidebarDocument))
-        : element('p', { class: 'empty-hint' }, '这个目录没有文档。')
-      hint = (child?.docs.length ?? 0) > docs.length ? `仅显示前 ${docs.length} 篇，用搜索缩小范围` : ''
-    }
+    const docs = fileState.documents.slice(0, 200)
+    content = docs.length > 0
+      ? element('div', { class: 'wiki-list' }, docs.map(fileSidebarDocument))
+      : element('p', { class: 'empty-hint' }, fileState.loading ? '正在加载…' : '这个目录没有文档。')
+    if (fileState.documentsTotal > docs.length) hint = `仅显示前 ${docs.length} 篇，共 ${fileState.documentsTotal} 篇`
   }
 
   const breadcrumb = element('nav', { class: 'file-breadcrumb', 'aria-label': '文件目录' },
@@ -2817,7 +2792,7 @@ function renderFileSidebar() {
 
   return element('div', { class: 'file-list-column' },
     element('header', { class: 'file-list-head' },
-      element('div', {}, element('span', { class: 'file-section-label' }, '文档'), element('strong', {}, `${fileState.documentsTotal || fileState.documents.length} 篇`)),
+      element('div', {}, element('span', { class: 'file-section-label' }, fileState.kbId !== '' && fileState.fileDir === '' ? '分组' : '文档'), element('strong', {}, fileState.kbId !== '' && fileState.fileDir === '' ? `${fileState.groups.length} 个` : `${fileState.documentsTotal || fileState.documents.length} 篇`)),
       actionButton('关联本地文件', openLinkLocalFile, 'ghost small'),
       actionButton('Git 推送', () => { void gitPushKnowledge() }, 'ghost small'),
       actionButton('Git 拉取', () => { void gitPullKnowledge() }, 'ghost small'),

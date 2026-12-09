@@ -415,6 +415,10 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (request.activeKnowledgeBasesOnly) {
       where.push("knowledge_base_id IN (SELECT id FROM knowledge_bases WHERE status='active')")
     }
+    if (request.group !== undefined && request.group.trim().length > 0) {
+      where.push('document_group = ?')
+      args.push(request.group.trim())
+    }
     const query = request.query?.trim()
     if (query) {
       const like = `%${escapeSqlLike(query)}%`
@@ -506,6 +510,18 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       WHERE entry_count=1 AND updated_at < ? AND document_group IN (${groups.map(() => '?').join(',')})
       ORDER BY updated_at ASC
     `).all(cutoff, ...groups) as SqlRow[]
+  }
+
+  async documentStats(): Promise<Array<{ knowledgeBaseId: string; group: string; count: number }>> {
+    this.assertOpen(); await this.documentsReady
+    return (this.db.prepare(`
+      SELECT knowledge_base_id, document_group, COUNT(*) AS count
+      FROM knowledge_documents GROUP BY knowledge_base_id, document_group
+    `).all() as SqlRow[]).map(row => ({
+      knowledgeBaseId: String(row.knowledge_base_id),
+      group: String(row.document_group ?? ''),
+      count: Number(row.count),
+    }))
   }
 
   async getDocument(id: string): Promise<KnowledgeDocument | undefined> {

@@ -106,6 +106,7 @@ export type KnowledgeDocumentSummary = Omit<KnowledgeDocument, 'content'>
 
 export interface KnowledgeDocumentIndexRequest {
   knowledgeBaseIds?: string[]
+  group?: string
   activeKnowledgeBasesOnly?: boolean
   query?: string
   cursor?: string
