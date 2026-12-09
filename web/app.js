@@ -1608,6 +1608,9 @@ async function loadFilesView(signal) {
 async function loadConfigPage(signal) {
   state.config = await api('config', { signal })
   state.configMessage = ''
+  if (!Array.isArray(state.modelCatalog) || state.modelCatalog.length === 0) {
+    state.modelCatalog = await loadModelCatalog().catch(() => [])
+  }
 }
 
 async function openFileDocument(id) {
@@ -3196,6 +3199,13 @@ function configField(key, label, kind, value, options = []) {
   } else if (kind === 'select') {
     input = element('select', { class: 'select', id, 'data-config-key': key, 'data-config-kind': 'string' },
       options.map(option => element('option', { value: option.value, selected: option.value === value }, option.label)))
+  } else if (kind === 'datalist') {
+    input = element('input', {
+      class: 'input', id, 'data-config-key': key, 'data-config-kind': 'string',
+      type: 'text', value: display, list: `${id}-options`,
+      placeholder: '选择 DSH 已配置的模型，或直接输入',
+      autocomplete: 'off',
+    })
   } else if (kind === 'array') {
     input = element('textarea', { class: 'textarea', id, 'data-config-key': key, 'data-config-kind': 'array', rows: 3 }, display)
     input.value = display
@@ -3212,6 +3222,7 @@ function configField(key, label, kind, value, options = []) {
   return element('div', { class: 'config-field' + (overridden ? ' is-overridden' : '') },
     element('label', { for: id }, element('span', {}, label), overridden ? element('small', { class: 'config-override' }, '配置页覆盖') : null),
     input,
+    kind === 'datalist' ? element('datalist', { id: `${id}-options` }, options.map(option => element('option', { value: option }))) : null,
     kind === 'secret' ? element('small', { class: 'field-hint' }, state.config?.configuredSecrets?.[key] ? '已配置，页面不回显明文' : '尚未配置') : null,
     kind !== 'secret' && defaultValue !== undefined ? element('small', { class: 'field-hint' }, `YML 默认：${Array.isArray(defaultValue) ? defaultValue.join(', ') : String(defaultValue)}`) : null)
 }
@@ -3228,41 +3239,13 @@ function configReadonly(label, value) {
     element('strong', {}, value === undefined || value === '' ? '未设置' : String(value)))
 }
 
-function configSourceValue(value, secret = false, configured = false) {
-  if (secret) return configured ? '已配置凭据' : '未配置'
-  if (Array.isArray(value)) return value.length === 0 ? '[]' : value.join(', ')
-  if (value === undefined || value === null || value === '') return '—'
-  return String(value)
-}
-
-function renderConfigSources() {
-  const defaults = state.config?.defaults || {}
-  const overrides = state.config?.overrides || {}
-  const effective = state.config?.effective || {}
-  const secrets = state.config?.configuredSecrets || {}
-  const keys = [...new Set([...Object.keys(defaults), ...Object.keys(effective), ...Object.keys(overrides)])].sort()
-  const rows = keys.map(key => {
-    const secret = Object.hasOwn(secrets, key)
-    return element('tr', {},
-      element('td', {}, element('code', {}, key)),
-      element('td', {}, configSourceValue(defaults[key], secret, secrets[key] === true)),
-      element('td', {}, configSourceValue(overrides[key], secret, secrets[key] === true)),
-      element('td', { class: 'config-source-effective' }, configSourceValue(effective[key], secret, secrets[key] === true)))
-  })
-  return element('section', { class: 'config-section config-sources' },
-    element('div', { class: 'config-section-head' },
-      element('div', {}, element('h3', {}, '配置来源对照'), element('p', {}, '逐项对照 DSH YML、配置页覆盖和最终生效值；凭据不回显明文。'))),
-    element('div', { class: 'config-source-table-wrap' },
-      element('table', { class: 'config-source-table' },
-        element('thead', {}, element('tr', {},
-          element('th', {}, '配置键'), element('th', {}, 'DSH YML'), element('th', {}, '配置页覆盖'), element('th', {}, '最终生效'))),
-        element('tbody', {}, rows))))
-}
-
 function renderConfigPage() {
   if (state.config === null) return element('p', { class: 'empty-hint' }, '正在读取配置…')
   const effective = state.config.effective || {}
   const runtime = state.config.runtime || {}
+  const catalog = Array.isArray(state.modelCatalog) ? state.modelCatalog : []
+  const providerOptions = catalog.map(item => item.id).filter(Boolean)
+  const modelOptions = catalog.flatMap(item => (Array.isArray(item.models) ? item.models : []).map(model => model.id)).filter(Boolean)
   return element('div', { class: 'config-page' },
     element('div', { class: 'config-page-head' },
       element('div', {},
@@ -3280,7 +3263,6 @@ function renderConfigPage() {
       configReadonly('连接配置', runtime.connectionPath),
       configReadonly('服务配置', runtime.servicePath),
     ]),
-    renderConfigSources(),
     configSection('连接与存储', '知识库后端、数据库与持久化路径。', [
       configField('backend', '知识库来源', 'select', effective.backend, [{ value: 'local', label: '本地 SQLite' }, { value: 'remote', label: '远程中央服务' }]),
       configField('databasePath', 'SQLite 路径', 'string', effective.databasePath),
@@ -3306,8 +3288,8 @@ function renderConfigPage() {
     ]),
     configSection('抽取', '会话结束后自动提取知识的模型与预算。', [
       configField('extractionEnabled', '启用自动抽取', 'boolean', effective.extractionEnabled),
-      configField('extractionProvider', '抽取模型提供方', 'string', effective.extractionProvider),
-      configField('extractionModel', '抽取模型', 'string', effective.extractionModel),
+      configField('extractionProvider', '抽取模型提供方', 'datalist', effective.extractionProvider, providerOptions),
+      configField('extractionModel', '抽取模型', 'datalist', effective.extractionModel, modelOptions),
       configField('extractionMaxTokens', '抽取最大 Token', 'number', effective.extractionMaxTokens),
       configField('extractionTimeoutMs', '抽取超时（毫秒）', 'number', effective.extractionTimeoutMs),
       configField('extractionMaxInputChars', '抽取最大输入字符', 'number', effective.extractionMaxInputChars),
@@ -3335,10 +3317,10 @@ function renderConfigPage() {
       configField('autoArchiveGroups', '自动清理分组', 'array', effective.autoArchiveGroups),
     ]),
     configSection('Wiki 与技能模型', 'Wiki 编译和技能生成使用这两个路由；留空时回退到知识库 writeback 模型。', [
-      configField('wikiProvider', 'Wiki 模型提供方', 'string', effective.wikiProvider),
-      configField('wikiModel', 'Wiki 模型', 'string', effective.wikiModel),
-      configField('skillProvider', '技能模型提供方', 'string', effective.skillProvider),
-      configField('skillModel', '技能模型', 'string', effective.skillModel),
+      configField('wikiProvider', 'Wiki 模型提供方', 'datalist', effective.wikiProvider, providerOptions),
+      configField('wikiModel', 'Wiki 模型', 'datalist', effective.wikiModel, modelOptions),
+      configField('skillProvider', '技能模型提供方', 'datalist', effective.skillProvider, providerOptions),
+      configField('skillModel', '技能模型', 'datalist', effective.skillModel, modelOptions),
     ]),
     configSection('Git / Gitee', '把本地 Markdown 投影同步到 Git 仓库；Gitee 使用同一套 Git 协议。', [
       configField('gitRemoteUrl', '远端地址', 'string', effective.gitRemoteUrl),
