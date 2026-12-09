@@ -131,11 +131,7 @@
     "@deepseek-ai/dsh-agent": "*",
     "@deepseek-ai/dsh-client-ui-renderer": "*",
     "@deepseek-ai/dsh-settings": "*",
-    "@deepseek-ai/dsh-tools": "*",
-    "dsh-better-sidebar": "^0.28.0"
-  },
-  "peerDependenciesMeta": {
-    "dsh-better-sidebar": { "optional": true }
+    "@deepseek-ai/dsh-tools": "*"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.1.0",
