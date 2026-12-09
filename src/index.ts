@@ -119,7 +119,15 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           timeoutMs: resolved.ocrTimeoutMs,
         },
       })
+  let boundUniver: Parameters<typeof openUniverEditor>[0] | undefined
+  ctx.inject(['univer'], scoped => {
+    const service = (scoped as unknown as { univer?: Parameters<typeof openUniverEditor>[0] }).univer
+    if (service === undefined) return
+    boundUniver = service
+    ctx.effect(() => () => { if (boundUniver === service) boundUniver = undefined })
+  })
   const resolveUniver = (): Parameters<typeof openUniverEditor>[0] | undefined => {
+    if (boundUniver !== undefined) return boundUniver
     const context = ctx as unknown as { univer?: unknown; get?(name: string): unknown }
     const direct = context.univer
     if (direct !== undefined) return direct as Parameters<typeof openUniverEditor>[0]

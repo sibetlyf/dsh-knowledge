@@ -395,7 +395,11 @@ async function dispatch(
     const source = await provider.linkedSourcePath(id)
     if (source === undefined) throw httpError(404, 'this document has no linked local source')
     const name = source.split(/[\\/]/u).pop() ?? id
-    return sendJson(res, 200, await options.univerOpen({ documentId: id, name, source }))
+    try {
+      return sendJson(res, 200, await options.univerOpen({ documentId: id, name, source }))
+    } catch (error) {
+      throw httpError(422, error instanceof Error ? error.message : 'Univer 编辑启动失败')
+    }
   }
   if (segments[0] === 'docs' && segments[2] === 'file' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')

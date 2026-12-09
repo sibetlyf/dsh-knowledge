@@ -763,7 +763,7 @@ function KnowledgeWorkspace({
       if (event.source !== currentFrame?.contentWindow) return
       const expectedOrigin = frameOrigin(currentFrame)
       if (expectedOrigin !== undefined && event.origin !== expectedOrigin) return
-      const data = event.data as { type?: unknown; version?: unknown; sessionId?: unknown; text?: unknown; title?: unknown; documentId?: unknown } | null
+      const data = event.data as { type?: unknown; version?: unknown; sessionId?: unknown; text?: unknown; title?: unknown; documentId?: unknown; whole?: unknown } | null
       if (data?.type === '@sibetlyf/dsh-worklog/open-session' && typeof data.sessionId === 'string' && data.sessionId.length > 0 && data.sessionId.length <= 256) {
         const navigation = client.get('uiWorkspace') as { openSession(id: string): void } | undefined
         if (navigation) { navigation.openSession(data.sessionId); activatePluginWorkspace('conversation') }
@@ -800,14 +800,26 @@ function KnowledgeWorkspace({
       }
       if (data?.type === '@sibetlyf/dsh-knowledge/add-to-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
         const quote = [
-          `来自知识库文档《${typeof data.title === 'string' ? data.title : '未命名文档'}》的选区：`,
+          `来自知识库文档《${typeof data.title === 'string' ? data.title : '未命名文档'}》的${data.whole === true ? '全文' : '选区'}：`,
           data.text.trim(),
           typeof data.documentId === 'string' ? `文档 ID：${data.documentId}` : '',
         ].filter(Boolean).join('\n\n')
         const targetSession = sessionId
         const sessions = client.get('sessions') as {
           retain?(id: string, options: { source: string }): { ready: Promise<{ prompt(content: Array<{ type: 'text'; text: string }>, mode: 'queue'): Promise<unknown> }> }
+          scope?(id: string): unknown
         } | undefined
+        const conversation = client.get('conversation') as {
+          input?: { for(scope: unknown): { setDraft(text: string): void } }
+        } | undefined
+        const scope = targetSession === undefined ? undefined : sessions?.scope?.(targetSession)
+        if (scope !== undefined && conversation?.input?.for !== undefined) {
+          try {
+            conversation.input.for(scope).setDraft(quote)
+            activatePluginWorkspace('conversation')
+            return
+          } catch { /* fall back to a queued message below */ }
+        }
         if (targetSession !== undefined && sessions?.retain !== undefined) {
           void (async () => {
             try {

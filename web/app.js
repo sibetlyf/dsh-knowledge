@@ -1818,7 +1818,14 @@ async function openNoteFileInFiles(node) {
     fileState.current = null
     fileState.univerFrameUrl = null
     fileState.univerEdit = null
-    fileState.notePreview = { node, blob, runtime }
+    fileState.notePreview = {
+      node: {
+        ...node,
+        docId: node.docId ?? fileState.documents.find(doc => doc.sourcePath && fileNameOf(doc.sourcePath) === node.name)?.id,
+      },
+      blob,
+      runtime,
+    }
     fileState.message = ''
     renderShell()
   } catch (error) {
@@ -2230,6 +2237,23 @@ function downloadBlob(name, blob) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
+function askWholeDocument() {
+  const text = String(fileState.text ?? '').trim()
+  if (text.length === 0) return showToast('当前文档没有可加入对话的正文', 'error')
+  const node = { name: fileState.current?.title ?? '当前知识文档', docId: fileState.current?.id }
+  if (window.parent !== window) {
+    window.parent.postMessage({
+      type: '@sibetlyf/dsh-knowledge/add-to-chat',
+      text,
+      title: node.name,
+      documentId: node.docId,
+      whole: true,
+    }, '*')
+  } else {
+    void navigator.clipboard?.writeText(text).then(() => showToast('整篇文档已复制'), () => showToast('无法访问剪贴板', 'error'))
+  }
+}
+
 function askAssistantFile(node, instruction) {
   const prompt = `${instruction}\n\n文件：${node.name}${node.docId ? `（知识文档 ${node.docId}）` : ''}\n请基于这个文件回答；需要修改时说明改了什么。`
   if (window.parent !== window) {
@@ -2421,6 +2445,13 @@ async function openLinkedFilePreview(doc) {
   fileState.message = '正在打开文件预览…'
   fileState.notePreview = null
   fileState.artifactPreview = null
+  if (!document.querySelector('link[data-knowledge-open-file]')) {
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = webAssetUrl('open-file.css')
+    link.setAttribute('data-knowledge-open-file', '')
+    document.head.appendChild(link)
+  }
   renderShell()
   try {
     const name = fileNameOf(doc.sourcePath)
@@ -3001,7 +3032,8 @@ function renderFiles() {
         actionButton('预览', () => { fileState.mode = 'preview'; renderShell() }, fileState.mode === 'preview' ? 'primary small' : 'ghost small'),
         actionButton('编辑', () => { fileState.mode = 'edit'; renderShell() }, fileState.mode === 'edit' ? 'primary small' : 'ghost small'),
         actionButton('分栏', () => { fileState.mode = 'split'; renderShell() }, fileState.mode === 'split' ? 'primary small' : 'ghost small'),
-        actionButton('保存', () => { void saveFileDocument() }, 'primary small'))),
+        actionButton('整篇加入对话', askWholeDocument, 'ghost small'),
+      actionButton('保存', () => { void saveFileDocument() }, 'primary small'))),
     element('div', { class: 'files-layout' }, list,
       element('section', { class: 'wiki-detail' },
         element('header', { class: 'file-document-head' },
