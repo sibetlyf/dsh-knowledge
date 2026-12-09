@@ -26,6 +26,7 @@ import {
   IconPanelLeftOutlineRegular as IconPanelLeftOutline16,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { HeroMorningCard } from './morning-card.js'
+import { KnowledgeNativeShell } from './native-shell.js'
 import { knowledgeDesignCss } from './design-tokens.js'
 import { availableActivitySession, deriveCurrentSession } from './knowledge-activity-state.js'
 import { supportsDockedPanels } from './docked-panel-compat.js'
@@ -44,6 +45,9 @@ import {
 
 const PLUGIN_ID = '@sibetlyf/dsh-knowledge'
 const STYLE_ID = `${PLUGIN_ID}/client`
+// The embedded management page ships a static <title>; never surface it as a
+// "current document" label in the native strip.
+const GENERIC_FRAME_TITLES = new Set(['dsh 知识库', 'dsh knowledge', '知识库', 'knowledge'])
 
 type SidebarActionProps = PropsRuntime<'sidebar.footer.action'>
 type ConversationSlotProps = PropsRuntime<'conversation'>
@@ -682,6 +686,9 @@ function KnowledgeWorkspace({
   const [managementPath, setManagementPath] = useState<string | undefined>(cachedManagementPath)
   const [panelError, setPanelError] = useState('')
   const [target, setTarget] = useState<KnowledgeDocumentTarget | undefined>(workspace.currentTarget())
+  // Native strip label: only filled when the host can actually see a document
+  // title (same-origin frame title or a document action posted by the frame).
+  const [documentTitle, setDocumentTitle] = useState<string>()
   const selectedSessionId = useSessions((state: SessionListState) => deriveCurrentSession(state))
   const sessionId = scopedSessionId ?? selectedSessionId
   const projectId = useSessions((state: SessionListState) => sessionId === undefined ? undefined : state.byId[sessionId]?.cwd)
@@ -756,6 +763,43 @@ function KnowledgeWorkspace({
     })
   }, [sendTheme])
 
+  // Same-origin management pages expose their own <title>; cross-origin frames
+  // are opaque, so the native strip simply omits the document label there.
+  const syncFrameTitle = useCallback((): void => {
+    const currentFrame = frame.current
+    if (currentFrame === null) return
+    let rawTitle: string
+    try {
+      rawTitle = currentFrame.contentDocument?.title ?? ''
+    } catch {
+      return
+    }
+    const next = rawTitle.trim()
+    if (next.length === 0 || GENERIC_FRAME_TITLES.has(next.toLowerCase())) return
+    setDocumentTitle(next)
+  }, [])
+
+  const handleFrameLoad = useCallback((): void => {
+    sendTheme()
+    syncFrameTitle()
+  }, [sendTheme, syncFrameTitle])
+
+  // Explicit user action: re-probe the connection and reload the page the same
+  // way the in-frame app would reload itself, keeping the iframe alive.
+  const refreshPanel = useCallback((): void => {
+    void loadManagement(true)
+    const currentFrame = frame.current
+    if (currentFrame === null) return
+    try {
+      currentFrame.contentWindow?.location.reload()
+    } catch {
+      // Cross-origin management pages cannot be reloaded from the host; the
+      // connection re-probe above still refreshes the native status strip.
+    }
+  }, [loadManagement])
+
+  useEffect(() => { setDocumentTitle(undefined) }, [knowledgeUrl])
+
   useEffect(() => {
     const off = client.on('theme/change', scheduleTheme)
     const onMessage = (event: MessageEvent): void => {
@@ -799,6 +843,7 @@ function KnowledgeWorkspace({
         })()
       }
       if (data?.type === '@sibetlyf/dsh-knowledge/add-to-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
+        if (typeof data.title === 'string' && data.title.trim().length > 0) setDocumentTitle(data.title.trim())
         const quote = [
           `来自知识库文档《${typeof data.title === 'string' ? data.title : '未命名文档'}》的${data.whole === true ? '全文' : '选区'}：`,
           data.text.trim(),
@@ -851,24 +896,32 @@ function KnowledgeWorkspace({
           <span><h2 id="dsh-knowledge-workspace-title">知识库</h2><p>文档、审核、挂载与访问管理</p></span>
         </div>
       </header>
-      {panelState === 'ready' && panelError && <div className="dsh-knowledge-connection-warning" role="status">
-        <span>连接复查暂未完成，当前页面已保留。{panelError}</span>
-        <button type="button" onClick={() => { void loadManagement(true) }}>重试</button>
-      </div>}
-      {panelState === 'ready' && knowledgeUrl !== undefined
-        ? <iframe ref={frame} className="dsh-knowledge-frame" src={knowledgeUrl} title="知识库管理台" onLoad={sendTheme} />
-        : <div className="dsh-knowledge-panel-state" role={panelState === 'error' ? 'alert' : 'status'} aria-live="polite">
-          <span className="dsh-knowledge-panel-state-icon" aria-hidden="true">{panelState === 'loading' ? '···' : panelState === 'error' ? '!' : '—'}</span>
-          <div>
-            <h3>{panelState === 'loading' ? '正在打开知识库…' : panelState === 'error' ? '暂时无法打开知识库' : '这台 DSH 未启用知识库管理台'}</h3>
-            <p>{panelState === 'loading'
-              ? '正在确认当前实例是否提供管理页面。'
-              : panelState === 'error'
-                ? panelError
-                : '本地召回和回写仍可使用。当前 profile 已显式关闭 exposeWeb；重新启用后即可在这里管理。使用远程知识库时，请前往中央 DSH 的知识库管理台。'}</p>
-            {panelState === 'error' && <button type="button" onClick={() => { void loadManagement() }}>重试</button>}
-          </div>
+      <KnowledgeNativeShell
+        state={panelState}
+        documentTitle={documentTitle}
+        error={panelError.length === 0 ? undefined : panelError}
+        busy={panelState === 'loading'}
+        onRefresh={refreshPanel}
+      >
+        {panelState === 'ready' && panelError && <div className="dsh-knowledge-connection-warning" role="status">
+          <span>连接复查暂未完成，当前页面已保留。{panelError}</span>
+          <button type="button" onClick={() => { void loadManagement(true) }}>重试</button>
         </div>}
+        {panelState === 'ready' && knowledgeUrl !== undefined
+          ? <iframe ref={frame} className="dsh-knowledge-frame" src={knowledgeUrl} title="知识库管理台" onLoad={handleFrameLoad} />
+          : <div className="dsh-knowledge-panel-state" role={panelState === 'error' ? 'alert' : 'status'} aria-live="polite">
+            <span className="dsh-knowledge-panel-state-icon" aria-hidden="true">{panelState === 'loading' ? '···' : panelState === 'error' ? '!' : '—'}</span>
+            <div>
+              <h3>{panelState === 'loading' ? '正在打开知识库…' : panelState === 'error' ? '暂时无法打开知识库' : '这台 DSH 未启用知识库管理台'}</h3>
+              <p>{panelState === 'loading'
+                ? '正在确认当前实例是否提供管理页面。'
+                : panelState === 'error'
+                  ? panelError
+                  : '本地召回和回写仍可使用。当前 profile 已显式关闭 exposeWeb；重新启用后即可在这里管理。使用远程知识库时，请前往中央 DSH 的知识库管理台。'}</p>
+              {panelState === 'error' && <button type="button" onClick={() => { void loadManagement() }}>重试</button>}
+            </div>
+          </div>}
+      </KnowledgeNativeShell>
     </section>
   )
 }
