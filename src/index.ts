@@ -6,6 +6,7 @@ import { NoteVault } from './notes/vault.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
@@ -134,6 +135,24 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       void gitSync.push(`knowledge auto sync ${new Date().toISOString()}`).catch(error => runtime.logger.warn(`dsh-knowledge: git auto push failed: ${error instanceof Error ? error.message : String(error)}`))
     }, resolved.gitPushIntervalMinutes * 60_000)
     timer.unref?.()
+  }
+  const importGitDocuments = async (): Promise<void> => {
+    if (gitSync === undefined || managementProvider === undefined || resolved.gitSyncPath === undefined) return
+    const files: string[] = []
+    const walk = async (directory: string): Promise<void> => {
+      let entries
+      try { entries = await readdir(directory, { withFileTypes: true }) } catch { return }
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue
+        const path = join(directory, entry.name)
+        if (entry.isDirectory()) await walk(path)
+        else if (/\.(md|markdown)$/iu.test(entry.name)) files.push(path)
+      }
+    }
+    await walk(join(resolved.gitSyncPath, 'docs'))
+    for (const path of files.slice(0, 500)) {
+      try { await managementProvider.linkSource({ path, group: 'Git 同步' }) } catch {}
+    }
   }
   if (managementProvider !== undefined && resolved.autoArchiveEnabled) {
     const timer = setInterval(() => {
@@ -577,7 +596,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(gitSync === undefined ? {} : { gitSync: {
             status: () => gitSync.status(),
             push: (message?: string) => gitSync.push(message),
-            pull: () => gitSync.pull(),
+            pull: async () => {
+              const result = await gitSync.pull()
+              await importGitDocuments()
+              return result
+            },
           } }),
           ...(managementProvider === undefined ? {} : { documentCleanup: {
             preview: (input: { groups: string[]; olderThanDays: number }) => managementProvider.previewDocumentCleanup(input),
