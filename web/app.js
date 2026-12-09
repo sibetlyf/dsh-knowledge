@@ -1920,6 +1920,11 @@ function updateSelectionChatAction() {
         const payload = selectionChatPayload
         hideSelectionChatAction()
         if (payload === null) return
+        const body = String(fileState.text ?? '').trim()
+        if (body.length > 0 && !body.includes(payload.text)) {
+          showToast('选区与正文不一致（可能已被修改），请重新选中。', 'error')
+          return
+        }
         if (window.parent !== window) {
           window.parent.postMessage({ type: '@sibetlyf/dsh-knowledge/add-to-chat', ...payload }, '*')
         } else {
