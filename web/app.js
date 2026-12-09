@@ -125,7 +125,7 @@ if (!pageParams.has('citation') && location.pathname.startsWith(`${WEB_PATH.repl
 const initialKnowledgeBaseId = pageParams.get('knowledgeBaseId')?.trim() || ''
 const initialDocumentId = pageParams.get('documentId')?.trim() || ''
 let pendingCitation = pageParams.get('citation')
-const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall', 'files', 'wiki', 'settings'].includes(pageParams.get('view')) ? pageParams.get('view') : 'entries'
+const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall', 'files', 'wiki', 'settings'].includes(pageParams.get('view')) ? pageParams.get('view') : 'files'
 const initialNoteId = pageParams.get('noteId')?.trim() || ''
 const mountContext = {
   sessionId: pageParams.get('sessionId')?.trim() || '',
@@ -216,6 +216,7 @@ const fileState = {
   documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', collabSelection: '', baseId: '',
   fileQuery: '', kbId: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, kbLoading: false, mode: 'preview',
+  cleanupOpen: false, cleanupDays: 30, cleanupGroups: [], cleanupPreview: null, cleanupBusy: false,
   blockNoteSource: '',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
@@ -1492,7 +1493,7 @@ function renderSidebar() {
   const pending = state.candidateCounts?.pending
   const navGroups = [
     ['个人', [['notes', '个人文件'], ['shares', '分享']]],
-    ['知识', [['entries', '知识文档'], ['files', '文件'], ['skills', '技能'], ['wiki', 'Wiki'], ['recall', '召回'], ['candidates', '待审核'], ['writeback', '回写'], ['bases', '知识库']]],
+    ['知识', [['files', '文件'], ['skills', '技能'], ['wiki', 'Wiki'], ['recall', '召回'], ['candidates', '待审核'], ['writeback', '回写'], ['bases', '知识库']]],
     ['设置', [['settings', '插件配置']]],
     ['工作', [['calendar', '日历'], ['worklog', '日报']]],
     ['连接', [['tokens', '访问管理']].filter(([id]) => id !== 'tokens' || !state.service.remote)],
@@ -2220,6 +2221,42 @@ function downloadBlob(name, blob) {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
+function askAssistantFile(node, instruction) {
+  const prompt = `${instruction}\n\n文件：${node.name}${node.docId ? `（知识文档 ${node.docId}）` : ''}\n请基于这个文件回答；需要修改时说明改了什么。`
+  if (window.parent !== window) {
+    window.parent.postMessage({
+      type: '@sibetlyf/dsh-knowledge/add-to-chat',
+      text: prompt,
+      title: node.name,
+      documentId: node.docId ?? node.id,
+    }, '*')
+  } else {
+    void navigator.clipboard?.writeText(prompt).then(() => showToast('已复制请求'), () => showToast('无法访问剪贴板', 'error'))
+  }
+}
+
+function renderFileAiPanel(node) {
+  const input = element('textarea', { class: 'collab-input', rows: '3', placeholder: '针对这个文件提问，或让 AI 修改后回写' })
+  return element('aside', { class: 'collab-panel', 'aria-label': 'AI 协作' },
+    element('header', { class: 'collab-head' }, element('strong', {}, 'AI 协作')),
+    element('div', { class: 'collab-presets' },
+      ['解释这个文件', '总结要点', '提取待办'].map(label => element('button', {
+        type: 'button', class: 'collab-preset', onClick: () => askAssistantFile(node, label),
+      }, label)),
+      isOfficePreviewFile(node.name) ? element('button', {
+        type: 'button', class: 'collab-preset', onClick: () => askUniverToEdit(node),
+      }, '用 Univer 编辑') : null),
+    element('p', { class: 'empty-hint' }, '点击文件后可直接在右侧提问；AI 能读取这个文件的内容。'),
+    element('div', { class: 'collab-compose' },
+      input,
+      actionButton('发送', () => {
+        const value = input.value.trim()
+        if (value.length === 0) return showToast('先写要问的内容', 'error')
+        askAssistantFile(node, value)
+        input.value = ''
+      }, 'primary small')))
+}
+
 function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePreview = null; renderShell() }) {
   return element('div', { class: 'file-preview-card' },
     element('div', { class: 'file-preview-card-icon', 'aria-hidden': 'true' }, '▤'),
@@ -2338,6 +2375,103 @@ async function openLinkedFilePreview(doc) {
     fileState.message = error?.message || '打开文件失败'
   }
   renderShell()
+}
+
+const DEFAULT_CLEANUP_GROUPS = ['制品 · 代码', '制品 · 图片', '制品 · 音视频', '制品 · 其他', '制品 · 压缩包']
+
+function cleanupGroups() {
+  const counts = new Map()
+  for (const doc of fileState.documents) {
+    const group = String(doc.group ?? '').trim() || '未分组'
+    counts.set(group, (counts.get(group) ?? 0) + 1)
+  }
+  const present = [...counts.entries()].sort((left, right) => right[1] - left[1])
+  if (fileState.cleanupGroups.length === 0) {
+    fileState.cleanupGroups = present.filter(([group]) => DEFAULT_CLEANUP_GROUPS.includes(group)).map(([group]) => group)
+    if (fileState.cleanupGroups.length === 0 && present.length > 0) fileState.cleanupGroups = present.filter(([group]) => group.startsWith('制品 · ')).map(([group]) => group)
+  }
+  return present
+}
+
+function openCleanupDialog() {
+  fileState.cleanupOpen = true
+  fileState.cleanupPreview = null
+  fileState.cleanupGroups = []
+  cleanupGroups()
+  renderShell()
+}
+
+async function previewCleanup() {
+  if (fileState.cleanupGroups.length === 0) return showToast('至少选择一个分组', 'error')
+  fileState.cleanupBusy = true
+  renderShell()
+  try {
+    fileState.cleanupPreview = await api('documents/cleanup', {
+      method: 'POST',
+      body: { groups: fileState.cleanupGroups, olderThanDays: fileState.cleanupDays },
+    })
+  } catch (error) {
+    showToast(error?.message || '预览清理失败', 'error')
+  } finally {
+    fileState.cleanupBusy = false
+    renderShell()
+  }
+}
+
+async function applyCleanup() {
+  if (fileState.cleanupGroups.length === 0) return showToast('至少选择一个分组', 'error')
+  if (!window.confirm(`确认归档 ${fileState.cleanupGroups.length} 个分组中超过 ${fileState.cleanupDays} 天的文档？归档后仍可在知识库中恢复。`)) return
+  fileState.cleanupBusy = true
+  renderShell()
+  try {
+    const result = await api('documents/cleanup', {
+      method: 'POST',
+      body: { groups: fileState.cleanupGroups, olderThanDays: fileState.cleanupDays, apply: true },
+    })
+    showToast(`已归档 ${result.archived ?? 0} 篇文档`)
+    fileState.cleanupOpen = false
+    fileState.cleanupPreview = null
+    await loadFilesView()
+  } catch (error) {
+    showToast(error?.message || '归档失败', 'error')
+  } finally {
+    fileState.cleanupBusy = false
+    renderShell()
+  }
+}
+
+function renderCleanupPanel() {
+  const groups = cleanupGroups()
+  const rows = groups.slice(0, 40).map(([group, count]) => element('label', { class: 'cleanup-group' },
+    element('input', {
+      type: 'checkbox',
+      checked: fileState.cleanupGroups.includes(group),
+      onChange: event => {
+        if (event.currentTarget.checked) fileState.cleanupGroups = [...new Set([...fileState.cleanupGroups, group])]
+        else fileState.cleanupGroups = fileState.cleanupGroups.filter(item => item !== group)
+        renderShell()
+      },
+    }),
+    element('span', {}, group),
+    element('small', {}, `${count} 篇`)))
+  return element('section', { class: 'cleanup-panel' },
+    element('header', { class: 'cleanup-head' },
+      element('strong', {}, '清理归档'),
+      actionButton('关闭', () => { fileState.cleanupOpen = false; renderShell() }, 'ghost small')),
+    element('p', { class: 'empty-hint' }, '按分组和最后更新时间归档。归档后的文档不再出现在默认列表，但仍保留在数据库和版本历史中。'),
+    element('label', { class: 'cleanup-days' }, '早于',
+      element('input', {
+        type: 'number', min: '1', max: '3650', value: String(fileState.cleanupDays),
+        onChange: event => { fileState.cleanupDays = Math.max(1, Math.min(3650, Number(event.currentTarget.value) || 30)); renderShell() },
+      }),
+      '天'),
+    element('div', { class: 'cleanup-groups' }, rows.length > 0 ? rows : element('p', { class: 'empty-hint' }, '当前没有可清理的分组。')),
+    fileState.cleanupPreview ? element('div', { class: 'cleanup-preview' },
+      element('strong', {}, `命中 ${fileState.cleanupPreview.total ?? 0} 篇`),
+      ...(fileState.cleanupPreview.groups ?? []).slice(0, 8).map(group => element('p', {}, `${group.group}：${group.count} 篇 · ${(group.sample ?? []).join('、')}`))) : null,
+    element('div', { class: 'cleanup-actions' },
+      actionButton(fileState.cleanupBusy ? '处理中…' : '预览', () => { void previewCleanup() }, 'ghost small', { disabled: fileState.cleanupBusy }),
+      actionButton(fileState.cleanupBusy ? '处理中…' : '确认归档', () => { void applyCleanup() }, 'danger small', { disabled: fileState.cleanupBusy })))
 }
 
 function fileSidebarDocument(doc) {
@@ -2549,10 +2683,12 @@ function renderFileSidebar() {
     element('header', { class: 'file-list-head' },
       element('div', {}, element('span', { class: 'file-section-label' }, '文档'), element('strong', {}, `${fileState.documentsTotal || fileState.documents.length} 篇`)),
       actionButton('关联本地文件', openLinkLocalFile, 'ghost small'),
+      actionButton('清理', openCleanupDialog, 'ghost small'),
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
     fileSearchInput(),
     breadcrumb,
     hint ? element('p', { class: 'file-list-hint' }, hint) : null,
+    fileState.cleanupOpen ? renderCleanupPanel() : null,
     content)
 }
 
@@ -2610,11 +2746,7 @@ function renderFiles() {
             element('h2', {}, node.name),
             element('p', { class: 'file-section-label' }, node.mediaType || '文件预览')),
           previewHost),
-        element('aside', { class: 'collab-panel', 'aria-label': '文件预览说明' },
-          element('header', { class: 'collab-head' }, element('strong', {}, '文件预览')),
-          element('p', { class: 'empty-hint' }, officePreview
-            ? 'Office 文件保持原格式存储。编辑器内不伪造可编辑预览；下载或使用宿主 Univer 编辑后再上传新版本。'
-            : '该文件已自动进入文件预览与编辑工作区。'))))
+        renderFileAiPanel(node)))
   }
 
   if (fileState.current === null) {
@@ -2733,9 +2865,7 @@ function renderFiles() {
             element('p', { class: 'file-section-label' }, artifact.mediaType || '文件预览')),
           officeDelegationBar(artifact),
           previewHost),
-        element('aside', { class: 'collab-panel', 'aria-label': '文件预览说明' },
-          element('header', { class: 'collab-head' }, element('strong', {}, '文件预览')),
-          element('p', { class: 'empty-hint' }, '文件保持原格式存储。Office 编辑依赖宿主 Univer 或本地应用，编辑完成后从这里上传新版本。'))))
+        renderFileAiPanel({ name: artifact.display, id: artifact.id })))
   }
 
   return element('div', { class: 'wiki-workspace' },
@@ -3000,6 +3130,11 @@ function renderConfigPage() {
       configField('artifactArchiveMaxChars', '元数据最大字符', 'number', effective.artifactArchiveMaxChars),
       configField('artifactArchiveExtensions', '归档扩展名', 'array', effective.artifactArchiveExtensions),
       configField('artifactArchiveExclude', '排除规则', 'array', effective.artifactArchiveExclude),
+    ]),
+    configSection('清理归档', '定期隐藏长期未用的制品和 AI 轨迹；归档后仍可在知识库中恢复。', [
+      configField('autoArchiveEnabled', '启用自动清理', 'boolean', effective.autoArchiveEnabled),
+      configField('autoArchiveAfterDays', '早于多少天', 'number', effective.autoArchiveAfterDays),
+      configField('autoArchiveGroups', '自动清理分组', 'array', effective.autoArchiveGroups),
     ]),
     configSection('自动挂载', '项目没有可写挂载时自动补齐。', [
       configField('autoWritableMountEnabled', '启用自动挂载', 'boolean', effective.autoWritableMountEnabled),

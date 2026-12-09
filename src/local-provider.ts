@@ -469,6 +469,45 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
   }
 
+  async previewDocumentCleanup(input: { groups: string[]; olderThanDays: number }): Promise<{ total: number; groups: Array<{ group: string; count: number; sample: string[] }> }> {
+    const rows = this.cleanupRows(input)
+    const groups = new Map<string, { group: string; count: number; sample: string[] }>()
+    for (const row of rows) {
+      const group = String(row.document_group ?? '未分组')
+      const entry = groups.get(group) ?? { group, count: 0, sample: [] }
+      entry.count += 1
+      if (entry.sample.length < 5) entry.sample.push(String(row.title ?? ''))
+      groups.set(group, entry)
+    }
+    return { total: rows.length, groups: [...groups.values()].sort((a, b) => b.count - a.count) }
+  }
+
+  async archiveDocuments(input: { groups: string[]; olderThanDays: number; limit?: number }): Promise<{ archived: number }> {
+    const rows = this.cleanupRows(input).slice(0, Math.max(1, Math.min(input.limit ?? 2000, 5000)))
+    let archived = 0
+    for (const row of rows) {
+      try {
+        await this.archive(String(row.id))
+        archived += 1
+      } catch {
+        // One failed document must not abort the rest of the cleanup.
+      }
+    }
+    return { archived }
+  }
+
+  private cleanupRows(input: { groups: string[]; olderThanDays: number }): SqlRow[] {
+    const groups = [...new Set(input.groups.map(group => group.trim()).filter(Boolean))]
+    if (groups.length === 0) return []
+    const days = Math.max(1, Math.min(Math.trunc(input.olderThanDays), 3650))
+    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString()
+    return this.db.prepare(`
+      SELECT id,title,document_group FROM knowledge_documents
+      WHERE entry_count=1 AND updated_at < ? AND document_group IN (${groups.map(() => '?').join(',')})
+      ORDER BY updated_at ASC
+    `).all(cutoff, ...groups) as SqlRow[]
+  }
+
   async getDocument(id: string): Promise<KnowledgeDocument | undefined> {
     this.assertOpen()
     await this.documentsReady

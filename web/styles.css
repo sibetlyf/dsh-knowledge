@@ -2476,3 +2476,5 @@ html,
 .skill-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .skill-meta { font-size: 11px; opacity: .65; }
 .skill-actions { display: flex; gap: 6px; }
+
+.cleanup-panel{margin:10px 0;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-1);display:grid;gap:10px}.cleanup-head{display:flex;align-items:center;justify-content:space-between}.cleanup-days{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.cleanup-days input{width:72px;padding:4px 6px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);color:var(--text)}.cleanup-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:4px;max-height:180px;overflow:auto}.cleanup-group{display:flex;align-items:center;gap:6px;font-size:12px;padding:4px;border-radius:6px}.cleanup-group small{margin-left:auto;color:var(--muted)}.cleanup-preview{padding:8px;border-radius:8px;background:var(--surface-2);font-size:12px;display:grid;gap:3px}.cleanup-actions{display:flex;gap:8px;justify-content:flex-end}

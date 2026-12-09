@@ -67,6 +67,10 @@ export interface KnowledgeApiOptions {
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
   officePreviewDir?: string
+  documentCleanup?: {
+    preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
+    archive(input: { groups: string[]; olderThanDays: number; limit?: number }): Promise<unknown>
+  }
 }
 
 export function registerKnowledgeApi(
@@ -987,6 +991,15 @@ async function dispatch(
   }
 
   if (segments[0] === 'documents') {
+    if (method === 'POST' && segments[1] === 'cleanup' && segments.length === 2 && options.documentCleanup !== undefined) {
+      requirePermission(actor.permissions, 'admin')
+      const body = await readObject(req)
+      const groups = Array.isArray(body.groups) ? body.groups.filter((group): group is string => typeof group === 'string').slice(0, 100) : []
+      const olderThanDays = typeof body.olderThanDays === 'number' ? body.olderThanDays : 30
+      if (groups.length === 0) throw httpError(400, 'groups is required')
+      if (body.apply === true) return sendJson(res, 200, await options.documentCleanup.archive({ groups, olderThanDays }))
+      return sendJson(res, 200, await options.documentCleanup.preview({ groups, olderThanDays }))
+    }
     if (method === 'GET' && segments.length === 1) {
       requirePermission(actor.permissions, 'read')
       const knowledgeBaseId = url.searchParams.get('knowledgeBaseId') ?? undefined

@@ -116,6 +116,16 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           timeoutMs: resolved.ocrTimeoutMs,
         },
       })
+  if (managementProvider !== undefined && resolved.autoArchiveEnabled) {
+    const timer = setInterval(() => {
+      void managementProvider.archiveDocuments({
+        groups: resolved.autoArchiveGroups,
+        olderThanDays: resolved.autoArchiveAfterDays,
+        limit: 500,
+      }).catch(error => runtime.logger.warn(`dsh-knowledge: auto archive failed: ${error instanceof Error ? error.message : String(error)}`))
+    }, 6 * 60 * 60 * 1000)
+    timer.unref?.()
+  }
   const localNoteVault=managementProvider&&resolved.databasePath&&resolved.databasePath!==':memory:' ? new NoteVault(resolved.databasePath+'.note-workspaces/local/vault',{
     all:()=>managementProvider.notes.syncManifest().nodes,
     read:id=>managementProvider.readNote(id),
@@ -545,6 +555,10 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           service: { current: publicApiView, update: updateClientSettings },
           config: { current: configView, update: updateConfigOverrides },
           ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
+          ...(managementProvider === undefined ? {} : { documentCleanup: {
+            preview: (input: { groups: string[]; olderThanDays: number }) => managementProvider.previewDocumentCleanup(input),
+            archive: (input: { groups: string[]; olderThanDays: number; limit?: number }) => managementProvider.archiveDocuments(input),
+          } }),
           ...(managementProvider === undefined ? {} : { docLink: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => {
             const fuelRole = input.fuelRole === 'sop' || input.fuelRole === 'spec' || input.fuelRole === 'template' || input.fuelRole === 'postmortem' ? input.fuelRole : undefined
             return managementProvider.linkSource({

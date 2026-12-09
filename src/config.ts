@@ -30,6 +30,9 @@ export interface Config {
   ocrApiKey?: string
   ocrModel: string
   ocrTimeoutMs: number
+  autoArchiveEnabled: boolean
+  autoArchiveAfterDays: number
+  autoArchiveGroups: string[]
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -71,6 +74,9 @@ export const Config: Schema<Config> = Schema.object({
   ocrApiKey: Schema.string().role('secret'),
   ocrModel: Schema.string().default('deepseek-ai/DeepSeek-OCR'),
   ocrTimeoutMs: Schema.number().min(1000).max(300_000).default(90_000),
+  autoArchiveEnabled: Schema.boolean().default(false),
+  autoArchiveAfterDays: Schema.number().min(1).max(3650).default(30),
+  autoArchiveGroups: Schema.array(Schema.string()).default(['制品 · 代码', '制品 · 图片', '制品 · 音视频', '制品 · 其他', '制品 · 压缩包']),
   defaultScope: Schema.union(['project', 'global']).default('project'),
   autoRecallLimit: Schema.number().min(0).max(10).default(3),
   autoRecallMinScore: Schema.number().min(0).max(1).default(0.2),
@@ -101,6 +107,9 @@ export interface ResolvedConfig extends Config {
   ocrApiKey?: string
   ocrModel: string
   ocrTimeoutMs: number
+  autoArchiveEnabled: boolean
+  autoArchiveAfterDays: number
+  autoArchiveGroups: string[]
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -131,6 +140,9 @@ export function resolveConfig(config: Config): ResolvedConfig {
     ...(ocrApiKey === undefined ? {} : { ocrApiKey }),
     ocrModel: config.ocrModel ?? 'deepseek-ai/DeepSeek-OCR',
     ocrTimeoutMs: config.ocrTimeoutMs ?? 90_000,
+    autoArchiveEnabled: config.autoArchiveEnabled ?? false,
+    autoArchiveAfterDays: config.autoArchiveAfterDays ?? 30,
+    autoArchiveGroups: config.autoArchiveGroups ?? ['制品 · 代码', '制品 · 图片', '制品 · 音视频', '制品 · 其他', '制品 · 压缩包'],
     defaultScope: config.defaultScope ?? 'project',
     autoRecallLimit: config.autoRecallLimit ?? 3,
     autoRecallMinScore: config.autoRecallMinScore ?? 0.2,
