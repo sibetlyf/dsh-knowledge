@@ -548,6 +548,24 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     return entries
   }
 
+  async renameDocument(id: string, title: string): Promise<KnowledgeEntry> {
+    this.assertOpen(); await this.documentsReady
+    const name = title.trim()
+    if (name.length === 0 || name.length > 200) throw inputError('名称长度必须在 1 到 200 个字符之间')
+    const row = this.db.prepare(`SELECT ${ENTRY_COLUMNS} FROM knowledge_entries WHERE id=?`).get(id) as SqlRow | undefined
+    if (!row || row.status !== 'active') throw notFound('active knowledge document', id)
+    const current = rowToEntry(row)
+    const updated = { ...current, title: name, version: current.version + 1, updatedAt: nowIso() }
+    this.db.prepare('UPDATE knowledge_entries SET title=?,version=?,updated_at=? WHERE id=?').run(name, updated.version, updated.updatedAt, id)
+    this.writeVersion(updated, 'update')
+    await this.syncKnowledgeEntryQueued(id)
+    return updated
+  }
+
+  async archiveDocument(id: string): Promise<KnowledgeEntry> {
+    return this.archive(id)
+  }
+
   private setEntryGroup(current: KnowledgeEntry, group: string): KnowledgeEntry {
     const canonical = this.resolveDocumentGroup(current.knowledgeBaseId, normalizeDocumentGroup(group))
     if ((current.group ?? '') === canonical) return current

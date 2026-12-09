@@ -1034,6 +1034,15 @@ async function dispatch(
   }
 
   if (segments[0] === 'documents') {
+    if (method === 'POST' && segments[2] === 'rename' && segments.length === 3) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      return sendJson(res, 200, await provider.renameDocument(segments[1] as string, requiredString(body.title, 'title')))
+    }
+    if (method === 'POST' && segments[2] === 'archive' && segments.length === 3) {
+      requirePermission(actor.permissions, 'write')
+      return sendJson(res, 200, await provider.archiveDocument(segments[1] as string))
+    }
     if (method === 'POST' && segments[1] === 'cleanup' && segments.length === 2 && options.documentCleanup !== undefined) {
       requirePermission(actor.permissions, 'admin')
       const body = await readObject(req)

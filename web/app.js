@@ -2562,6 +2562,28 @@ function renderCleanupPanel() {
       actionButton(fileState.cleanupBusy ? '处理中…' : '确认归档', () => { void applyCleanup() }, 'danger small', { disabled: fileState.cleanupBusy })))
 }
 
+async function manageFileDocument(doc) {
+  const action = window.prompt('输入操作：rename（重命名）/ move（移动分组）/ archive（归档）', 'rename')
+  if (action === null) return
+  try {
+    if (action === 'rename') {
+      const title = window.prompt('新名称', doc.title || fileNameOf(doc.sourcePath))
+      if (title === null || title.trim().length === 0) return
+      await api(`documents/${encodeURIComponent(doc.id)}/rename`, { method: 'POST', body: { title: title.trim() } })
+    } else if (action === 'move') {
+      const group = window.prompt('目标分组（留空表示未分组）', doc.group || '')
+      if (group === null) return
+      await api('document-groups', { method: 'POST', body: { knowledgeBaseId: doc.knowledgeBaseId, ids: [doc.id], group } })
+    } else if (action === 'archive' && window.confirm(`归档《${doc.title || fileNameOf(doc.sourcePath)}》？归档后不再显示在默认列表。`)) {
+      await api(`documents/${encodeURIComponent(doc.id)}/archive`, { method: 'POST', body: {} })
+    }
+    await loadFilesView()
+    renderShell()
+  } catch (error) {
+    showToast(error?.message || '文档操作失败', 'error')
+  }
+}
+
 function fileSidebarDocument(doc) {
   if (doc.sourcePath) {
     return element('button', {
@@ -2569,6 +2591,7 @@ function fileSidebarDocument(doc) {
       class: 'wiki-list-item' + (fileState.notePreview?.node?.docId === doc.id ? ' is-active' : ''),
       title: doc.sourcePath,
       onClick: () => { void openLinkedFilePreview(doc) },
+      onContextMenu: event => { event.preventDefault(); void manageFileDocument(doc) },
     },
       element('span', { class: 'file-doc-icon', 'aria-hidden': 'true' }, '◫'),
       element('span', { class: 'wiki-list-title' }, fileNameOf(doc.sourcePath)))
@@ -2577,6 +2600,7 @@ function fileSidebarDocument(doc) {
     type: 'button',
     class: 'wiki-list-item' + (fileState.current?.id === doc.id ? ' is-active' : ''),
     onClick: () => { void openFileDocument(doc.id) },
+    onContextMenu: event => { event.preventDefault(); void manageFileDocument(doc) },
   },
     element('span', { class: 'file-doc-icon', 'aria-hidden': 'true' }, '▤'),
     element('span', { class: 'wiki-list-title' }, doc.title || doc.relPath || doc.id))
@@ -2777,7 +2801,7 @@ function renderFileSidebar() {
       actionButton('刷新', () => { void loadFilesView() }, 'ghost small')),
     fileSearchInput(),
     breadcrumb,
-    hint ? element('p', { class: 'file-list-hint' }, hint) : null,
+    hint ? element('p', { class: 'file-list-hint' }, hint) : element('p', { class: 'file-list-hint' }, '右键知识文档：重命名 / 移动分组 / 归档'),
     fileState.cleanupOpen ? renderCleanupPanel() : null,
     content)
 }
