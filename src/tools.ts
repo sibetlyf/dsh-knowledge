@@ -523,7 +523,11 @@ function skillFuelTool(ctx: RuntimeContextLike, provider: KnowledgeProvider): To
         : []
       if (entryIds.length === 0) return 'entryIds is required.'
       if (provider.fuelSkillFromEntries === undefined) return 'This knowledge provider does not support document-driven skills.'
-      const route = resolveSessionModelRoute(agent)
+      const sessionRoute = resolveSessionModelRoute(agent)
+      const settings = sessionRoute === undefined ? await provider.getSettings() : undefined
+      const route = sessionRoute ?? (settings?.writebackProvider !== undefined && settings.writebackModel !== undefined
+        ? { provider: settings.writebackProvider, model: settings.writebackModel }
+        : undefined)
       if (route === undefined) return 'Cannot generate skill: this session has no resolved model route yet.'
       const callModel = async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
         let text = ''
