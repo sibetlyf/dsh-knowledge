@@ -1926,16 +1926,19 @@ function updateSelectionChatAction() {
         hideSelectionChatAction()
         if (payload === null) return
         const body = String(fileState.text ?? '').trim()
-        if (body.length > 0 && !body.includes(payload.text)) {
-          showToast('选区与正文不一致（可能已被修改），请重新选中。', 'error')
-          return
-        }
+        const sendWhole = body.length > 0 && !body.includes(payload.text)
+        if (sendWhole) showToast('选区已随正文变化，改为加入整篇文档。')
         if (window.parent !== window) {
-          window.parent.postMessage({ type: '@sibetlyf/dsh-knowledge/add-to-chat', ...payload }, '*')
+          window.parent.postMessage({
+            type: '@sibetlyf/dsh-knowledge/add-to-chat',
+            ...payload,
+            text: sendWhole ? body : payload.text,
+            whole: sendWhole,
+          }, '*')
         } else {
-          void navigator.clipboard?.writeText(payload.text).then(
-            () => showToast('选区已复制，可粘贴到 DSH 对话。'),
-            () => showToast('无法访问剪贴板，请手动复制选区。', 'error'),
+          void navigator.clipboard?.writeText(sendWhole ? body : payload.text).then(
+            () => showToast(sendWhole ? '整篇文档已复制。' : '选区已复制，可粘贴到 DSH 对话。'),
+            () => showToast('无法访问剪贴板，请手动复制。', 'error'),
           )
         }
       },
@@ -2447,7 +2450,10 @@ async function openLinkedFilePreview(doc) {
   renderShell()
   try {
     const name = fileNameOf(doc.sourcePath)
-    const blob = await binaryRequest(`docs/${encodeURIComponent(doc.id)}/file`, { responseType: 'blob' })
+    const [blob, runtime] = await Promise.all([
+      binaryRequest(`docs/${encodeURIComponent(doc.id)}/file`, { responseType: 'blob' }),
+      loadOpenFile(),
+    ])
     fileState.current = null
     fileState.univerFrameUrl = null
     fileState.univerEdit = null
@@ -2460,6 +2466,7 @@ async function openLinkedFilePreview(doc) {
         previewUrl: isOfficePreviewFile(name) ? `${API_BASE}/docs/${encodeURIComponent(doc.id)}/office-preview` : undefined,
       },
       blob,
+      runtime,
     }
     fileState.message = ''
   } catch (error) {
@@ -2837,11 +2844,12 @@ function renderFiles() {
         previewUrl: node.previewUrl ?? `${API_BASE}/notes/${encodeURIComponent(node.id)}/office-preview`,
       }, blob))
     } else {
-      window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(async () => {
         if (!previewHost.isConnected || fileState.notePreview === null) return
         previewHost.replaceChildren()
         try {
-          window.DshKnowledgeOpenFile.render({ container: previewHost, data: blob, name: node.name })
+          const buffer = await blob.arrayBuffer()
+          window.DshKnowledgeOpenFile.render({ container: previewHost, data: buffer, name: node.name })
         } catch (error) {
           previewHost.replaceChildren(renderFilePreviewCard(node, blob))
         }
@@ -2955,13 +2963,14 @@ function renderFiles() {
     } else if (isOfficePreviewFile(artifact.display)) {
       mountOfficeViewer(previewHost, artifact.display, fileState.artifactPreview.blob, () => renderFilePreviewCard({ name: artifact.display }, fileState.artifactPreview.blob, () => { fileState.artifactPreview = null; renderShell() }))
     } else {
-      window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(async () => {
         if (!previewHost.isConnected || fileState.artifactPreview === null) return
         previewHost.replaceChildren()
         try {
+          const buffer = await fileState.artifactPreview.blob.arrayBuffer()
           window.DshKnowledgeOpenFile.render({
             container: previewHost,
-            data: fileState.artifactPreview.blob,
+            data: buffer,
             name: artifact.display,
           })
         } catch (error) {
