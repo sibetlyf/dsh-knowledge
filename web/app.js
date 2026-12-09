@@ -2294,6 +2294,7 @@ async function openUniverDocument(node) {
 async function exportUniverEdit() {
   const edit = fileState.univerEdit
   if (edit === null) return showToast('还没有 Univer 草稿可导出', 'error')
+  if (!window.confirm('导出会覆盖原始 Office 文件，确认继续？')) return
   fileState.message = '正在导出回原文件…'
   renderShell()
   try {
