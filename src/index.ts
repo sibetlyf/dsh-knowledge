@@ -60,7 +60,7 @@ export { RemoteKnowledgeProvider, RemoteProviderError } from './remote-provider.
 export const name = 'dsh-knowledge'
 
 /** Extraction and native retrieval tools require the corresponding DSH host services. */
-export const inject = { required: ['llm', 'tools'], optional: ['univer'] }
+export const inject = ['llm', 'tools']
 
 /** Mount storage, hybrid retrieval, extraction, and the optional authenticated HTTP API. */
 export function apply(ctx: Context, config: KnowledgeConfig): void {
@@ -119,6 +119,16 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           timeoutMs: resolved.ocrTimeoutMs,
         },
       })
+  const resolveUniver = (): Parameters<typeof openUniverEditor>[0] | undefined => {
+    const context = ctx as unknown as { univer?: unknown; get?(name: string): unknown }
+    const direct = context.univer
+    if (direct !== undefined) return direct as Parameters<typeof openUniverEditor>[0]
+    try {
+      return context.get?.('univer') as Parameters<typeof openUniverEditor>[0] | undefined
+    } catch {
+      return undefined
+    }
+  }
   const gitSync = resolved.databasePath === undefined || resolved.databasePath === ':memory:' || resolved.gitSyncPath === undefined
     ? undefined
     : new GitSyncService({
@@ -607,12 +617,12 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             archive: (input: { groups: string[]; olderThanDays: number; limit?: number }) => managementProvider.archiveDocuments(input),
           } }),
           ...(managementProvider === undefined ? {} : { univerOpen: async (input: { documentId: string; name: string; source: string }) => {
-            const service = (ctx as unknown as { univer?: Parameters<typeof openUniverEditor>[0] }).univer
+            const service = resolveUniver()
             if (service === undefined) throw new Error('dsh-univer-office 未加载')
             return openUniverEditor(service, input.source, input.name)
           } }),
           ...(managementProvider === undefined ? {} : { univerExport: async (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => {
-            const service = (ctx as unknown as { univer?: Parameters<typeof exportUniverSource>[0] }).univer
+            const service = resolveUniver()
             if (service === undefined) throw new Error('dsh-univer-office 未加载')
             await exportUniverSource(service, { file: input.file, worktreeId: input.worktreeId, unitId: input.unitId, output: input.source })
             return { exported: true, output: input.source }
