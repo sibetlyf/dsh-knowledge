@@ -41,6 +41,10 @@ export interface Config {
   gitPushIntervalMinutes: number
   gitAuthorName: string
   gitAuthorEmail: string
+  wikiProvider: string
+  wikiModel: string
+  skillProvider: string
+  skillModel: string
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -93,6 +97,10 @@ export const Config: Schema<Config> = Schema.object({
   gitPushIntervalMinutes: Schema.number().min(5).max(1440).default(30),
   gitAuthorName: Schema.string().default('dsh-knowledge'),
   gitAuthorEmail: Schema.string().default('dsh-knowledge@localhost'),
+  wikiProvider: Schema.string().default(''),
+  wikiModel: Schema.string().default(''),
+  skillProvider: Schema.string().default(''),
+  skillModel: Schema.string().default(''),
   defaultScope: Schema.union(['project', 'global']).default('project'),
   autoRecallLimit: Schema.number().min(0).max(10).default(3),
   autoRecallMinScore: Schema.number().min(0).max(1).default(0.2),
@@ -134,6 +142,10 @@ export interface ResolvedConfig extends Config {
   gitPushIntervalMinutes: number
   gitAuthorName: string
   gitAuthorEmail: string
+  wikiProvider: string
+  wikiModel: string
+  skillProvider: string
+  skillModel: string
   defaultScope: 'project' | 'global'
   autoRecallLimit: number
   autoRecallMinScore: number
@@ -175,6 +187,10 @@ export function resolveConfig(config: Config): ResolvedConfig {
     gitPushIntervalMinutes: config.gitPushIntervalMinutes ?? 30,
     gitAuthorName: config.gitAuthorName ?? 'dsh-knowledge',
     gitAuthorEmail: config.gitAuthorEmail ?? 'dsh-knowledge@localhost',
+    wikiProvider: config.wikiProvider ?? '',
+    wikiModel: config.wikiModel ?? '',
+    skillProvider: config.skillProvider ?? '',
+    skillModel: config.skillModel ?? '',
     defaultScope: config.defaultScope ?? 'project',
     autoRecallLimit: config.autoRecallLimit ?? 3,
     autoRecallMinScore: config.autoRecallMinScore ?? 0.2,

@@ -1552,9 +1552,15 @@ async function buildWikiForBase() {
   renderShell()
   try {
     const baseId = wikiState.baseId || await resolveFileBaseId()
+    if (state.config === null) state.config = await api('config').catch(() => null)
+    const config = state.config?.effective || {}
     const result = await api('wiki/build', {
       method: 'POST',
-      body: { knowledgeBaseId: baseId, limit: 5 },
+      body: {
+        knowledgeBaseId: baseId,
+        limit: 5,
+        ...(config.wikiProvider && config.wikiModel ? { provider: config.wikiProvider, model: config.wikiModel } : {}),
+      },
     })
     wikiState.message = `已编译：${result.pages ?? 0} 页（${result.status ?? 'unknown'}）`
     await loadWiki()
@@ -2210,8 +2216,11 @@ async function generateSkillFromKnowledge() {
   const bases = Array.isArray(state.knowledgeBases) ? state.knowledgeBases.filter(base => base.status === 'active') : []
   if (bases.length === 0) return showToast('还没有知识库', 'error')
   const catalog = Array.isArray(state.modelCatalog) && state.modelCatalog.length > 0 ? state.modelCatalog : await loadModelCatalog()
-  const provider = catalog.find(item => Array.isArray(item.models) && item.models.length > 0)
-  const model = provider?.models?.[0]
+  if (state.config === null) state.config = await api('config').catch(() => null)
+  const config = state.config?.effective || {}
+  const configured = catalog.find(item => item.id === config.skillProvider)
+  const provider = configured ?? catalog.find(item => Array.isArray(item.models) && item.models.length > 0)
+  const model = config.skillModel && provider ? (provider.models || []).find(item => item.id === config.skillModel) ?? provider.models?.[0] : provider?.models?.[0]
   const base = bases[0]
   skillState.message = '正在从知识库生成技能候选…'
   renderShell()
@@ -3292,6 +3301,12 @@ function renderConfigPage() {
       configField('autoArchiveEnabled', '启用自动清理', 'boolean', effective.autoArchiveEnabled),
       configField('autoArchiveAfterDays', '早于多少天', 'number', effective.autoArchiveAfterDays),
       configField('autoArchiveGroups', '自动清理分组', 'array', effective.autoArchiveGroups),
+    ]),
+    configSection('Wiki 与技能模型', 'Wiki 编译和技能生成使用这两个路由；留空时回退到知识库 writeback 模型。', [
+      configField('wikiProvider', 'Wiki 模型提供方', 'string', effective.wikiProvider),
+      configField('wikiModel', 'Wiki 模型', 'string', effective.wikiModel),
+      configField('skillProvider', '技能模型提供方', 'string', effective.skillProvider),
+      configField('skillModel', '技能模型', 'string', effective.skillModel),
     ]),
     configSection('Git / Gitee', '把本地 Markdown 投影同步到 Git 仓库；Gitee 使用同一套 Git 协议。', [
       configField('gitRemoteUrl', '远端地址', 'string', effective.gitRemoteUrl),
