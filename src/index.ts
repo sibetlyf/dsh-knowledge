@@ -1,3 +1,4 @@
+import { exportUniverSource, openUniverEditor } from './univer-bridge.js'
 import { normalizeWritebackFrequency } from './service-settings.js'
 import { CloudSyncManager } from './cloud-sync.js'
 import { NoteVault } from './notes/vault.js'
@@ -57,7 +58,7 @@ export { RemoteKnowledgeProvider, RemoteProviderError } from './remote-provider.
 export const name = 'dsh-knowledge'
 
 /** Extraction and native retrieval tools require the corresponding DSH host services. */
-export const inject = ['llm', 'tools']
+export const inject = { required: ['llm', 'tools'], optional: ['univer'] }
 
 /** Mount storage, hybrid retrieval, extraction, and the optional authenticated HTTP API. */
 export function apply(ctx: Context, config: KnowledgeConfig): void {
@@ -558,6 +559,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(managementProvider === undefined ? {} : { documentCleanup: {
             preview: (input: { groups: string[]; olderThanDays: number }) => managementProvider.previewDocumentCleanup(input),
             archive: (input: { groups: string[]; olderThanDays: number; limit?: number }) => managementProvider.archiveDocuments(input),
+          } }),
+          ...(managementProvider === undefined ? {} : { univerOpen: async (input: { documentId: string; name: string; source: string }) => {
+            const service = (ctx as unknown as { univer?: Parameters<typeof openUniverEditor>[0] }).univer
+            if (service === undefined) throw new Error('dsh-univer-office 未加载')
+            return openUniverEditor(service, input.source, input.name)
+          } }),
+          ...(managementProvider === undefined ? {} : { univerExport: async (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => {
+            const service = (ctx as unknown as { univer?: Parameters<typeof exportUniverSource>[0] }).univer
+            if (service === undefined) throw new Error('dsh-univer-office 未加载')
+            await exportUniverSource(service, { file: input.file, worktreeId: input.worktreeId, unitId: input.unitId, output: input.source })
+            return { exported: true, output: input.source }
           } }),
           ...(managementProvider === undefined ? {} : { docLink: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => {
             const fuelRole = input.fuelRole === 'sop' || input.fuelRole === 'spec' || input.fuelRole === 'template' || input.fuelRole === 'postmortem' ? input.fuelRole : undefined

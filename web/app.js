@@ -216,7 +216,7 @@ const fileState = {
   documents: [], documentsTotal: 0, artifacts: [], artifactPreview: null, notePreview: null, current: null, text: '', version: 0, dirty: false,
   collab: { messages: [], busy: false, open: true }, collabInstruction: '', collabProvider: '', collabModel: '', collabSelection: '', baseId: '',
   fileQuery: '', kbId: '', fileDir: '', fileSub: '', message: '', instruction: '', proposal: null, loading: false, kbLoading: false, mode: 'preview',
-  cleanupOpen: false, cleanupDays: 30, cleanupGroups: [], cleanupPreview: null, cleanupBusy: false,
+  cleanupOpen: false, cleanupDays: 30, cleanupGroups: [], cleanupPreview: null, cleanupBusy: false, univerFrameUrl: null, univerEdit: null,
   blockNoteSource: '',
 }
 const wikiState = { baseId: 'default', pages: [], current: null, loading: false, message: '' }
@@ -1785,6 +1785,7 @@ async function openArtifactPreview(artifact) {
     ])
     fileState.notePreview = null
     fileState.artifactPreview = { artifact, blob, runtime }
+  fileState.univerFrameUrl = null
     fileState.message = ''
   } catch (error) {
     fileState.artifactPreview = null
@@ -1813,6 +1814,8 @@ async function openNoteFileInFiles(node) {
     await navigate('files')
     fileState.artifactPreview = null
     fileState.current = null
+    fileState.univerFrameUrl = null
+    fileState.univerEdit = null
     fileState.notePreview = { node, blob, runtime }
     fileState.message = ''
     renderShell()
@@ -2244,7 +2247,7 @@ function renderFileAiPanel(node) {
         type: 'button', class: 'collab-preset', onClick: () => askAssistantFile(node, label),
       }, label)),
       isOfficePreviewFile(node.name) ? element('button', {
-        type: 'button', class: 'collab-preset', onClick: () => askUniverToEdit(node),
+        type: 'button', class: 'collab-preset', onClick: () => { void openUniverDocument(node) },
       }, '用 Univer 编辑') : null),
     element('p', { class: 'empty-hint' }, '点击文件后可直接在右侧提问；AI 能读取这个文件的内容。'),
     element('div', { class: 'collab-compose' },
@@ -2269,6 +2272,45 @@ function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePrevi
       node.id ? actionButton('用 Univer 编辑', () => askUniverToEdit(node), 'ghost small') : null,
       actionButton('下载文件', () => downloadBlob(node.name, blob), node.previewUrl ? 'ghost small' : 'primary small'),
       actionButton('返回文件列表', onClose, 'ghost small')))
+}
+
+async function openUniverDocument(node) {
+  const documentId = node.docId ?? (String(node.id).startsWith('doc:') ? String(node.id).slice(4) : undefined)
+  if (documentId === undefined) return askUniverToEdit(node)
+  fileState.message = '正在把 Office 文件导入 Univer 草稿…'
+  renderShell()
+  try {
+    const result = await api(`docs/${encodeURIComponent(documentId)}/univer`, { method: 'POST', body: {} })
+    fileState.univerFrameUrl = result.url
+    fileState.univerEdit = { documentId, ...result }
+    fileState.message = 'Univer 编辑中；改完后点「导出回原文件」写回 PPTX/Word/Excel。'
+  } catch (error) {
+    fileState.message = error?.message || 'Univer 编辑启动失败'
+    showToast(fileState.message, 'error')
+  }
+  renderShell()
+}
+
+async function exportUniverEdit() {
+  const edit = fileState.univerEdit
+  if (edit === null) return showToast('还没有 Univer 草稿可导出', 'error')
+  fileState.message = '正在导出回原文件…'
+  renderShell()
+  try {
+    await api(`docs/${encodeURIComponent(edit.documentId)}/univer-export`, {
+      method: 'POST',
+      body: { file: edit.file, worktreeId: edit.worktreeId, unitId: edit.unitId },
+    })
+    showToast('已导出并写回原文件')
+    fileState.message = '已写回原文件；重新打开文件可查看新版本。'
+    fileState.univerFrameUrl = null
+    fileState.univerEdit = null
+    fileState.univerEdit = null
+  } catch (error) {
+    fileState.message = error?.message || '导出失败'
+    showToast(fileState.message, 'error')
+  }
+  renderShell()
 }
 
 function askUniverToEdit(node) {
@@ -2360,6 +2402,8 @@ async function openLinkedFilePreview(doc) {
     const name = fileNameOf(doc.sourcePath)
     const blob = await binaryRequest(`docs/${encodeURIComponent(doc.id)}/file`, { responseType: 'blob' })
     fileState.current = null
+    fileState.univerFrameUrl = null
+    fileState.univerEdit = null
     fileState.notePreview = {
       node: {
         id: `doc:${doc.id}`,
@@ -2716,7 +2760,9 @@ function renderFiles() {
     const { node, blob } = fileState.notePreview
     const officePreview = isOfficePreviewFile(node.name)
     const previewHost = element('div', { class: 'file-artifact-preview', 'data-note-file': node.id })
-    if (officePreview) {
+    if (fileState.univerFrameUrl) {
+      previewHost.append(element('iframe', { class: 'notes-inline-frame', src: fileState.univerFrameUrl, title: `${node.name} · Univer` }))
+    } else if (officePreview) {
       mountOfficeViewer(previewHost, node.name, blob, () => renderFilePreviewCard({
         ...node,
         previewUrl: node.previewUrl ?? `${API_BASE}/notes/${encodeURIComponent(node.id)}/office-preview`,
@@ -2737,7 +2783,7 @@ function renderFiles() {
         element('div', { class: 'wiki-toolbar-title' }, node.name),
         element('div', { class: 'wiki-toolbar-actions' },
           fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
-          officePreview ? actionButton('用 Univer 编辑', () => askUniverToEdit(node), 'ghost small') : null,
+          officePreview ? actionButton(fileState.univerFrameUrl ? '导出回原文件' : '用 Univer 编辑', () => { if (fileState.univerFrameUrl) void exportUniverEdit(); else void openUniverDocument(node) }, 'ghost small') : null,
           actionButton('下载', () => downloadBlob(node.name, blob), 'ghost small'),
           actionButton('返回文件列表', () => { fileState.notePreview = null; renderShell() }, 'ghost small'))),
       element('div', { class: 'files-layout' }, list,
@@ -2835,7 +2881,9 @@ function renderFiles() {
   if (fileState.artifactPreview !== null) {
     const artifact = fileState.artifactPreview.artifact
     const previewHost = element('div', { class: 'file-artifact-preview', 'data-artifact-id': artifact.id })
-    if (isOfficePreviewFile(artifact.display)) {
+    if (fileState.univerFrameUrl) {
+      previewHost.append(element('iframe', { class: 'notes-inline-frame', src: fileState.univerFrameUrl, title: `${artifact.display} · Univer` }))
+    } else if (isOfficePreviewFile(artifact.display)) {
       mountOfficeViewer(previewHost, artifact.display, fileState.artifactPreview.blob, () => renderFilePreviewCard({ name: artifact.display }, fileState.artifactPreview.blob, () => { fileState.artifactPreview = null; renderShell() }))
     } else {
       window.requestAnimationFrame(() => {
@@ -2857,6 +2905,7 @@ function renderFiles() {
         element('div', { class: 'wiki-toolbar-title' }, artifact.display),
         element('div', { class: 'wiki-toolbar-actions' },
           fileState.message ? element('span', { class: 'wiki-message' }, fileState.message) : null,
+          isOfficePreviewFile(artifact.display) ? actionButton(fileState.univerFrameUrl ? '导出回原文件' : '用 Univer 编辑', () => { if (fileState.univerFrameUrl) void exportUniverEdit(); else void openUniverDocument({ docId: artifact.id, name: artifact.display }) }, 'ghost small') : null,
           actionButton('关闭预览', () => { fileState.artifactPreview = null; renderShell() }, 'ghost small'))),
       element('div', { class: 'files-layout' }, list,
         element('section', { class: 'wiki-detail' },

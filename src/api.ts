@@ -71,6 +71,8 @@ export interface KnowledgeApiOptions {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
     archive(input: { groups: string[]; olderThanDays: number; limit?: number }): Promise<unknown>
   }
+  univerOpen?: (input: { documentId: string; name: string; source: string }) => Promise<unknown>
+  univerExport?: (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => Promise<unknown>
 }
 
 export function registerKnowledgeApi(
@@ -368,6 +370,27 @@ async function dispatch(
     await writeFile(temp, content.content, { mode: 0o600 })
     const pdf = await renderOfficePdf(temp, { cacheDir: options.officePreviewDir })
     return sendOpaqueFile(res, `${note.name}.pdf`, 'application/pdf', await readFile(pdf), false)
+  }
+  if (segments[0] === 'docs' && segments[2] === 'univer-export' && segments.length === 3 && method === 'POST' && options.univerExport !== undefined) {
+    requirePermission(actor.permissions, 'write')
+    const id = segments[1] as string
+    if (provider.linkedSourcePath === undefined) throw httpError(415, 'this document has no local Office source')
+    const source = await provider.linkedSourcePath(id)
+    if (source === undefined) throw httpError(404, 'this document has no linked local source')
+    const body = await readObject(req)
+    const file = requiredString(body.file, 'file')
+    const worktreeId = requiredString(body.worktreeId, 'worktreeId')
+    const unitId = requiredString(body.unitId, 'unitId')
+    return sendJson(res, 200, await options.univerExport({ documentId: id, source, file, worktreeId, unitId }))
+  }
+  if (segments[0] === 'docs' && segments[2] === 'univer' && segments.length === 3 && method === 'POST' && options.univerOpen !== undefined) {
+    requirePermission(actor.permissions, 'write')
+    const id = segments[1] as string
+    if (provider.linkedSourcePath === undefined) throw httpError(415, 'this document has no local Office source')
+    const source = await provider.linkedSourcePath(id)
+    if (source === undefined) throw httpError(404, 'this document has no linked local source')
+    const name = source.split(/[\\/]/u).pop() ?? id
+    return sendJson(res, 200, await options.univerOpen({ documentId: id, name, source }))
   }
   if (segments[0] === 'docs' && segments[2] === 'file' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
