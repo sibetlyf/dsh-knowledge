@@ -2143,7 +2143,11 @@ function renderCollabPanel() {
       fileState.collab.busy ? element('span', { class: 'collab-busy' }, '生成中…') : null),
     collabModelControls(),
     element('div', { class: 'collab-presets' }, COLLAB_PRESETS.map(([label, instruction]) =>
-      element('button', { type: 'button', class: 'collab-preset', onClick: () => { void sendCollabInstruction(instruction) } }, label))),
+      element('button', { type: 'button', class: 'collab-preset', onClick: () => { void sendCollabInstruction(instruction) } }, label)),
+      element('button', {
+        type: 'button', class: 'collab-preset',
+        onClick: () => askSideChat({ name: fileState.current?.title ?? '当前知识文档', docId: fileState.current?.id }, '围绕当前知识文档继续讨论'),
+      }, '侧边对话')),
     element('div', { class: 'collab-stream' }, messages.length === 0
       ? element('p', { class: 'empty-hint' }, '选中正文里的一段，点上面的快捷指令或直接输入要求。')
       : messages),
@@ -2240,6 +2244,20 @@ function askAssistantFile(node, instruction) {
   }
 }
 
+function askSideChat(node, instruction) {
+  const prompt = `${instruction}\n\n文件：${node.name}${node.docId ? `（知识文档 ${node.docId}）` : ''}`
+  if (window.parent !== window) {
+    window.parent.postMessage({
+      type: '@sibetlyf/dsh-knowledge/open-side-chat',
+      text: prompt,
+      title: node.name,
+      documentId: node.docId ?? node.id,
+    }, '*')
+  } else {
+    void navigator.clipboard?.writeText(prompt).then(() => showToast('已复制侧边对话请求'), () => showToast('无法访问剪贴板', 'error'))
+  }
+}
+
 function renderFileAiPanel(node) {
   const input = element('textarea', { class: 'collab-input', rows: '3', placeholder: '针对这个文件提问，或让 AI 修改后回写' })
   return element('aside', { class: 'collab-panel', 'aria-label': 'AI 协作' },
@@ -2248,6 +2266,9 @@ function renderFileAiPanel(node) {
       ['解释这个文件', '总结要点', '提取待办'].map(label => element('button', {
         type: 'button', class: 'collab-preset', onClick: () => askAssistantFile(node, label),
       }, label)),
+      element('button', {
+        type: 'button', class: 'collab-preset', onClick: () => askSideChat(node, '围绕这个文件和我继续讨论'),
+      }, '侧边对话'),
       isOfficePreviewFile(node.name) ? element('button', {
         type: 'button', class: 'collab-preset', onClick: () => { void openUniverDocument(node) },
       }, '用 Univer 编辑') : null),

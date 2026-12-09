@@ -768,6 +768,36 @@ function KnowledgeWorkspace({
         const navigation = client.get('uiWorkspace') as { openSession(id: string): void } | undefined
         if (navigation) { navigation.openSession(data.sessionId); activatePluginWorkspace('conversation') }
       }
+      if (data?.type === '@sibetlyf/dsh-knowledge/open-side-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
+        void (async () => {
+          const sessions = client.get('sessions') as {
+            fork?(options: { sessionId: string }): Promise<string>
+          } | undefined
+          if (sessionId === undefined || sessions?.fork === undefined) return
+          try {
+            const child = await sessions.fork({ sessionId })
+            const conversation = client.get('conversation') as {
+              input?: { for(scope: unknown): { setDraft(text: string): void } }
+            } | undefined
+            let attempts = 0
+            const seed = (): void => {
+              attempts += 1
+              const scope = (sessions as { scope?(id: string): unknown }).scope?.(child)
+              if (scope !== undefined && conversation?.input?.for !== undefined) {
+                try { conversation.input.for(scope).setDraft(data.text as string); return } catch {}
+              }
+              if (attempts < 40) globalThis.setTimeout(seed, 50)
+            }
+            globalThis.setTimeout(seed, 0)
+            const right = client.get('sidebarRight') as {
+              openResourceIn?(host: string, address: string): void
+            } | undefined
+            if (right?.openResourceIn !== undefined) {
+              right.openResourceIn(sessionId, `dsh-resource://sidechat/session/${encodeURIComponent(child)}`)
+            }
+          } catch { /* side chat stays optional; the normal assistant remains usable */ }
+        })()
+      }
       if (data?.type === '@sibetlyf/dsh-knowledge/add-to-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
         const quote = [
           `来自知识库文档《${typeof data.title === 'string' ? data.title : '未命名文档'}》的选区：`,
