@@ -2561,7 +2561,8 @@ async function manageFileDocument(doc) {
 }
 
 function fileSidebarDocument(doc) {
-  if (doc.sourcePath) {
+  const sourceName = doc.sourcePath ? fileNameOf(doc.sourcePath) : ''
+  if (doc.sourcePath && !/\.(md|markdown)$/iu.test(sourceName)) {
     return element('button', {
       type: 'button',
       class: 'wiki-list-item' + (fileState.notePreview?.node?.docId === doc.id ? ' is-active' : ''),
