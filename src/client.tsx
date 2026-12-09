@@ -96,6 +96,25 @@ export function apply(ctx: ClientContext): void {
       ),
     }), 'dsh-knowledge: native sidebar tab')
   })
+  // Native DSH right sidebar tab: the knowledge panel lives in the host's own
+  // right Sidebar instead of a custom overlay.
+  ctx.inject(['sidebarRight', 'sidebarRightTabs'], scoped => {
+    const tabs = (scoped as unknown as { sidebarRightTabs?: { register?(definition: unknown): () => void } }).sidebarRightTabs
+    if (tabs?.register === undefined) return
+    const id = `${PLUGIN_ID}:right-sidebar`
+    scoped.effect(() => tabs.register!({
+      id,
+      kind: 'knowledge',
+      keepMounted: true,
+      title: () => '知识库',
+    }), 'dsh-knowledge: native right sidebar type')
+    scoped.effect(() => scoped.slots.register({
+      name: 'sidebar.right.pane.tab',
+      key: id,
+    } as never, ((props: { scope?: { sessionId?: string }; sessionId?: string }) => (
+      <KnowledgeSidebarTab sessionId={props.scope?.sessionId ?? props.sessionId} />
+    )) as never))
+  })
   activity = createKnowledgeActivityController(ctx, {
     beforeOpen: () => { workspace.close(); if (!docked) activatePluginWorkspace(PLUGIN_ID) },
     openWorkspace: target => { if (target === undefined) workspace.open(); else workspace.openDocument(target) },
@@ -106,7 +125,12 @@ export function apply(ctx: ClientContext): void {
     name: 'sidebar.footer.action',
     id: 'knowledge',
     order: 21, // Immediately after the appearance entry (order 20).
-  }, props => <KnowledgeLauncher {...props} workspace={workspace} activity={activity!} docked={supportsDockedPanels(ctx)} />))
+  }, props => <KnowledgeLauncher {...props} workspace={workspace} activity={activity!} docked={supportsDockedPanels(ctx)} openNativeSidebar={() => {
+    const right = ctx.get('sidebarRight') as { openTab?(kind: string): void } | undefined
+    if (right?.openTab === undefined) return false
+    right.openTab('knowledge')
+    return true
+  }} />))
 
   // DSH 0.1.7 retired `settings.plugin.item`; `settings.plugins.tab` exists on
   // both host generations and hosts the same connection card as one tab.
@@ -628,7 +652,7 @@ function CloudSyncSettings() {
   </li>
 }
 
-function KnowledgeLauncher({ wide, useSessions, workspace, activity, docked }: SidebarActionProps & { workspace: KnowledgeWorkspaceController; activity: KnowledgeActivityController; docked: boolean }) {
+function KnowledgeLauncher({ wide, useSessions, workspace, activity, docked, openNativeSidebar }: SidebarActionProps & { workspace: KnowledgeWorkspaceController; activity: KnowledgeActivityController; docked: boolean; openNativeSidebar?: () => boolean }) {
   const [open, setOpen] = useState(workspace.isOpen())
   const currentSessionId = useSessions((state: SessionListState) => availableActivitySession(state, docked))
   const [activityOpen, setActivityOpen] = useState(currentSessionId === undefined ? false : activity.isOpen(currentSessionId))
@@ -650,7 +674,7 @@ function KnowledgeLauncher({ wide, useSessions, workspace, activity, docked }: S
       aria-label={open ? '返回对话' : '打开知识库工作区'}
       aria-pressed={open}
       title={open ? '返回对话' : '打开知识库工作区'}
-      onClick={() => workspace.toggle()}
+      onClick={() => { if (openNativeSidebar?.()) return; workspace.toggle() }}
     >
       <IconDataOutline16 size={wide ? 16 : 18} />
       {wide && <span>知识库</span>}
