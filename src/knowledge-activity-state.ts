@@ -27,7 +27,7 @@ export function availableActivitySession<K extends string>(state: {
 }
 
 export interface KnowledgeActivitySelection {
-  mode?: 'knowledge' | 'notes'
+  mode?: 'knowledge' | 'notes' | 'dag'
   knowledgeBaseId?: string | undefined
   documentId?: string | undefined
   noteFolderId?: string | null | undefined

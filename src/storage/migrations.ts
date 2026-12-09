@@ -10,7 +10,7 @@ type SqlRow = Record<string, unknown>
 /** Versioned upgrades preserve the provider's database and transaction boundaries. */
 export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): void {
   let version = Number((db.prepare('PRAGMA user_version').get() as SqlRow).user_version ?? 0)
-  if (version > 18) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
+  if (version > 19) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
   if (version === 0) db.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE knowledge_entries (
@@ -358,6 +358,106 @@ export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): vo
       throw error
     }
     version = 18
+  }
+
+  if (version <= 18) {
+    // v19：三位一体（先场景后专家 + 长期记忆 + 会话级 L0 冻结快照 + 会话知识调用链 DAG + Skill 血缘）
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const ts = nowIso()
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS knowledge_scenes (
+          id TEXT PRIMARY KEY,
+          expert_id TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          trigger_summary TEXT NOT NULL,
+          schema_md TEXT NOT NULL DEFAULT '',
+          aliases_json TEXT NOT NULL DEFAULT '[]',
+          cwd_patterns_json TEXT NOT NULL DEFAULT '[]',
+          tool_signals_json TEXT NOT NULL DEFAULT '[]',
+          l1_brief_md TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('proto','active','dormant','merged')),
+          pinned INTEGER NOT NULL DEFAULT 0,
+          hit_count INTEGER NOT NULL DEFAULT 0,
+          last_hit_at TEXT NOT NULL,
+          merged_into TEXT,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS memory_items (
+          id TEXT PRIMARY KEY,
+          scene_id TEXT NOT NULL DEFAULT 'scene:general',
+          kind TEXT NOT NULL CHECK(kind IN ('profile','preference','episodic','constraint')),
+          summary TEXT NOT NULL,
+          detail TEXT NOT NULL DEFAULT '',
+          confidence REAL NOT NULL DEFAULT 0.7,
+          hit_count INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','superseded','archived')),
+          superseded_by TEXT,
+          source_session_id TEXT,
+          last_used_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_items_scene_status ON memory_items(scene_id, status, kind, last_used_at DESC);
+
+        CREATE TABLE IF NOT EXISTS session_prompt_snapshots (
+          session_id TEXT PRIMARY KEY,
+          l0_text TEXT NOT NULL,
+          active_scenes_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS session_knowledge_dag_nodes (
+          session_id TEXT NOT NULL,
+          node_id TEXT NOT NULL,
+          turn INTEGER NOT NULL DEFAULT 1,
+          step INTEGER NOT NULL DEFAULT 1,
+          node_kind TEXT NOT NULL,
+          label TEXT NOT NULL,
+          ref_id TEXT,
+          meta_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (session_id, node_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_dag_nodes_session_time ON session_knowledge_dag_nodes(session_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS session_knowledge_dag_edges (
+          session_id TEXT NOT NULL,
+          from_node_id TEXT NOT NULL,
+          to_node_id TEXT NOT NULL,
+          relation TEXT NOT NULL,
+          turn INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (session_id, from_node_id, to_node_id, relation)
+        );
+
+        CREATE TABLE IF NOT EXISTS skill_source_links (
+          skill_name TEXT NOT NULL,
+          scene_id TEXT NOT NULL DEFAULT 'scene:general',
+          source_kind TEXT NOT NULL CHECK(source_kind IN ('entry','wiki','memory')),
+          source_id TEXT NOT NULL,
+          source_hash TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (skill_name, source_kind, source_id)
+        );
+      `)
+      db.prepare(`
+        INSERT OR IGNORE INTO knowledge_scenes (
+          id, expert_id, name, trigger_summary, schema_md, aliases_json,
+          cwd_patterns_json, tool_signals_json, l1_brief_md, status, pinned, hit_count, last_hit_at, updated_at
+        ) VALUES (
+          'scene:general', 'expert:general', '通用工作区',
+          '跨领域通用任务、未归类资料与临时探索的兜底场景',
+          '# 通用场景 Wiki 约定\n- 保持条目精炼，优先归类到已有领域场景\n- 标注来源文档与更新时间',
+          '[]', '[]', '[]', '', 'active', 1, 1, ?, ?
+        )
+      `).run(ts, ts)
+      db.exec('PRAGMA user_version = 19; COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    version = 19
   }
 }
 

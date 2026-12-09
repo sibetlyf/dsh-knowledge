@@ -758,6 +758,61 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
 
   if (resolved.extractionEnabled) {
     runtime.on('agent/turn-stopping', ({ agent, turn }) => {
+      // 1) Trinity 轻量会话后记忆捕获（非阻塞、不影响当前会话冻结的 L0 快照）
+      if (provider.trinity !== undefined) {
+        try {
+          const events = agent.session.snapshotEvents()
+          const userTexts: string[] = []
+          for (const ev of events) {
+            if (ev.type === 'message' || ev.type === 'user_message') {
+              const role = String(ev.data.role ?? '')
+              if (role === 'user' || ev.type === 'user_message') {
+                const rawText = typeof ev.data.text === 'string'
+                  ? ev.data.text
+                  : Array.isArray(ev.data.content)
+                    ? (ev.data.content as Array<{ text?: string }>).map(b => b.text ?? '').join('\n')
+                    : ''
+                if (rawText.trim()) userTexts.push(rawText.trim())
+              }
+            }
+          }
+          const latestUser = userTexts[userTexts.length - 1] ?? ''
+          if (latestUser.length >= 12) {
+            const matched = provider.trinity.matchScenes(latestUser, agent.session.header?.cwd, 1)[0]
+            const sceneId = matched?.id ?? 'scene:general'
+            const isConstraint = /(以后|永远|不要|必须|偏好|习惯|默认|请用|一律|禁止)/u.test(latestUser)
+            const summary = latestUser.replace(/\s+/gu, ' ').slice(0, 120)
+            const saved = provider.trinity.saveMemory({
+              sceneId,
+              kind: isConstraint ? 'constraint' : 'episodic',
+              summary,
+              detail: latestUser.slice(0, 800),
+              confidence: isConstraint ? 0.85 : 0.65,
+              sourceSessionId: agent.session.id,
+            })
+            const writeNodeId = `writeback:memory:${saved.item.id}`
+            provider.trinity.recordDagNode({
+              sessionId: agent.session.id,
+              nodeId: writeNodeId,
+              nodeKind: 'writeback',
+              label: `自动沉淀记忆: ${saved.item.summary.slice(0, 28)}`,
+              refId: saved.item.id,
+              meta: { kind: saved.item.kind, action: saved.action },
+              turn,
+            })
+            provider.trinity.recordDagEdge({
+              sessionId: agent.session.id,
+              fromNodeId: `turn:${agent.session.id}:${turn}`,
+              toNodeId: writeNodeId,
+              relation: 'writes_back',
+              turn,
+            })
+          }
+        } catch (error) {
+          runtime.logger.warn(`dsh-knowledge: post-turn memory capture failed open: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+
       const key = `${agent.session.id}:${turn}`
       let work: WritebackWork | undefined
       try {
@@ -778,6 +833,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       }
     })
     writebackQueue?.start()
+  }
+
+  if (managementProvider !== undefined) {
+    const sleepTimer = setInterval(() => {
+      try {
+        managementProvider.trinity.runSleepConsolidation()
+      } catch (error) {
+        runtime.logger.warn(`dsh-knowledge: sleep consolidation failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }, 30 * 60 * 1000)
+    sleepTimer.unref?.()
   }
 
   runtime.effect(() => async () => {

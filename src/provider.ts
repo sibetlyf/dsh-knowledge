@@ -156,4 +156,62 @@ export interface KnowledgeProvider {
 
   /** 读取单个 Wiki 页（可选能力） */
   getWikiPage?(slug: string, signal?: AbortSignal): Promise<WikiPageRecord | undefined>
+
+  /** Trinity 存储（场景/专家、记忆、会话 L0 快照、调用链 DAG），仅本地提供者具备 */
+  readonly trinity?: import('./trinity/store.js').TrinityStore
+  /** 会话级渐进式探索账本（防重复读/防重复搜），仅本地提供者具备 */
+  readonly ledger?: import('./trinity/exploration-ledger.js').SessionExplorationLedger
+  /** 激活指定场景/专家，返回 L1 紧凑简报并自动记录调用链 DAG */
+  activateExpert?(input: {
+    sceneIdOrAlias: string
+    sessionId?: string
+    turn?: number
+  }, signal?: AbortSignal): Promise<{
+    sceneId: string
+    sceneName: string
+    expertId: string
+    expertName: string
+    brief: string
+    memoryCount: number
+    wikiCount: number
+    docCount: number
+    skillCount: number
+  }>
+  /** 计算 Obsidian 风格的 Wiki 图谱（含双向链接、反链、孤立页、目录树） */
+  buildObsidianWikiGraph?(kbId?: string, signal?: AbortSignal): Promise<ObsidianWikiGraph>
+  /** 将对话中的高价值综合回答直接归档为 Wiki 页面 */
+  archiveWikiAnswer?(input: {
+    kbId?: string
+    title: string
+    summary?: string
+    contentMd: string
+    tags?: string[]
+    sessionId?: string
+    turn?: number
+  }, signal?: AbortSignal): Promise<{ slug: string; title: string; kbId: string }>
+}
+
+export interface ObsidianWikiNode {
+  slug: string
+  kbId: string
+  kbName: string
+  title: string
+  summary: string
+  status: string
+  updatedAt: string
+  tags: string[]
+  sceneId?: string
+  outLinks: string[]
+  inLinks: string[]
+  degree: number
+  orphan: boolean
+  citations: Array<Record<string, unknown>>
+}
+
+export interface ObsidianWikiGraph {
+  nodes: ObsidianWikiNode[]
+  edges: Array<{ source: string; target: string; kind: 'wikilink' | 'unresolved' }>
+  orphans: string[]
+  unresolved: Array<{ source: string; target: string }>
+  folders: Array<{ kbId: string; kbName: string; count: number; slugs: string[] }>
 }

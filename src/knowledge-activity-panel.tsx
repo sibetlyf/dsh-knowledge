@@ -23,6 +23,7 @@ import type { KnowledgeActivityController } from './knowledge-activity-controlle
 import { KnowledgeActivityNotes } from './knowledge-activity-notes.js'
 import { KnowledgeActivityMarkdown } from './knowledge-activity-markdown.js'
 import { KnowledgeActivityScope } from './knowledge-activity-scope.js'
+import { KnowledgeActivityDag } from './knowledge-activity-dag.js'
 import { LatestRequest } from './latest-request.js'
 import { renderMarkdown } from './web-markdown-preview.js'
 import { compareNames } from './collation.js'
@@ -35,7 +36,7 @@ export function KnowledgeActivityPanel(
   const sessionId = String(props.sessionId)
   const projectId = props.useSessions((state: SessionListState) => state.byId[props.sessionId]?.cwd)
   const initial = props.controller.selection(sessionId)
-  const [mode, setMode] = useState<'knowledge' | 'notes'>(initial.mode ?? 'knowledge')
+  const [mode, setMode] = useState<'knowledge' | 'notes' | 'dag'>(initial.mode ?? 'knowledge')
   const [mounts, setMounts] = useState<ResolvedKnowledgeMount[]>([])
   const [selectedBaseId, setSelectedBaseId] = useState(initial.knowledgeBaseId)
   const [selectedDocumentId, setSelectedDocumentId] = useState(initial.documentId)
@@ -195,7 +196,7 @@ export function KnowledgeActivityPanel(
       })
   }
 
-  const selectMode = (nextMode: 'knowledge' | 'notes'): void => {
+  const selectMode = (nextMode: 'knowledge' | 'notes' | 'dag'): void => {
     setMode(nextMode)
     props.controller.select(sessionId, { ...props.controller.selection(sessionId), mode: nextMode })
   }
@@ -215,9 +216,12 @@ export function KnowledgeActivityPanel(
     <nav className="dsh-knowledge-activity-tabs" aria-label="知识库内容类型">
       <button type="button" className={mode === 'knowledge' ? 'is-active' : ''} aria-pressed={mode === 'knowledge'} onClick={() => selectMode('knowledge')}><IconDatabaseOutline16 size={15} />知识文档</button>
       <button type="button" className={mode === 'notes' ? 'is-active' : ''} aria-pressed={mode === 'notes'} onClick={() => selectMode('notes')}><IconDataOutline16 size={15} />笔记文档</button>
+      <button type="button" className={mode === 'dag' ? 'is-active' : ''} aria-pressed={mode === 'dag'} onClick={() => selectMode('dag')}>调用链 DAG</button>
     </nav>
 
-    {mode === 'notes'
+    {mode === 'dag'
+      ? <KnowledgeActivityDag sessionId={sessionId} />
+      : mode === 'notes'
       ? <KnowledgeActivityNotes sessionId={sessionId} projectId={projectId} controller={props.controller} />
       : selectedDocumentId === undefined
       ? <div className="dsh-knowledge-activity-browser">

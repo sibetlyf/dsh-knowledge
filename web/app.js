@@ -98,6 +98,10 @@ let createWritebackWorkspace
 let createWorklogWorkspace
 let createRecallWorkspace
 let recallWorkspace
+let createObsidianWikiWorkspace
+let obsidianWikiWorkspace
+let createSessionDagWorkspace
+let sessionDagWorkspace
 let createRetrievalIndexStatus
 let retrievalIndexStatus
 let citationNavigation
@@ -460,6 +464,8 @@ async function navigate(view) {
     if (view === 'writeback') ({ createWritebackWorkspace } = await resources.module('writeback-workspace'))
     if (view === 'worklog' || view === 'calendar') ({ createWorklogWorkspace } = await resources.module('worklog-workspace'))
     if (view === 'recall') ({ createRecallWorkspace } = await resources.module('recall-workspace'))
+    if (view === 'wiki') ({ createObsidianWikiWorkspace } = await resources.module('obsidian-wiki'))
+    if (view === 'dag') ({ createSessionDagWorkspace } = await resources.module('session-dag'))
     if (view === 'entries' && pendingCitation !== null) {
       citationNavigation = await resources.module('citation-navigation')
       const ref = await citationNavigation.resolveCitation(pendingCitation, controller.signal)
@@ -1289,11 +1295,12 @@ function renderShell() {
     calendar: ['日历', '记录每天的目标与时间安排，跟进完成进度'],
     files: ['文件', '预览、下载并在宿主 Univer 中编辑文件，保存新版本'],
     skills: ['技能', '审核、提升、回滚并投影由 Wiki 生成的技能'],
-    wiki: ['Wiki', '按知识文档编译 Wiki 页面，生成可审核的条目'],
+    wiki: ['Wiki 百科', 'Obsidian 风格三栏双向链接 Wiki Vault 与关系图谱'],
+    dag: ['调用链 DAG', '查看每次会话触发的场景、专家、记忆、Wiki 与工具调用链，并治理场景记忆'],
     tokens: ['访问管理', '管理其他客户端连接中央知识库的权限'],
   }
   const [title, subtitle] = titles[state.view] ?? ['知识库', '知识工作区']
-  const viewIndexes = { overview: '00', notes: '01', shares: '02', entries: '03', recall: '04', candidates: '05', writeback: '06', bases: '07', calendar: '08', worklog: '09', files: '10', skills: '11', wiki: '12', tokens: '13', settings: '14' }
+  const viewIndexes = { overview: '00', notes: '01', shares: '02', entries: '03', recall: '04', candidates: '05', writeback: '06', bases: '07', calendar: '08', worklog: '09', files: '10', skills: '11', wiki: '12', dag: '13', tokens: '14', settings: '15' }
   const nextShell = element('div', {
     class: 'app-shell', 'data-menu-open': String(state.menuOpen),
     'data-view': state.view, 'data-loading': String(state.loading),
@@ -1496,7 +1503,7 @@ function renderSidebar() {
   const pending = state.candidateCounts?.pending
   const navGroups = [
     ['个人', [['notes', '个人文件'], ['shares', '分享']]],
-    ['知识', [['files', '文件'], ['skills', '技能'], ['wiki', 'Wiki'], ['recall', '召回'], ['candidates', '待审核'], ['writeback', '回写'], ['bases', '知识库']]],
+    ['知识', [['files', '文件'], ['skills', '技能'], ['wiki', 'Wiki'], ['dag', '调用链 DAG'], ['recall', '召回'], ['candidates', '待审核'], ['writeback', '回写'], ['bases', '知识库']]],
     ['设置', [['settings', '插件配置']]],
     ['工作', [['calendar', '日历'], ['worklog', '日报']]],
     ['连接', [['tokens', '访问管理']].filter(([id]) => id !== 'tokens' || !state.service.remote)],
@@ -3120,7 +3127,22 @@ function renderCurrentView() {
   }
   if (state.view === 'skills') return renderSkills()
   if (state.view === 'files') return renderFiles()
-  if (state.view === 'wiki') return renderWiki()
+  if (state.view === 'wiki') {
+    if (createObsidianWikiWorkspace) {
+      obsidianWikiWorkspace = createObsidianWikiWorkspace({
+        api,
+        element,
+        actionButton,
+        onBuildWiki: () => buildWikiForBase(),
+      })
+      return obsidianWikiWorkspace.root
+    }
+    return renderWiki()
+  }
+  if (state.view === 'dag' && createSessionDagWorkspace) {
+    sessionDagWorkspace = createSessionDagWorkspace({ api, element, actionButton })
+    return sessionDagWorkspace.root
+  }
   if (state.view === 'overview') return renderOverview()
   if (state.view === 'bases') return renderKnowledgeBases()
   if (state.view === 'settings') return renderConfigPage()

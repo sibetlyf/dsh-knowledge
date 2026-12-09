@@ -8,6 +8,7 @@ import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
 import { handleSkillsHttp } from './skills/http.js'
 import { handleDocsHttp } from './documents/http.js'
+import { handleTrinityHttp } from './trinity/http.js'
 import { listArtifacts, readArtifactBytes, replaceArtifactBytes } from './artifacts/http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
@@ -96,6 +97,10 @@ export function registerKnowledgeApi(
       try {
         await dispatch(provider, prefix, options, req, res)
       } catch (error) {
+        const status = statusOf(error)
+        if (status >= 500) {
+          ctx.logger.error(`dsh-knowledge API ${req.method ?? 'GET'} ${req.url ?? ''} failed (${status}): ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+        }
         sendError(res, error)
       }
     },
@@ -120,7 +125,7 @@ async function dispatch(
   const method = req.method ?? 'GET'
 
   if (method === 'GET' && segments[0] === 'health') {
-    return sendJson(res, 200, { ok: true, service: 'dsh-knowledge', schemaVersion: 15 })
+    return sendJson(res, 200, { ok: true, service: 'dsh-knowledge', schemaVersion: 19 })
   }
 
   if (segments[0] === 'shared') {
@@ -281,6 +286,12 @@ async function dispatch(
   }
 
   const actor = options.authMode === 'same-origin' ? authenticateSameOrigin(req) : authenticateBearer(provider, req)
+
+  if (segments[0] === 'trinity') {
+    requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
+    const result = await handleTrinityHttp(provider, method, segments, url.searchParams, () => readObject(req))
+    return sendJson(res, result.status, result.body)
+  }
 
   if (segments[0] === 'cloud-sync' && options.cloudSync !== undefined) {
     requirePermission(actor.permissions, 'admin')
@@ -1747,9 +1758,11 @@ function sendOpaqueFile(
 
 function sendError(res: ServerResponse, error: unknown): void {
   const status = statusOf(error)
+  const code = codeOf(error)
   const message = error instanceof Error ? error.message : 'internal knowledge API error'
   if (status >= 500) console.error('[dsh-knowledge] internal API failure:', error)
-  sendJson(res, status, { error: status >= 500 ? 'internal knowledge API error' : message, code: codeOf(error),
+  const exposeMessage = status < 500 || (status >= 501 && status <= 503 && code.startsWith('HTTP_'))
+  sendJson(res, status, { error: exposeMessage ? message : 'internal knowledge API error', code,
     ...(isRecord(error) && error.code === 'PRIVATE_SHARE_CONFIRMATION_REQUIRED' && typeof error.origin === 'string' ? { origin: error.origin } : {}),
   })
 }

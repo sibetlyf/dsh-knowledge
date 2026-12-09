@@ -20,9 +20,11 @@ import {
 } from './runtime.js'
 
 /**
- * Sanitize prior plugin surface messages, then perform bounded first-step
- * retrieval for the current direct user request. The injected recall snapshot
- * is discarded from later model steps and never becomes write-back evidence.
+ * Append-Only L1 召回（零 Prompt Cache 破坏）：
+ * - 仅在 turn === 1 && step === 1 且当前消息流中尚未注入过召回消息时触发；
+ * - 绝不在 step >= 2 时删除历史召回消息，确保前序消息字节不变，最大化命中 KV Cache；
+ * - 先通过 Trinity 场景路由器匹配场景并激活 L1 专家简报，再按需补充 Wiki 与知识库检索命中；
+ * - 全程记录调用链 DAG（session -> turn -> scene -> expert -> memory/wiki/document）。
  */
 export function registerKnowledgeRecall(
   ctx: RuntimeContextLike,
@@ -33,54 +35,112 @@ export function registerKnowledgeRecall(
   return ctx.on('agent/pre-step', async (payload, next): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind !== 'enter') return decision
-    const messages = decision.messages.filter(message => !isKnowledgeSurfaceMessage(message))
-    const sanitized: PreStepDecision = messages.length === decision.messages.length
-      ? decision
-      : { kind: 'enter', messages }
-    if (config.autoRecallLimit === 0) return sanitized
-    const query = automaticRecallQuery(payload, sanitized)
-    if (!shouldRecall(query)) return sanitized
+    if (config.autoRecallLimit === 0) return decision
+    // Append-Only 原则：只在第 1 轮第 1 步且尚未注入过知识召回时追加，绝不删改已有前缀消息
+    if (payload.step !== 1 || payload.turn > 1) return decision
+    if (decision.messages.some(message => isKnowledgeSurfaceMessage(message))) return decision
+
+    const query = automaticRecallQuery(payload, decision)
+    if (!shouldRecall(query)) return decision
+    const sessionId = payload.agent.session.id
+    const cwd = payload.agent.session.header?.cwd
     const recordUsage = usageRecorder(provider, payload.agent, payload.turn)
     try {
-      const mounts = await resolveRecallMounts(provider, payload.agent, payload.signal)
-      if (mounts.length === 0) return sanitized
-      const wiki = await automaticWikiRecall(
-        provider,
-        query,
-        mounts.map(mount => mount.knowledgeBaseId),
-        Math.min(1_200, config.recallMaxChars),
-        payload.signal,
-      )
-      const remaining = Math.max(0, config.recallMaxChars - wiki.text.length)
-      let rawText = ''
-      const included: string[] = []
-      if (remaining > 0 && wiki.topScore < 0.75) {
-        const searched = await searchMountedKnowledge(
-          provider,
-          payload.agent,
-          mounts,
-          query,
-          Math.min(config.autoRecallLimit * 3, 20),
-          codec,
-          payload.signal,
-        )
-        const hits = selectAutomaticRecallHits(searched, config.autoRecallLimit, config.autoRecallMinScore)
-        rawText = formatAutomaticRecall(hits, remaining, included)
+      const sections: string[] = []
+      let usedChars = 0
+
+      // 1) 场景优先 → 激活 L1 专家简报（含该场景记忆、约束、相关 Wiki 摘要、关联文档、活跃技能）
+      if (provider.trinity !== undefined && provider.activateExpert !== undefined) {
+        const matchedScenes = provider.trinity.matchScenes(query, cwd, 2)
+        for (const scene of matchedScenes) {
+          if (usedChars >= Math.floor(config.recallMaxChars * 0.55)) break
+          const activated = await provider.activateExpert(
+            { sceneIdOrAlias: scene.id, sessionId, turn: payload.turn },
+            payload.signal,
+          )
+          const hasUsefulContent = activated.memoryCount > 0 || activated.wikiCount > 0 || activated.docCount > 0 || activated.skillCount > 0
+          if (hasUsefulContent || scene.id !== 'scene:general') {
+            sections.push(activated.brief)
+            usedChars += activated.brief.length
+          }
+        }
       }
-      const text = [wiki.text, rawText].filter(Boolean).join('\n\n')
-      if (text.length === 0) return sanitized
-      recordUsage('auto', included)
-      return { kind: 'enter', messages: [...messages, createRecallMessage(text)] }
+
+      // 2) 挂载知识库的 Wiki 与混合检索补充
+      const mounts = await resolveRecallMounts(provider, payload.agent, payload.signal)
+      const included: string[] = []
+      if (mounts.length > 0) {
+        const remainingForWiki = Math.max(0, Math.min(1_200, config.recallMaxChars - usedChars))
+        const wiki = remainingForWiki > 120
+          ? await automaticWikiRecall(
+              provider,
+              query,
+              mounts.map(mount => mount.knowledgeBaseId),
+              remainingForWiki,
+              payload.signal,
+            )
+          : { text: '', topScore: 0, slugs: [] as Array<{ slug: string; title: string; score: number }> }
+        if (wiki.text) {
+          sections.push(wiki.text)
+          usedChars += wiki.text.length
+        }
+
+        const remaining = Math.max(0, config.recallMaxChars - usedChars)
+        if (remaining > 120 && wiki.topScore < 0.75) {
+          const searched = await searchMountedKnowledge(
+            provider,
+            payload.agent,
+            mounts,
+            query,
+            Math.min(config.autoRecallLimit * 3, 20),
+            codec,
+            payload.signal,
+          )
+          const hits = selectAutomaticRecallHits(searched, config.autoRecallLimit, config.autoRecallMinScore)
+          const rawText = formatAutomaticRecall(hits, remaining, included)
+          if (rawText) sections.push(rawText)
+
+          // 将直接命中的知识条目补充记录到 Session DAG
+          if (provider.trinity !== undefined && hits.length > 0) {
+            const turnNodeId = `turn:${sessionId}:${payload.turn}`
+            provider.trinity.recordDagNode({ sessionId, nodeId: `session:${sessionId}`, nodeKind: 'session', label: `会话 ${sessionId.slice(0, 8)}`, turn: payload.turn })
+            provider.trinity.recordDagNode({ sessionId, nodeId: turnNodeId, nodeKind: 'turn', label: `第 ${payload.turn} 轮`, turn: payload.turn })
+            provider.trinity.recordDagEdge({ sessionId, fromNodeId: `session:${sessionId}`, toNodeId: turnNodeId, relation: 'triggers', turn: payload.turn })
+            for (const hit of hits.slice(0, 5)) {
+              const docNodeId = `doc:${hit.entry.id}`
+              provider.trinity.recordDagNode({
+                sessionId,
+                nodeId: docNodeId,
+                nodeKind: 'document',
+                label: hit.entry.title,
+                refId: hit.entry.id,
+                meta: { score: hit.score },
+                turn: payload.turn,
+              })
+              provider.trinity.recordDagEdge({ sessionId, fromNodeId: turnNodeId, toNodeId: docNodeId, relation: 'recalls', turn: payload.turn })
+            }
+          }
+        }
+      }
+
+      const text = sections.filter(Boolean).join('\n\n')
+      if (text.length === 0) return decision
+      if (included.length > 0) recordUsage('auto', included)
+      return { kind: 'enter', messages: [...decision.messages, createRecallMessage(text)] }
     } catch (error) {
       if (!payload.signal.aborted) {
         ctx.logger.warn(`dsh-knowledge: automatic recall failed open: ${error instanceof Error ? error.message : String(error)}`)
       }
-      return sanitized
+      return decision
     }
   })
 }
 
-/** Add a bounded, per-agent knowledge map through DSH's official prompt assembly waterfall. */
+/**
+ * 通过 DSH 官方 `system-prompt/assemble` 注入 L0 场景路由器与知识库目录。
+ * 同一 sessionId 首次生成后字节级冻结在 SQLite (`session_prompt_snapshots`)，
+ * 整个会话期间绝不变化，保证 Prompt Cache (KV Cache) 100% 命中。
+ */
 export function registerKnowledgeCatalog(
   ctx: RuntimeContextLike,
   provider: KnowledgeProvider,
@@ -94,7 +154,11 @@ export function registerKnowledgeCatalog(
         resolveKnowledgeMounts(provider, context.agent, context.signal),
         provider.getSettings(context.signal),
       ])
-      const text = formatMountCatalog(mounts, Math.min(config.recallMaxChars, 6000), settings.writebackPolicy)
+      const baseCatalog = formatMountCatalog(mounts, Math.min(config.recallMaxChars, 6000), settings.writebackPolicy)
+      const sessionId = context.agent.session.id
+      const text = provider.trinity !== undefined
+        ? provider.trinity.getOrFreezeSessionL0(sessionId, baseCatalog)
+        : baseCatalog
       if (text.length === 0) return transformed
       return {
         ...transformed,

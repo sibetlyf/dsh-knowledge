@@ -49,6 +49,15 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, provider: Kno
     return sendJson(res, 200, await readCitation(provider, url.searchParams.get('citation') || '', sessionId, mentions.sourceKey))
   }
 
+  // 会话知识调用链 DAG（供 DSH 原生 React 侧栏展示）
+  if (segments[0] === 'dag' && segments.length === 1) {
+    if (!provider.trinity) {
+      return sendJson(res, 200, { sessionId, nodes: [], edges: [], supported: false })
+    }
+    const dag = provider.trinity.getSessionDag(sessionId)
+    return sendJson(res, 200, { ...dag, supported: true })
+  }
+
   if (segments[0] === 'note-mentions' && mentions) {
     const sourceKey = mentions.sourceKey()
     if (segments.length === 1) {

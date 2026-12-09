@@ -10,6 +10,44 @@ export interface KnowledgeActivityNoteContent {
   content: string
 }
 
+export interface ActivityDagNode {
+  sessionId: string
+  nodeId: string
+  turn: number
+  step: number
+  nodeKind: string
+  label: string
+  refId?: string
+  meta?: Record<string, unknown>
+  createdAt: string
+}
+
+export interface ActivityDagEdge {
+  sessionId: string
+  fromNodeId: string
+  toNodeId: string
+  relation: string
+  turn: number
+  createdAt: string
+}
+
+export interface ActivitySessionDag {
+  sessionId: string
+  supported: boolean
+  nodes: ActivityDagNode[]
+  edges: ActivityDagEdge[]
+  summary?: {
+    nodeCount: number
+    edgeCount: number
+    scenes: string[]
+    experts: string[]
+    memories: number
+    wikis: number
+    documents: number
+    skills: number
+  }
+}
+
 const API_PREFIX = '/knowledge-control/v1/activity'
 const CLIENT_HEADER = 'conversation-web'
 
@@ -85,6 +123,18 @@ export async function loadKnowledgeDocument(input: {
   const value = await request(`documents/${encodeURIComponent(input.id)}?${params}`, input.signal)
   if (!isDocument(value)) throw new Error('知识文档接口返回了无效数据。')
   return value
+}
+
+export async function loadSessionKnowledgeDag(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<ActivitySessionDag> {
+  const params = new URLSearchParams({ sessionId })
+  const value = await request(`dag?${params}`, signal)
+  if (!isRecord(value) || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
+    throw new Error('会话调用链 DAG 接口返回了无效数据。')
+  }
+  return value as unknown as ActivitySessionDag
 }
 
 async function request(path: string, signal?: AbortSignal): Promise<unknown> {

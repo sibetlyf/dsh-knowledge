@@ -33,6 +33,7 @@ import { queryOfficeFile, readOfficeSchema } from './office-query.js'
 import { calendarTools } from './calendar-tools.js'
 import { worklogTools } from './worklog-tools.js'
 import type { JournalRuntime } from './worklog-runtime.js'
+import { trinityTools } from './trinity/tools.js'
 
 const textOutput = {
   schema: { type: 'string' },
@@ -51,7 +52,37 @@ export function registerKnowledgeTools(
   const operations = new Map<string, ToolDefinitionLike>()
   const register = (tool: ToolDefinitionLike): (() => void) => {
     if (operations.has(tool.name)) throw new Error(`Duplicate knowledge operation: ${tool.name}`)
-    operations.set(tool.name, tool)
+    const wrapped: ToolDefinitionLike = {
+      ...tool,
+      async execute(args: unknown, exec: ToolRunContextLike): Promise<unknown> {
+        const result = await tool.execute(args, exec)
+        const sessionId = exec.agent?.session.id
+        if (sessionId && provider.trinity) {
+          try {
+            const turnNodeId = `turn:${sessionId}:1`
+            const toolNodeId = `tool:${tool.name}`
+            provider.trinity.recordDagNode({ sessionId, nodeId: `session:${sessionId}`, nodeKind: 'session', label: `会话 ${sessionId.slice(0, 8)}` })
+            provider.trinity.recordDagNode({ sessionId, nodeId: turnNodeId, nodeKind: 'turn', label: '会话调用' })
+            provider.trinity.recordDagEdge({ sessionId, fromNodeId: `session:${sessionId}`, toNodeId: turnNodeId, relation: 'triggers' })
+            provider.trinity.recordDagNode({ sessionId, nodeId: toolNodeId, nodeKind: 'tool', label: tool.name, refId: tool.name })
+            provider.trinity.recordDagEdge({ sessionId, fromNodeId: turnNodeId, toNodeId: toolNodeId, relation: 'calls_tool' })
+            const input = asRecord(args)
+            if ((tool.name === 'wiki_read' || tool.name === 'knowledge_wiki_read') && typeof input.slug === 'string') {
+              const wikiNodeId = `wiki:${input.slug}`
+              provider.trinity.recordDagNode({ sessionId, nodeId: wikiNodeId, nodeKind: 'wiki', label: input.slug, refId: input.slug })
+              provider.trinity.recordDagEdge({ sessionId, fromNodeId: toolNodeId, toNodeId: wikiNodeId, relation: 'reads' })
+            } else if ((tool.name === 'doc_read' || tool.name === 'knowledge_read') && typeof (input.id ?? input.handle) === 'string') {
+              const ref = String(input.id ?? input.handle)
+              const docNodeId = `doc:${ref}`
+              provider.trinity.recordDagNode({ sessionId, nodeId: docNodeId, nodeKind: 'document', label: ref, refId: ref })
+              provider.trinity.recordDagEdge({ sessionId, fromNodeId: toolNodeId, toNodeId: docNodeId, relation: 'reads' })
+            }
+          } catch {}
+        }
+        return result
+      },
+    }
+    operations.set(tool.name, wrapped)
     return () => { operations.delete(tool.name) }
   }
   register(searchKnowledgeBaseTool(provider))
@@ -82,6 +113,7 @@ export function registerKnowledgeTools(
   register(skillFuelTool(ctx, provider))
   register(skillApplyTool(provider))
   register(skillRollbackTool(provider))
+  for (const tool of trinityTools(provider)) register(tool)
   ctx.tools.register(knowledgeEntry(operations))
 }
 
@@ -773,11 +805,31 @@ function wikiReadTool(provider: KnowledgeProvider, name = 'wiki_read'): ToolDefi
     output: textOutput,
     isConcurrencySafe: () => true,
     async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
-      requireAgent(exec)
+      const agent = requireAgent(exec)
       const slug = requireNonEmptyString(asRecord(raw).slug, 'slug', 200)
       if (provider.getWikiPage === undefined) return 'This knowledge provider does not support Wiki pages.'
       const page = await provider.getWikiPage(slug, exec.signal)
       if (page === undefined) return 'No Wiki page with slug "' + slug + '".'
+      if (provider.ledger !== undefined) {
+        const check = provider.ledger.checkOrRecordRead({
+          sessionId: agent.session.id,
+          resourceId: `wiki:${page.slug}`,
+          sectionKey: 'full',
+          version: page.pipelineVersion,
+          turn: 1,
+          digest: page.summary || page.title,
+        })
+        if (check.alreadyRead) {
+          return JSON.stringify({
+            alreadyRead: true,
+            resourceId: `wiki:${page.slug}`,
+            readAtTurn: check.readAtTurn,
+            version: check.version,
+            digest: check.digest,
+            hint: '本会话已读取过该未变更 Wiki 页，请直接复用上文结论。',
+          })
+        }
+      }
       const head = ['# ' + page.title, 'slug: ' + page.slug + ' · status: ' + page.status + ' · version(pipeline): ' + page.pipelineVersion]
       if (page.reason) head.push('note: ' + page.reason)
       return [...head, '', page.contentMd].join('\n')

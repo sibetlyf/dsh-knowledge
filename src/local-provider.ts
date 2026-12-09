@@ -86,6 +86,9 @@ import { compareNames } from './collation.js'
 import { decodePageCursor, encodePageCursor } from './page-cursor.js'
 import { RecallRankingStore, type RecallUsage, validateUsage } from './recall-ranking.js'
 import { RetrievalIndex } from './retrieval-index.js'
+import { TrinityStore } from './trinity/store.js'
+import { SessionExplorationLedger } from './trinity/exploration-ledger.js'
+import type { ObsidianWikiGraph, ObsidianWikiNode } from './provider.js'
 
 type SqlRow = Record<string, unknown>
 
@@ -107,6 +110,8 @@ const EXTRACTION_LEASE_MS = 15 * 60 * 1000
 export class LocalKnowledgeProvider implements KnowledgeProvider {
   readonly recallRanking: RecallRankingStore
   readonly retrievalIndex: RetrievalIndex
+  readonly trinity: TrinityStore
+  readonly ledger: SessionExplorationLedger
 
   async recordRecallIncident(id: string, value: import('./recall-ranking.js').FrictionInput, signal?: AbortSignal): Promise<{ id: string }> {
     signal?.throwIfAborted()
@@ -137,6 +142,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     migrateKnowledgeDatabase(this.db, this.notes)
     this.recallRanking = new RecallRankingStore(this.db)
     this.retrievalIndex = new RetrievalIndex(this.db)
+    this.trinity = new TrinityStore(this.db)
+    this.ledger = new SessionExplorationLedger()
     if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_candidates'").get()) {
       this.db.exec('CREATE INDEX IF NOT EXISTS knowledge_candidates_page ON knowledge_candidates(status, created_at DESC, id DESC);')
     }
@@ -1954,7 +1961,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   ): Promise<{ status: string; pages: number; tokensEst: number; reason: string }> {
     signal?.throwIfAborted()
     const entry = await this.get(entryId)
-    if (entry === undefined) throw new Error(`knowledge entry ${entryId} was not found`)
+    if (entry === undefined) throw Object.assign(new Error(`knowledge entry ${entryId} was not found`), { code: 'NOT_FOUND', status: 404 })
     const sections = splitEntrySections(entry.body)
     const run = await runWikiIngest(
       {
@@ -2151,6 +2158,326 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   /** 列出某知识库的 Wiki 页（供控制台列表；不做检索打分）。 */
   wikiPages(kbId: string): WikiPageRecord[] {
     return this.wikiServiceInstance().listWikiPages(kbId)
+  }
+
+  /**
+   * 激活指定场景/专家：
+   * 1) 查找并命中对应场景（若未找到则回落到 scene:general）
+   * 2) 汇总该场景的 L1 记忆、相关 Wiki 摘要、关联文档与活跃技能
+   * 3) 自动记录本次激活到会话调用链 DAG 与探索账本
+   */
+  async activateExpert(
+    input: { sceneIdOrAlias: string; sessionId?: string; turn?: number },
+    signal?: AbortSignal,
+  ): Promise<{
+    sceneId: string
+    sceneName: string
+    expertId: string
+    expertName: string
+    brief: string
+    memoryCount: number
+    wikiCount: number
+    docCount: number
+    skillCount: number
+  }> {
+    signal?.throwIfAborted()
+    this.assertOpen()
+    const scenes = this.trinity.listScenes({ includeDormant: true })
+    const raw = input.sceneIdOrAlias.trim().toLowerCase()
+    const matched = scenes.find(scene =>
+      scene.id.toLowerCase() === raw
+      || scene.expertId.toLowerCase() === raw
+      || scene.name.toLowerCase() === raw
+      || scene.aliases.some(alias => alias.toLowerCase() === raw),
+    ) ?? this.trinity.getScene('scene:general') ?? scenes[0]
+
+    if (!matched) {
+      throw new Error('没有可用的知识场景')
+    }
+
+    this.trinity.touchScene(matched.id)
+    const memories = this.trinity.listMemories({ sceneId: matched.id, status: 'active', limit: 8 })
+    const wikiQuery = [matched.name, matched.triggerSummary, ...matched.aliases.slice(0, 3)].join(' ')
+    const wikiHits = await this.searchWiki(wikiQuery, { limit: 4 }, signal).catch(() => [])
+    const docs = (await this.listDocuments(undefined, matched.id === 'scene:general' ? undefined : matched.name).catch(() => [])).slice(0, 4)
+    const skills = this.listSkills('active').filter(skill =>
+      matched.id === 'scene:general'
+      || matched.toolSignals.includes(skill.name)
+      || skill.name.toLowerCase().includes(matched.name.toLowerCase()),
+    ).slice(0, 4)
+
+    const brief = this.trinity.buildExpertL1Brief(
+      matched,
+      wikiHits.map(hit => ({ slug: hit.slug, title: hit.title, summary: hit.summary })),
+      skills.map(skill => ({ name: skill.name, description: `v${skill.version} (${skill.status})` })),
+      docs.map(doc => ({ entryId: doc.id, title: doc.title, sourcePath: doc.sourcePath ?? doc.relPath })),
+    )
+
+    if (input.sessionId) {
+      const turn = input.turn ?? 1
+      this.ledger.markExpertActivated(input.sessionId, matched.expertId)
+      const sessionNodeId = `session:${input.sessionId}`
+      const turnNodeId = `turn:${input.sessionId}:${turn}`
+      const sceneNodeId = `scene:${matched.id}`
+      const expertNodeId = `expert:${matched.expertId}`
+      this.trinity.recordDagNode({
+        sessionId: input.sessionId,
+        nodeId: sessionNodeId,
+        nodeKind: 'session',
+        label: `会话 ${input.sessionId.slice(0, 8)}`,
+        turn,
+      })
+      this.trinity.recordDagNode({
+        sessionId: input.sessionId,
+        nodeId: turnNodeId,
+        nodeKind: 'turn',
+        label: `第 ${turn} 轮`,
+        turn,
+      })
+      this.trinity.recordDagNode({
+        sessionId: input.sessionId,
+        nodeId: sceneNodeId,
+        nodeKind: 'scene',
+        label: matched.name,
+        refId: matched.id,
+        turn,
+      })
+      this.trinity.recordDagNode({
+        sessionId: input.sessionId,
+        nodeId: expertNodeId,
+        nodeKind: 'expert',
+        label: `${matched.name}专家`,
+        refId: matched.expertId,
+        turn,
+      })
+      this.trinity.recordDagEdge({ sessionId: input.sessionId, fromNodeId: sessionNodeId, toNodeId: turnNodeId, relation: 'triggers', turn })
+      this.trinity.recordDagEdge({ sessionId: input.sessionId, fromNodeId: turnNodeId, toNodeId: sceneNodeId, relation: 'routes_to', turn })
+      this.trinity.recordDagEdge({ sessionId: input.sessionId, fromNodeId: sceneNodeId, toNodeId: expertNodeId, relation: 'activates', turn })
+
+      for (const mem of memories.slice(0, 5)) {
+        const memNodeId = `memory:${mem.id}`
+        this.trinity.recordDagNode({
+          sessionId: input.sessionId,
+          nodeId: memNodeId,
+          nodeKind: 'memory',
+          label: mem.summary.slice(0, 36),
+          refId: mem.id,
+          meta: { kind: mem.kind, summary: mem.summary },
+          turn,
+        })
+        this.trinity.recordDagEdge({ sessionId: input.sessionId, fromNodeId: expertNodeId, toNodeId: memNodeId, relation: 'recalls', turn })
+      }
+      for (const hit of wikiHits.slice(0, 4)) {
+        const wikiNodeId = `wiki:${hit.slug}`
+        this.trinity.recordDagNode({
+          sessionId: input.sessionId,
+          nodeId: wikiNodeId,
+          nodeKind: 'wiki',
+          label: hit.title,
+          refId: hit.slug,
+          meta: { score: hit.score, kbId: hit.kbId },
+          turn,
+        })
+        this.trinity.recordDagEdge({ sessionId: input.sessionId, fromNodeId: expertNodeId, toNodeId: wikiNodeId, relation: 'recalls', turn })
+      }
+      for (const doc of docs.slice(0, 3)) {
+        const docNodeId = `doc:${doc.id}`
+        this.trinity.recordDagNode({
+          sessionId: input.sessionId,
+          nodeId: docNodeId,
+          nodeKind: 'document',
+          label: doc.title,
+          refId: doc.id,
+          turn,
+        })
+        this.trinity.recordDagEdge({ sessionId: input.sessionId, fromNodeId: expertNodeId, toNodeId: docNodeId, relation: 'references', turn })
+      }
+      for (const skill of skills.slice(0, 3)) {
+        const skillNodeId = `skill:${skill.name}`
+        this.trinity.recordDagNode({
+          sessionId: input.sessionId,
+          nodeId: skillNodeId,
+          nodeKind: 'skill',
+          label: skill.name,
+          refId: skill.name,
+          meta: { version: skill.version },
+          turn,
+        })
+        this.trinity.recordDagEdge({ sessionId: input.sessionId, fromNodeId: expertNodeId, toNodeId: skillNodeId, relation: 'uses_skill', turn })
+      }
+    }
+
+    return {
+      sceneId: matched.id,
+      sceneName: matched.name,
+      expertId: matched.expertId,
+      expertName: `${matched.name}专家`,
+      brief,
+      memoryCount: memories.length,
+      wikiCount: wikiHits.length,
+      docCount: docs.length,
+      skillCount: skills.length,
+    }
+  }
+
+  /** 构建 Obsidian 风格 Wiki 图谱：解析 [[wikilink]] 双链、反链、孤立页与文件夹结构。 */
+  async buildObsidianWikiGraph(kbId?: string, signal?: AbortSignal): Promise<ObsidianWikiGraph> {
+    signal?.throwIfAborted()
+    this.assertOpen()
+    const bases = await this.listKnowledgeBases()
+    const kbNameMap = new Map(bases.map(base => [base.id, base.name]))
+    const pages = kbId
+      ? this.wikiServiceInstance().wiki.listPages(kbId, 1000)
+      : this.wikiServiceInstance().wiki.listAllPages(2000)
+
+    const slugSet = new Set(pages.map(page => page.slug))
+    const titleToSlug = new Map<string, string>()
+    for (const page of pages) {
+      titleToSlug.set(page.title.trim().toLowerCase(), page.slug)
+    }
+
+    const outMap = new Map<string, Set<string>>()
+    const inMap = new Map<string, Set<string>>()
+    const edges: ObsidianWikiGraph['edges'] = []
+    const unresolved: ObsidianWikiGraph['unresolved'] = []
+
+    const wikilinkRe = /\[\[([^[\]|#]+)(?:#[^[\]|]*)?(?:\|[^[\]]*)?\]\]/gu
+    const tagRe = /(?:^|\s)#([A-Za-z0-9_\-\u4e00-\u9fa5]+)/gu
+
+    for (const page of pages) {
+      const outs = new Set<string>()
+      outMap.set(page.slug, outs)
+      if (!inMap.has(page.slug)) inMap.set(page.slug, new Set())
+
+      for (const match of page.contentMd.matchAll(wikilinkRe)) {
+        const rawTarget = (match[1] ?? '').trim()
+        if (!rawTarget) continue
+        const resolved = slugSet.has(rawTarget)
+          ? rawTarget
+          : titleToSlug.get(rawTarget.toLowerCase())
+        if (resolved && resolved !== page.slug) {
+          if (!outs.has(resolved)) {
+            outs.add(resolved)
+            if (!inMap.has(resolved)) inMap.set(resolved, new Set())
+            inMap.get(resolved)!.add(page.slug)
+            edges.push({ source: page.slug, target: resolved, kind: 'wikilink' })
+          }
+        } else if (!resolved) {
+          unresolved.push({ source: page.slug, target: rawTarget })
+        }
+      }
+    }
+
+    const foldersMap = new Map<string, { kbId: string; kbName: string; slugs: string[] }>()
+    const nodes: ObsidianWikiNode[] = pages.map(page => {
+      const outLinks = [...(outMap.get(page.slug) ?? [])]
+      const inLinks = [...(inMap.get(page.slug) ?? [])]
+      const degree = outLinks.length + inLinks.length
+      const tags = new Set<string>()
+      for (const match of page.contentMd.matchAll(tagRe)) {
+        if (match[1]) tags.add(match[1])
+      }
+      let citations: Array<Record<string, unknown>> = []
+      try {
+        const parsed = JSON.parse(page.citationsJson) as unknown
+        if (Array.isArray(parsed)) citations = parsed as Array<Record<string, unknown>>
+      } catch {}
+
+      const kbName = kbNameMap.get(page.kbId) ?? page.kbId
+      const folder = foldersMap.get(page.kbId) ?? { kbId: page.kbId, kbName, slugs: [] }
+      folder.slugs.push(page.slug)
+      foldersMap.set(page.kbId, folder)
+
+      return {
+        slug: page.slug,
+        kbId: page.kbId,
+        kbName,
+        title: page.title,
+        summary: page.summary,
+        status: page.status,
+        updatedAt: page.updatedAt,
+        tags: [...tags],
+        outLinks,
+        inLinks,
+        degree,
+        orphan: degree === 0,
+        citations,
+      }
+    })
+
+    return {
+      nodes,
+      edges,
+      orphans: nodes.filter(node => node.orphan).map(node => node.slug),
+      unresolved,
+      folders: [...foldersMap.values()].map(folder => ({ ...folder, count: folder.slugs.length })),
+    }
+  }
+
+  /** 将对话中的高价值综合分析/对比归档到 Wiki（Karpathy LLM Wiki Query → Archive 闭环）。 */
+  async archiveWikiAnswer(
+    input: {
+      kbId?: string
+      title: string
+      summary?: string
+      contentMd: string
+      tags?: string[]
+      sessionId?: string
+      turn?: number
+    },
+    signal?: AbortSignal,
+  ): Promise<{ slug: string; title: string; kbId: string }> {
+    signal?.throwIfAborted()
+    this.assertOpen()
+    const kbId = input.kbId?.trim() || DEFAULT_KNOWLEDGE_BASE_ID
+    const title = input.title.trim()
+    if (!title) throw new Error('归档 Wiki 标题不能为空')
+    const baseSlug = title
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5]+/gu, '-')
+      .replace(/^-+|-+$/gu, '')
+      .slice(0, 48) || `note-${Date.now().toString(36)}`
+    const slug = `answer-${baseSlug}`
+    const summary = (input.summary?.trim() || input.contentMd.replace(/\s+/gu, ' ').slice(0, 180))
+    const tagLine = input.tags && input.tags.length > 0 ? `\n\n${input.tags.map(tag => `#${tag.replace(/^#/u, '')}`).join(' ')}` : ''
+    const body = `${input.contentMd.trim()}${tagLine}`
+    const wikilinks = [...body.matchAll(/\[\[([^[\]|#]+)/gu)].map(m => (m[1] ?? '').trim()).filter(Boolean)
+    this.wikiServiceInstance().wiki.upsertPage({
+      draft: {
+        slug,
+        title,
+        summary,
+        sections: [{ heading: '结论与综合', body, citations: [] }],
+        links: [...new Set(wikilinks)],
+      },
+      kbId,
+      status: 'done',
+      issues: [],
+      pipelineVersion: 1,
+      promptHash: 'answer-archive:v1',
+      changeKind: 'manual',
+    })
+    this.appendWikiLog('query', title, `archived as [[${slug}]]`)
+    if (input.sessionId) {
+      const turn = input.turn ?? 1
+      const writeNodeId = `writeback:wiki:${slug}`
+      this.trinity.recordDagNode({
+        sessionId: input.sessionId,
+        nodeId: writeNodeId,
+        nodeKind: 'writeback',
+        label: `归档 Wiki: ${title}`,
+        refId: slug,
+        turn,
+      })
+      this.trinity.recordDagEdge({
+        sessionId: input.sessionId,
+        fromNodeId: `turn:${input.sessionId}:${turn}`,
+        toNodeId: writeNodeId,
+        relation: 'writes_back',
+        turn,
+      })
+    }
+    return { slug, title, kbId }
   }
   /** Wiki 检索：本地库直接跑加权匹配，远程端不实现（调用方降级）。 */
   async searchWiki(

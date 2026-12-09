@@ -2482,3 +2482,202 @@ html,
 body.knowledge-embed-sidebar .app-shell{grid-template-columns:minmax(0,1fr)}body.knowledge-embed-sidebar .sidebar{display:none}body.knowledge-embed-sidebar .topbar{padding-inline:10px}body.knowledge-embed-sidebar .page{padding-inline:10px}
 
 .config-sources{display:grid;gap:10px}.config-source-table-wrap{overflow:auto;border:1px solid var(--border);border-radius:10px}.config-source-table{width:100%;border-collapse:collapse;font-size:12px}.config-source-table th,.config-source-table td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}.config-source-table th{position:sticky;top:0;background:var(--surface-2);font-weight:600}.config-source-table code{font-size:11px}.config-source-table td{max-width:240px;overflow-wrap:anywhere}.config-source-effective{color:var(--text);font-weight:600}
+
+/* ── Obsidian 风格 Wiki Vault & 会话调用链 DAG ───────────────────────── */
+.obs-wiki-workspace, .dag-workspace {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 110px);
+  min-height: 520px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--surface, #ffffff);
+  overflow: hidden;
+}
+.obs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  background: var(--surface-subtle, #f8fafc);
+  flex-wrap: wrap;
+}
+.obs-toolbar-left, .obs-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.obs-brand { font-size: 14px; font-weight: 600; }
+.obs-stats, .obs-muted { font-size: 12px; color: var(--text-muted, #64748b); }
+.obs-message { font-size: 12px; color: var(--accent, #2563eb); }
+
+.obs-three-pane {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 240px;
+  flex: 1;
+  min-height: 0;
+}
+.obs-left-pane, .obs-right-pane {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  overflow-y: auto;
+  background: var(--surface-subtle, #f8fafc);
+}
+.obs-left-pane { border-right: 1px solid var(--border, #e2e8f0); gap: 10px; }
+.obs-right-pane { border-left: 1px solid var(--border, #e2e8f0); gap: 16px; }
+.obs-center-pane {
+  padding: 20px 28px;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.obs-search-input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--surface, #ffffff);
+  color: inherit;
+}
+.obs-vault-tree { display: flex; flex-direction: column; gap: 6px; }
+.obs-folder-head {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 5px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted, #475569);
+  cursor: pointer;
+  border-radius: 6px;
+}
+.obs-folder-head:hover { background: rgba(99, 102, 241, 0.08); }
+.obs-folder-files { display: flex; flex-direction: column; gap: 2px; padding-left: 10px; }
+.obs-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+  color: inherit;
+}
+.obs-file-item:hover { background: rgba(99, 102, 241, 0.08); }
+.obs-file-item.is-active { background: rgba(99, 102, 241, 0.14); font-weight: 600; color: var(--accent, #4f46e5); }
+.obs-file-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.obs-orphan-dot { font-size: 10px; padding: 1px 5px; border-radius: 99px; background: #fef3c7; color: #92400e; flex-shrink: 0; }
+
+.obs-doc-nav { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.obs-breadcrumb { font-size: 12px; color: var(--text-muted, #64748b); }
+.obs-doc-title { margin: 0 0 10px; font-size: 22px; font-weight: 700; }
+.obs-frontmatter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.obs-prop { font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: var(--surface-subtle, #f1f5f9); border: 1px solid var(--border, #e2e8f0); }
+.obs-tag-pill { font-size: 11.5px; padding: 2px 8px; border-radius: 99px; background: rgba(99, 102, 241, 0.12); color: #4f46e5; font-weight: 500; }
+.obs-summary-quote { margin: 0 0 16px; padding: 10px 14px; border-left: 3px solid #6366f1; background: rgba(99, 102, 241, 0.05); border-radius: 0 8px 8px 0; font-size: 13.5px; }
+
+.obs-markdown-body { line-height: 1.72; font-size: 14px; }
+.obs-markdown-body .obs-h1, .obs-markdown-body .obs-h2, .obs-markdown-body .obs-h3 { margin: 18px 0 8px; font-weight: 600; }
+.obs-markdown-body .obs-p { margin: 0 0 10px; }
+.obs-markdown-body .obs-list { margin: 0 0 12px; padding-left: 20px; }
+.obs-inline-code { padding: 1px 5px; border-radius: 4px; background: rgba(148, 163, 184, 0.18); font-family: monospace; font-size: 0.9em; }
+.obs-code-block { padding: 10px 12px; border-radius: 8px; background: #0f172a; color: #e2e8f0; overflow-x: auto; font-size: 12px; line-height: 1.5; }
+.obs-wikilink {
+  display: inline;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(79, 70, 229, 0.1);
+  color: #4f46e5;
+  font-weight: 500;
+  cursor: pointer;
+  font-size: inherit;
+}
+.obs-wikilink:hover { background: rgba(79, 70, 229, 0.2); text-decoration: underline; }
+.obs-wikilink.is-unresolved { background: rgba(245, 158, 11, 0.12); color: #b45309; border-bottom: 1px dashed #d97706; cursor: default; }
+
+.obs-inspector-sec h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--text-muted, #475569); }
+.obs-link-list { display: flex; flex-direction: column; gap: 4px; }
+.obs-link-btn {
+  text-align: left;
+  padding: 5px 8px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 7px;
+  background: var(--surface, #ffffff);
+  font-size: 12.5px;
+  cursor: pointer;
+  color: inherit;
+}
+.obs-link-btn:hover { border-color: #6366f1; color: #4f46e5; }
+.obs-graph-wrap { width: 100%; height: 100%; min-height: 440px; display: flex; align-items: center; justify-content: center; }
+.obs-graph-svg { width: 100%; height: 100%; max-height: 560px; }
+.obs-empty { padding: 28px 16px; text-align: center; font-size: 13px; color: var(--text-muted, #64748b); }
+
+/* ── DAG 工作区 ──────────────────────────────────────────────────────── */
+.dag-split {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.dag-session-list {
+  border-right: 1px solid var(--border, #e2e8f0);
+  padding: 12px;
+  overflow-y: auto;
+  background: var(--surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dag-list-head { font-size: 12px; font-weight: 600; color: var(--text-muted, #475569); margin-bottom: 6px; }
+.dag-main-pane { padding: 16px 20px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+.dag-canvas-wrap {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  background: var(--surface-subtle, #f8fafc);
+  overflow: auto;
+  padding: 8px;
+}
+.dag-node-inspector {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--surface, #ffffff);
+}
+.dag-gov-pane { display: flex; flex-direction: column; gap: 14px; }
+.dag-gov-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.dag-gov-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--surface-subtle, #f8fafc);
+}
+.dag-gov-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; }
+.dag-gov-mem-list { display: flex; flex-direction: column; gap: 6px; }
+.dag-gov-mem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.dag-gov-mem-text { flex: 1; }
+
+@media (max-width: 960px) {
+  .obs-three-pane { grid-template-columns: 1fr; }
+  .obs-left-pane, .obs-right-pane { border: 0; border-bottom: 1px solid var(--border, #e2e8f0); }
+  .dag-split { grid-template-columns: 1fr; }
+}
