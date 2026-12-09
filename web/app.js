@@ -2059,8 +2059,15 @@ async function sendCollabInstruction(instruction) {
   refreshCollabPanel()
   renderAiLiveOverlay(selected.length > 0 ? 'AI 正在改写选中段落…' : 'AI 正在处理整篇文档…', '')
   try {
+    if (!fileState.collabProvider || !fileState.collabModel) await ensureCollabModel()
     const response = await stream(`docs/${encodeURIComponent(fileState.current.id)}/ai-edit-stream`, {
-      body: { instruction: text, selection },
+      body: {
+        instruction: text,
+        selection,
+        ...(fileState.collabProvider && fileState.collabModel
+          ? { provider: fileState.collabProvider, model: fileState.collabModel }
+          : {}),
+      },
     })
     if (response.body === null) throw new Error('浏览器不支持流式读取')
     const reader = response.body.getReader()
@@ -2155,6 +2162,7 @@ function renderCollabPanel() {
     element('header', { class: 'collab-head' },
       element('strong', {}, 'AI 协作'),
       fileState.collab.busy ? element('span', { class: 'collab-busy' }, '生成中…') : null),
+    collabModelControls(),
     element('div', { class: 'collab-presets' }, COLLAB_PRESETS.map(([label, instruction]) =>
       element('button', { type: 'button', class: 'collab-preset', onClick: () => { void sendCollabInstruction(instruction) } }, label)),
       element('button', {
@@ -2198,6 +2206,32 @@ async function skillAction(name, action, extra = {}) {
   renderShell()
 }
 
+async function generateSkillFromKnowledge() {
+  const bases = Array.isArray(state.knowledgeBases) ? state.knowledgeBases.filter(base => base.status === 'active') : []
+  if (bases.length === 0) return showToast('还没有知识库', 'error')
+  const catalog = Array.isArray(state.modelCatalog) && state.modelCatalog.length > 0 ? state.modelCatalog : await loadModelCatalog()
+  const provider = catalog.find(item => Array.isArray(item.models) && item.models.length > 0)
+  const model = provider?.models?.[0]
+  const base = bases[0]
+  skillState.message = '正在从知识库生成技能候选…'
+  renderShell()
+  try {
+    await api('skills/propose', {
+      method: 'POST',
+      body: {
+        knowledgeBaseId: base.id,
+        ...(provider?.id ? { provider: provider.id } : {}),
+        ...(model?.id ? { model: model.id } : {}),
+      },
+    })
+    skillState.message = '技能候选已生成'
+    await loadSkillsView()
+  } catch (error) {
+    skillState.message = error?.message || '生成技能失败'
+  }
+  renderShell()
+}
+
 function renderSkills() {
   const rows = skillState.skills.map(skill => element('div', { class: 'skill-row' },
     element('div', { class: 'skill-main' },
@@ -2220,6 +2254,7 @@ function renderSkills() {
       element('div', { class: 'wiki-toolbar-title' }, '技能库'),
       element('div', { class: 'wiki-toolbar-actions' },
         skillState.message ? element('span', { class: 'wiki-message' }, skillState.message) : null,
+        actionButton('从知识库生成技能', () => { void generateSkillFromKnowledge() }, 'primary small'),
         actionButton('刷新', () => { void loadSkillsView() }, 'ghost small'))),
     element('div', { class: 'wiki-split' },
       element('div', { class: 'file-list-column' },
@@ -7222,4 +7257,26 @@ window.addEventListener('beforeunload', event => {
 })
 
 installDragRecovery()
+
+// The native DSH file tree only navigates: it asks this embedded app to open a
+// document, and the existing preview/editor paths stay authoritative.
+const HOST_OPEN_DOCUMENT_MESSAGE = '@sibetlyf/dsh-knowledge/open-document'
+window.addEventListener('message', event => {
+  if (window.parent === window || event.source !== window.parent || event.origin !== location.origin) return
+  const data = event.data
+  if (data === null || typeof data !== 'object' || data.type !== HOST_OPEN_DOCUMENT_MESSAGE) return
+  const documentId = typeof data.documentId === 'string' ? data.documentId.trim() : ''
+  if (documentId.length === 0 || documentId.length > 256) return
+  const sourcePath = typeof data.sourcePath === 'string' ? data.sourcePath.trim() : ''
+  void (async () => {
+    try {
+      if (state.view !== 'files') await navigate('files')
+      if (sourcePath.length > 0) await openLinkedFilePreview({ id: documentId, sourcePath })
+      else await openFileDocument(documentId)
+    } catch (error) {
+      showToast(error?.message || '打开知识文档失败', 'error')
+    }
+  })()
+})
+
 void installHostThemeBridge().then(() => boot()).then(() => { documentSync.wake(); noteListSync.wake() })

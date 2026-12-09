@@ -27,6 +27,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { HeroMorningCard } from './morning-card.js'
 import { KnowledgeNativeShell } from './native-shell.js'
+import { KnowledgeFileTree, KNOWLEDGE_OPEN_DOCUMENT_MESSAGE } from './native-file-tree.js'
 import { knowledgeDesignCss } from './design-tokens.js'
 import { availableActivitySession, deriveCurrentSession } from './knowledge-activity-state.js'
 import { supportsDockedPanels } from './docked-panel-compat.js'
@@ -48,6 +49,8 @@ const STYLE_ID = `${PLUGIN_ID}/client`
 // The embedded management page ships a static <title>; never surface it as a
 // "current document" label in the native strip.
 const GENERIC_FRAME_TITLES = new Set(['dsh 知识库', 'dsh knowledge', '知识库', 'knowledge'])
+// Matches config.apiPrefix's default; used until the embedded page is readable.
+const DEFAULT_MANAGEMENT_API_BASE = '/knowledge-api/v1'
 
 type SidebarActionProps = PropsRuntime<'sidebar.footer.action'>
 type ConversationSlotProps = PropsRuntime<'conversation'>
@@ -689,6 +692,9 @@ function KnowledgeWorkspace({
   // Native strip label: only filled when the host can actually see a document
   // title (same-origin frame title or a document action posted by the frame).
   const [documentTitle, setDocumentTitle] = useState<string>()
+  // Same-origin management API prefix used by the native file tree; synced from
+  // the embedded page once it loads so custom prefixes work too.
+  const [managementApiBase, setManagementApiBase] = useState(DEFAULT_MANAGEMENT_API_BASE)
   const selectedSessionId = useSessions((state: SessionListState) => deriveCurrentSession(state))
   const sessionId = scopedSessionId ?? selectedSessionId
   const projectId = useSessions((state: SessionListState) => sessionId === undefined ? undefined : state.byId[sessionId]?.cwd)
@@ -782,6 +788,7 @@ function KnowledgeWorkspace({
   const handleFrameLoad = useCallback((): void => {
     sendTheme()
     syncFrameTitle()
+    setManagementApiBase(managementApiBaseFromFrame(frame.current))
   }, [sendTheme, syncFrameTitle])
 
   // Explicit user action: re-probe the connection and reload the page the same
@@ -797,6 +804,19 @@ function KnowledgeWorkspace({
       // connection re-probe above still refreshes the native status strip.
     }
   }, [loadManagement])
+
+  // The native file tree only navigates: the management app still loads and
+  // renders the document, so previews, editing and AI actions stay untouched.
+  const openNativeDocument = useCallback((document: { id: string; sourcePath?: string | undefined }): void => {
+    const currentFrame = frame.current
+    const target = currentFrame?.contentWindow
+    if (currentFrame === null || target === null || target === undefined) return
+    target.postMessage({
+      type: KNOWLEDGE_OPEN_DOCUMENT_MESSAGE,
+      documentId: document.id,
+      ...(document.sourcePath === undefined || document.sourcePath.length === 0 ? {} : { sourcePath: document.sourcePath }),
+    }, frameOrigin(currentFrame) ?? '*')
+  }, [])
 
   useEffect(() => { setDocumentTitle(undefined) }, [knowledgeUrl])
 
@@ -907,20 +927,29 @@ function KnowledgeWorkspace({
           <span>连接复查暂未完成，当前页面已保留。{panelError}</span>
           <button type="button" onClick={() => { void loadManagement(true) }}>重试</button>
         </div>}
-        {panelState === 'ready' && knowledgeUrl !== undefined
-          ? <iframe ref={frame} className="dsh-knowledge-frame" src={knowledgeUrl} title="知识库管理台" onLoad={handleFrameLoad} />
-          : <div className="dsh-knowledge-panel-state" role={panelState === 'error' ? 'alert' : 'status'} aria-live="polite">
-            <span className="dsh-knowledge-panel-state-icon" aria-hidden="true">{panelState === 'loading' ? '···' : panelState === 'error' ? '!' : '—'}</span>
-            <div>
-              <h3>{panelState === 'loading' ? '正在打开知识库…' : panelState === 'error' ? '暂时无法打开知识库' : '这台 DSH 未启用知识库管理台'}</h3>
-              <p>{panelState === 'loading'
-                ? '正在确认当前实例是否提供管理页面。'
-                : panelState === 'error'
-                  ? panelError
-                  : '本地召回和回写仍可使用。当前 profile 已显式关闭 exposeWeb；重新启用后即可在这里管理。使用远程知识库时，请前往中央 DSH 的知识库管理台。'}</p>
-              {panelState === 'error' && <button type="button" onClick={() => { void loadManagement() }}>重试</button>}
-            </div>
-          </div>}
+        <div className="dsh-knowledge-native-split">
+          <KnowledgeFileTree
+            apiBase={managementApiBase}
+            enabled={panelState === 'ready' && knowledgeUrl !== undefined}
+            onOpenDocument={openNativeDocument}
+          />
+          <div className="dsh-knowledge-native-stage">
+            {panelState === 'ready' && knowledgeUrl !== undefined
+              ? <iframe ref={frame} className="dsh-knowledge-frame" src={knowledgeUrl} title="知识库管理台" onLoad={handleFrameLoad} />
+              : <div className="dsh-knowledge-panel-state" role={panelState === 'error' ? 'alert' : 'status'} aria-live="polite">
+                <span className="dsh-knowledge-panel-state-icon" aria-hidden="true">{panelState === 'loading' ? '···' : panelState === 'error' ? '!' : '—'}</span>
+                <div>
+                  <h3>{panelState === 'loading' ? '正在打开知识库…' : panelState === 'error' ? '暂时无法打开知识库' : '这台 DSH 未启用知识库管理台'}</h3>
+                  <p>{panelState === 'loading'
+                    ? '正在确认当前实例是否提供管理页面。'
+                    : panelState === 'error'
+                      ? panelError
+                      : '本地召回和回写仍可使用。当前 profile 已显式关闭 exposeWeb；重新启用后即可在这里管理。使用远程知识库时，请前往中央 DSH 的知识库管理台。'}</p>
+                  {panelState === 'error' && <button type="button" onClick={() => { void loadManagement() }}>重试</button>}
+                </div>
+              </div>}
+          </div>
+        </div>
       </KnowledgeNativeShell>
     </section>
   )
@@ -962,6 +991,17 @@ function frameOrigin(frame: HTMLIFrameElement): string | undefined {
   } catch {
     return undefined
   }
+}
+
+/** Same-origin API prefix the embedded page advertises; never a remote origin. */
+function managementApiBaseFromFrame(frame: HTMLIFrameElement | null): string {
+  try {
+    const content = frame?.contentDocument?.querySelector('meta[name="dsh-knowledge-api"]')?.getAttribute('content')?.trim() ?? ''
+    if (content.startsWith('/') && !content.startsWith('//')) return content.replace(/\/+$/, '') || DEFAULT_MANAGEMENT_API_BASE
+  } catch {
+    // A cross-origin management page cannot be inspected; keep the default.
+  }
+  return DEFAULT_MANAGEMENT_API_BASE
 }
 
 function installStyles(): () => void {

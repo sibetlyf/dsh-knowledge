@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -355,6 +356,43 @@ async function dispatch(
       return
     }
     throw httpError(404, 'artifact route not found')
+  }
+  if (segments[0] === 'skills' && segments[1] === 'propose' && segments.length === 2 && method === 'POST') {
+    requirePermission(actor.permissions, 'write')
+    const body = await readObject(req)
+    const service = options.service?.current()
+    const providerName = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : service?.writebackProvider
+    const modelName = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : service?.writebackModel
+    if (providerName === undefined || modelName === undefined) throw httpError(409, '没有可用的模型路由：请先设置 writeback 模型，或在请求里显式指定 provider/model')
+    if (options.wikiLlm === undefined) throw httpError(501, '当前会话没有可用的模型服务')
+    const knowledgeBaseId = typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? body.knowledgeBaseId.trim() : undefined
+    let entryIds = Array.isArray(body.entryIds) ? body.entryIds.filter((id): id is string => typeof id === 'string').slice(0, 10) : []
+    if (entryIds.length === 0) {
+      const latest = await provider.listDocumentIndex({ ...(knowledgeBaseId === undefined ? {} : { knowledgeBaseIds: [knowledgeBaseId] }), limit: 5 })
+      entryIds = latest.items.map(item => item.id)
+    }
+    if (entryIds.length === 0) throw httpError(400, '没有可用于生成技能的知识文档')
+    const fuel = (provider as unknown as { fuelSkillFromEntries?: (input: { entryIds: string[]; knowledgeBaseId?: string; callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string> }) => Promise<unknown> }).fuelSkillFromEntries
+    if (fuel === undefined) throw httpError(501, '当前知识库不支持技能生成')
+    const result = await fuel.call(provider, {
+      entryIds,
+      ...(knowledgeBaseId === undefined ? {} : { knowledgeBaseId }),
+      callModel: async request => {
+        let text = ''
+        for await (const chunk of options.wikiLlm!.stream({
+          provider: providerName,
+          model: modelName,
+          system: request.system,
+          messages: [{ id: randomUUID(), role: 'user', content: [{ type: 'text', text: request.user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:skill-propose' } }],
+          temperature: 0.2,
+          maxTokens: request.maxTokens,
+        })) {
+          if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+        }
+        return text
+      },
+    })
+    return sendJson(res, 200, result)
   }
   if (segments[0] === 'skills') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
