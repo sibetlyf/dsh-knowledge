@@ -1577,7 +1577,13 @@ async function loadFilesView(signal) {
   fileState.loading = true
   fileState.message = ''
   try {
-    const data = await api('documents?index=1&limit=1000', { signal })
+    if (state.knowledgeBases.length === 0) {
+      try {
+        const bases = await api('knowledge-bases', { signal })
+        state.knowledgeBases = Array.isArray(bases) ? bases : (Array.isArray(bases?.knowledgeBases) ? bases.knowledgeBases : [])
+      } catch { /* names are cosmetic; the file list can still load */ }
+    }
+    const data = await api('documents?index=1&limit=2000', { signal })
     const documents = Array.isArray(data) ? data : (Array.isArray(data?.documents) ? data.documents : (Array.isArray(data?.items) ? data.items : []))
     fileState.documents = documents
     fileState.documentsTotal = Number(data?.total ?? documents.length) || documents.length
@@ -2321,14 +2327,17 @@ function renderFilePreviewCard(node, blob, onClose = () => { fileState.notePrevi
       : '该格式不适合在浏览器里直接编辑。已保留原文件，可下载后用本地应用或宿主 Univer 编辑，再将新版本上传回知识库。'),
     element('div', { class: 'file-preview-card-actions' },
       node.previewUrl ? actionButton('生成 PDF 预览', () => { window.open(node.previewUrl, '_blank', 'noopener') }, 'primary small') : null,
-      node.id ? actionButton('用 Univer 编辑', () => askUniverToEdit(node), 'ghost small') : null,
+      node.id ? actionButton('用 Univer 编辑', () => { void openUniverDocument(node) }, 'ghost small') : null,
       actionButton('下载文件', () => downloadBlob(node.name, blob), node.previewUrl ? 'ghost small' : 'primary small'),
       actionButton('返回文件列表', onClose, 'ghost small')))
 }
 
 async function openUniverDocument(node) {
   const documentId = node.docId ?? (String(node.id).startsWith('doc:') ? String(node.id).slice(4) : undefined)
-  if (documentId === undefined) return askUniverToEdit(node)
+  if (documentId === undefined) {
+    showToast('这个文件还没有关联知识文档，先在资料库中打开并关联后再编辑。', 'error')
+    return
+  }
   fileState.message = '正在把 Office 文件导入 Univer 草稿…'
   renderShell()
   try {
@@ -2364,27 +2373,6 @@ async function exportUniverEdit() {
     showToast(fileState.message, 'error')
   }
   renderShell()
-}
-
-function askUniverToEdit(node) {
-  const prompt = [
-    `请使用 dsh-univer-office 编辑这个 Office 文件：${node.name}。`,
-    `笔记节点：${node.id}`,
-    '流程：univer_import 导入为 .univer 草稿 → 编辑 → 导出回原格式并回写；完成后告诉我导出路径和版本。',
-  ].join('\n')
-  if (window.parent !== window) {
-    window.parent.postMessage({
-      type: '@sibetlyf/dsh-knowledge/add-to-chat',
-      text: prompt,
-      title: node.name,
-      documentId: node.id,
-    }, '*')
-  } else {
-    void navigator.clipboard?.writeText(prompt).then(
-      () => showToast('已复制 Univer 编辑请求，可粘贴到 DSH 对话。'),
-      () => showToast('无法访问剪贴板，请手动复制。', 'error'),
-    )
-  }
 }
 
 function mountOfficeViewer(host, name, blob, onFallback) {
