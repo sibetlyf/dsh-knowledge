@@ -1058,6 +1058,15 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     }
   }, [editable, fileUrl, office])
 
+  // Autosave the bound document shortly after typing stops. A version conflict
+  // or a failed request keeps the draft and surfaces through the save state.
+  const autosaveTimer = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    if (state !== 'ready' || readOnly || draft === savedBody) return undefined
+    globalThis.clearTimeout(autosaveTimer.current)
+    autosaveTimer.current = globalThis.setTimeout(() => { void saveRef.current() }, 1400)
+    return () => { globalThis.clearTimeout(autosaveTimer.current) }
+  }, [draft, readOnly, savedBody, state, selection.id])
   const saveRef = useRef(save)
   saveRef.current = save
   const draftRef = useRef(draft)

@@ -1287,7 +1287,7 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo {
   flex: 1;
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 360px;
+  grid-template-columns: clamp(200px, 18%, 260px) minmax(0, 1fr) clamp(280px, 26%, 360px);
   gap: 8px;
   min-width: 0;
   min-height: 0;
@@ -1897,7 +1897,7 @@ body[data-ds-dark-theme] :is(
 }
 
 @media (max-width: 1180px) {
-  .dsh-knowledge-repo { grid-template-columns: 216px minmax(0, 1fr) 300px; }
+  .dsh-knowledge-repo { grid-template-columns: 208px minmax(0, 1fr) clamp(260px, 27%, 300px); }
 }
 
 @media (max-width: 980px) {
@@ -1965,7 +1965,7 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-session-composer textarea{border:0;background:transparent;padding:4px 5px;min-height:26px;font-size:12.5px;line-height:19px}
 .dsh-knowledge-repo-session-composer textarea:focus-visible{outline:none}
 .dsh-knowledge-repo-session-composer button{width:28px;height:28px;min-height:0;padding:0;border-radius:50%;background:var(--knowledge-accent);color:#fff;border-color:transparent;font-size:0}
-.dsh-knowledge-repo-session-composer button::after{content:"��";font-size:15px;line-height:1}
+.dsh-knowledge-repo-session-composer button::after{content:"��";font-size:15px;line-height:1}
 .dsh-knowledge-repo-session-hint{text-align:center;padding:16px 8px}
 .dsh-knowledge-repo-attachment{margin:0 8px;padding:5px 8px;font-size:11px;color:var(--knowledge-text-secondary);background:var(--knowledge-hover);border-radius:7px}
 
@@ -1979,7 +1979,7 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-breadcrumb span,.dsh-knowledge-repo-breadcrumb strong{overflow:hidden;text-overflow:ellipsis}
 .dsh-knowledge-repo-breadcrumb strong{color:#111827;font-weight:600;font-size:11.5px}
 .dsh-knowledge-repo-breadcrumb i{font-style:normal;opacity:.45}
-.dsh-knowledge-repo-editor{max-width:900px;width:100%;margin:0 auto;padding:0 40px 40px}
+.dsh-knowledge-repo-editor{max-width:none;width:100%;margin:0;padding:0 40px 40px}.dsh-knowledge-repo-editor>.dsh-knowledge-repo-document-head,.dsh-knowledge-repo-editor>.dsh-knowledge-repo-breadcrumb{max-width:100%}
 .dsh-knowledge-repo-preview{max-width:1100px;width:100%;margin:0 auto;padding:0 24px 24px}
 .dsh-knowledge-repo-document-head{border-bottom:1px solid rgba(0,0,0,.07);padding:18px 0 10px;margin-bottom:14px}
 .dsh-knowledge-repo-document-head h3{font-size:20px;line-height:28px;letter-spacing:-.01em}
@@ -2042,4 +2042,6 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-attachment button:hover{background:var(--surface-2);color:var(--text)}/* 块编辑画布：撑满中央区域并自己滚动，富文本与源码两种模式一致 */
 .dsh-knowledge-repo-rich{display:flex;flex-direction:column;flex:1;min-height:0;height:auto;overflow:auto}
 .dsh-knowledge-repo-block-editor{display:flex;flex-direction:column;flex:1 0 auto;min-height:100%}
-.dsh-knowledge-repo-block-editor .ProseMirror{flex:1 1 auto;min-height:100%;outline:none}
+.dsh-knowledge-repo-block-editor .ProseMirror{flex:1 1 auto;min-height:100%;outline:none}/* 编辑画布：占满中央列宽度（标题行保持 900 阅读宽度，正文画布更宽便于表格） */
+.dsh-knowledge-repo-document{flex:1 1 0;min-width:0}
+.dsh-knowledge-repo-rich .dsh-knowledge-repo-block-editor{max-width:100%}
