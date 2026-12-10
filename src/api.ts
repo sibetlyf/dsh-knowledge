@@ -537,6 +537,10 @@ async function dispatch(
     if (options.uploadDocument === undefined) throw httpError(501, 'document upload is not configured')
     const name = (url.searchParams.get('name') ?? '').trim().slice(0, 240)
     if (name.length === 0) throw httpError(400, 'name is required')
+    const extension = name.toLowerCase().split('.').pop() ?? ''
+    if (!new Set(['md', 'markdown', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp']).has(extension)) {
+      throw httpError(415, 'only markdown, PDF and Office files are accepted')
+    }
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
     const bytes = new Uint8Array(Buffer.concat(chunks))

@@ -18,6 +18,10 @@ export interface ArtifactIndexEntry {
   contentKind?: string
   size: number
   blob: string
+  path?: string
+  source?: string
+  knowledgeBaseId?: string
+  sessionId?: string
   version?: number
   archivedAt?: string
   updatedAt?: string
@@ -66,6 +70,10 @@ export async function listArtifacts(deps: ArtifactsHttpDeps, query: URLSearchPar
       contentKind: item.contentKind ?? 'binary',
       size: item.size,
       updatedAt: item.updatedAt ?? item.archivedAt ?? '',
+      path: item.path,
+      source: item.source,
+      knowledgeBaseId: item.knowledgeBaseId,
+      ...(item.sessionId === undefined ? {} : { sessionId: item.sessionId }),
     }))
   return { status: 200, body: { artifacts: entries } }
 }

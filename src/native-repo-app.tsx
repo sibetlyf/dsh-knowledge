@@ -37,6 +37,17 @@ if (typeof document !== 'undefined' && document.getElementById('dsh-knowledge-bl
   document.head.append(style)
 }
 
+const ALLOWED_REPO_EXTENSIONS = new Set([
+  'md', 'markdown', 'pdf',
+  'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx',
+  'odt', 'ods', 'odp',
+])
+
+function isAllowedRepoFile(path: string): boolean {
+  const extension = path.toLowerCase().split('.').pop() ?? ''
+  return ALLOWED_REPO_EXTENSIONS.has(extension)
+}
+
 interface KnowledgeBaseEntry {
   id: string
   name: string
@@ -61,6 +72,9 @@ interface RepoArtifact {
   extension: string
   size: number
   updatedAt?: string
+  path?: string
+  sessionId?: string
+  knowledgeBaseId?: string
 }
 
 interface DocumentPage {
@@ -189,6 +203,9 @@ function normalizeArtifacts(value: unknown): RepoArtifact[] {
       extension: asText(record.extension).trim(),
       size: asCount(record.size),
       ...(asText(record.updatedAt).trim() === '' ? {} : { updatedAt: asText(record.updatedAt).trim() }),
+      ...(asText(record.path).trim() === '' ? {} : { path: asText(record.path).trim() }),
+      ...(asText(record.sessionId).trim() === '' ? {} : { sessionId: asText(record.sessionId).trim() }),
+      ...(asText(record.knowledgeBaseId).trim() === '' ? {} : { knowledgeBaseId: asText(record.knowledgeBaseId).trim() }),
     })
   }
   return items
@@ -308,6 +325,7 @@ export function KnowledgeNativeRepo({
   const [apiBase, setApiBase] = useState<string>()
   const [bases, setBases] = useState<KnowledgeBaseEntry[]>([])
   const [baseId, setBaseId] = useState<string>()
+  const [selectedBaseId, setSelectedBaseId] = useState<string>()
   const [documents, setDocuments] = useState<RepoDocument[]>([])
   const [documentTotal, setDocumentTotal] = useState(0)
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
@@ -353,7 +371,7 @@ export function KnowledgeNativeRepo({
         if (controller.signal.aborted) return
         const counts = normalizeStats(statsValue)
         const withCounts = nextBases.map(entry => ({ ...entry, count: counts.get(entry.id) ?? 0 }))
-        const chosen = withCounts[0]
+        const chosen = withCounts.find(entry => entry.id === selectedBaseId) ?? withCounts[0]
         const query = chosen === undefined
           ? `documents?index=1&limit=${DOCUMENT_PAGE_LIMIT}`
           : `documents?index=1&knowledgeBaseId=${encodeURIComponent(chosen.id)}&limit=${DOCUMENT_PAGE_LIMIT}`
@@ -362,7 +380,9 @@ export function KnowledgeNativeRepo({
         const page = normalizeDocumentPage(documentsValue)
         const artifactsValue = await requestJson(apiBase, 'artifacts?limit=200', controller.signal).catch(() => undefined)
         if (controller.signal.aborted) return
-        const artifactDocs: RepoDocument[] = normalizeArtifacts(artifactsValue).map(artifact => ({
+        const artifactDocs: RepoDocument[] = normalizeArtifacts(artifactsValue)
+          .filter(artifact => isAllowedRepoFile(artifact.display))
+          .map(artifact => ({
           id: `artifact:${artifact.id}`,
           title: fileNameOfPath(artifact.display),
           knowledgeBaseId: '',
@@ -373,7 +393,7 @@ export function KnowledgeNativeRepo({
         }))
         setBases(withCounts)
         setBaseId(chosen?.id)
-        setDocuments([...page.items, ...artifactDocs])
+        setDocuments([...page.items.filter(document => isAllowedRepoFile(document.sourcePath ?? document.relPath ?? document.title)), ...artifactDocs])
         setDocumentTotal(page.total + artifactDocs.length)
         setIndexState('ready')
       } catch (failure) {
@@ -383,7 +403,7 @@ export function KnowledgeNativeRepo({
       }
     })()
     return () => { controller.abort() }
-  }, [apiBase, enabled, reloadToken])
+  }, [apiBase, enabled, reloadToken, selectedBaseId])
 
   const selectDocument = useCallback((next: Selection) => {
     setSelection(next)
@@ -475,6 +495,9 @@ export function KnowledgeNativeRepo({
     setIndexError('')
     try {
       for (const file of Array.from(files)) {
+        if (!isAllowedRepoFile(file.name)) {
+          throw new Error(`只接收 md / PDF / Office 文件：${file.name}`)
+        }
         const response = await fetch(`${apiBase}/documents/upload?name=${encodeURIComponent(file.name)}`, {
           method: 'POST',
           credentials: 'include',
@@ -630,6 +653,23 @@ export function KnowledgeNativeRepo({
             : listHint !== undefined
               ? <p className="dsh-knowledge-repo-hint" role="status">{listHint}</p>
               : <div className="dsh-knowledge-repo-groups">
+                <section className="dsh-knowledge-repo-group">
+                  <h4>知识库</h4>
+                  <ul className="dsh-knowledge-repo-base-list">
+                    {bases.map(entry => (
+                      <li key={entry.id}>
+                        <button
+                          type="button"
+                          className={`dsh-knowledge-repo-base${baseId === entry.id ? ' is-active' : ''}`}
+                          onClick={() => { setSelectedBaseId(entry.id); setSelection(undefined) }}
+                        >
+                          <span>{entry.name}</span>
+                          <small>{entry.count}</small>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
                 <section className="dsh-knowledge-repo-group">
                   <h4>制品文件</h4>
                   {filteredArtifacts.length > 0 ? renderFileRows(filteredArtifacts) : <p className="dsh-knowledge-repo-hint">暂无制品文件。</p>}
