@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createMarkdownEditor } from './web-note-editor.js'
+import { mountBlockNoteCdn } from './blocknote-cdn.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 
 /**
@@ -942,6 +943,17 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     }
   }
 
+  // Selecting an Office file opens the editable copy immediately; the button
+  // stays as a manual retry after a failure.
+  const autoOpenedOffice = useRef<string>()
+  useEffect(() => {
+    if (!office || !enabled || apiBase === undefined || sessionId === undefined) return
+    if (univerUrl !== undefined || openingOffice) return
+    if (autoOpenedOffice.current === selection.id) return
+    autoOpenedOffice.current = selection.id
+    void openOffice()
+  }, [apiBase, enabled, office, openingOffice, selection.id, sessionId, univerUrl])
+
   useEffect(() => {
     if (!office || univerUrl !== undefined || apiBase === undefined) return undefined
     const controller = new AbortController()
@@ -1067,30 +1079,61 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     autosaveTimer.current = globalThis.setTimeout(() => { void saveRef.current() }, 1400)
     return () => { globalThis.clearTimeout(autosaveTimer.current) }
   }, [draft, readOnly, savedBody, state, selection.id])
+  const [editorEngine, setEditorEngine] = useState<'blocknote' | 'tiptap'>('blocknote')
   const saveRef = useRef(save)
   saveRef.current = save
   const draftRef = useRef(draft)
   draftRef.current = draft
   useEffect(() => {
     const host = editorHost.current
-    if (state !== 'ready' || sourceMode || readOnly || host === null) return
-    try {
-      const editor = createMarkdownEditor({
-        host,
-        markdown: draftRef.current,
-        label: '正文',
-        onChange(markdown) {
-          setDraft(markdown)
-          setSaveState('')
-        },
-        onSave() { void saveRef.current() },
-      })
-      setEditorError('')
-      return () => editor.destroy()
-    } catch (error) {
-      setEditorError(errorMessage(error))
-      setSourceMode(true)
-      return undefined
+    if (state !== 'ready' || sourceMode || readOnly || host === null) return undefined
+    let disposed = false
+    let handle: { destroy(): void } | undefined
+    const fallback = (reason: string): void => {
+      try {
+        handle = createMarkdownEditor({
+          host,
+          markdown: draftRef.current,
+          label: '正文',
+          onChange(markdown) {
+            setDraft(markdown)
+            setSaveState('')
+          },
+          onSave() { void saveRef.current() },
+        })
+        setEditorEngine('tiptap')
+        setEditorError(`BlockNote 未能加载，已切到内置编辑器：${reason}`)
+      } catch (error) {
+        setEditorError(errorMessage(error))
+        setSourceMode(true)
+      }
+    }
+    void mountBlockNoteCdn({
+      host,
+      markdown: draftRef.current,
+      label: '正文',
+      dark: document.body.hasAttribute('data-ds-dark-theme'),
+      onReady() {
+        if (disposed) return
+        setEditorEngine('blocknote')
+        setEditorError('')
+      },
+      onChange(markdown) {
+        setDraft(markdown)
+        setSaveState('')
+      },
+      onError(message) {
+        if (!disposed) setEditorError(`BlockNote：${message}`)
+      },
+    }).then(current => {
+      if (disposed) { current.destroy(); return }
+      handle = current
+    }).catch(error => {
+      if (!disposed) fallback(errorMessage(error))
+    })
+    return () => {
+      disposed = true
+      handle?.destroy()
     }
   }, [state, sourceMode, readOnly, reloadToken, selection.id])
   if (!editable) {
@@ -1102,11 +1145,11 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             <h3>{title}</h3>
             
           </div>
-          {office && univerUrl === undefined && <button type="button" className="dsh-knowledge-repo-save"
+          {office && univerUrl === undefined && univerError.length > 0 && <button type="button" className="dsh-knowledge-repo-save"
             disabled={!enabled || openingOffice || sessionId === undefined} onClick={() => { void openOffice() }}>
-            {openingOffice ? '正在导入…' : '用 Univer 编辑'}
+            {openingOffice ? '正在打开…' : '重试 Univer 编辑'}
           </button>}
-          {office && univerUrl !== undefined && <a className="dsh-knowledge-repo-save" href={univerUrl} target="_blank" rel="noreferrer">打开 Univer 编辑</a>}
+          {office && univerUrl !== undefined && <a className="dsh-knowledge-repo-save" href={univerUrl} target="_blank" rel="noreferrer">新窗口编辑</a>}
           {office && univerUrl !== undefined && <button type="button" className="dsh-knowledge-repo-save"
             disabled={savingOffice || officeHandle === undefined} onClick={() => { void saveOffice() }}>
             {savingOffice ? '正在保存…' : '保存回资料库'}
@@ -1123,8 +1166,8 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
                 {officeHandle === undefined
                   ? sessionId === undefined
                     ? '打开一个 DSH 会话后即可编辑 Office 文件。'
-                    : '用 Univer 打开可编辑副本，改完点「保存回资料库」替换为新版本。'
-                  : 'Office 编辑副本已就绪，点「打开 Univer 编辑」继续。'}
+                    : openingOffice ? '正在用 Univer 打开可编辑副本…' : '选择这个文件后会自动打开 Univer 编辑副本，改完点「保存回资料库」替换为新版本。'
+                  : 'Office 编辑副本已就绪，点「新窗口编辑」继续。'}
               </p>
             </>
             : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
@@ -1172,7 +1215,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             <button type="button" disabled={readOnly} onClick={() => setSourceMode(value => !value)}>
               {sourceMode ? '可视化编辑' : 'Markdown 源码'}
             </button>
-            {!sourceMode && !readOnly && <span>输入 / 插入内容块</span>}
+            {!sourceMode && !readOnly && <span>{editorEngine === 'blocknote' ? 'BlockNote · 输入 / 插入内容块' : '输入 / 插入内容块'}</span>}
           </div>
           {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
           {sourceMode || readOnly ? (
