@@ -2681,3 +2681,10 @@ body.knowledge-embed-sidebar .app-shell{grid-template-columns:minmax(0,1fr)}body
   .obs-left-pane, .obs-right-pane { border: 0; border-bottom: 1px solid var(--border, #e2e8f0); }
   .dag-split { grid-template-columns: 1fr; }
 }
+
+body.knowledge-embed-editor .sidebar,body.knowledge-embed-editor .topbar,body.knowledge-embed-editor .wiki-toolbar,body.knowledge-embed-editor .file-list-column,body.knowledge-embed-editor .file-ai-panel,body.knowledge-embed-editor .collab-panel,body.knowledge-embed-editor .file-list-head{display:none!important}
+body.knowledge-embed-editor .app-shell{grid-template-columns:minmax(0,1fr)!important}
+body.knowledge-embed-editor .page{padding:0!important;max-width:none!important}
+body.knowledge-embed-editor .files-layout{display:block!important;height:100%!important}
+body.knowledge-embed-editor .wiki-detail{height:100%!important;max-width:none!important;border:0!important;padding:0 24px!important;overflow:auto!important}
+body.knowledge-embed-editor .wiki-workspace{height:100%!important;min-height:0!important}

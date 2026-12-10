@@ -128,9 +128,12 @@ if (!pageParams.has('citation') && location.pathname.startsWith(`${WEB_PATH.repl
 }
 const initialKnowledgeBaseId = pageParams.get('knowledgeBaseId')?.trim() || ''
 const initialDocumentId = pageParams.get('documentId')?.trim() || ''
+const initialArtifactId = pageParams.get('artifact')?.trim() || ''
 let pendingCitation = pageParams.get('citation')
 const embeddedSidebar = pageParams.get('embed') === 'sidebar'
 if (embeddedSidebar) document.body.classList.add('knowledge-embed-sidebar')
+const embeddedEditor = pageParams.get('embed') === 'editor'
+if (embeddedEditor) document.body.classList.add('knowledge-embed-editor')
 const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall', 'files', 'wiki', 'settings'].includes(pageParams.get('view')) ? pageParams.get('view') : 'files'
 const initialNoteId = pageParams.get('noteId')?.trim() || ''
 const mountContext = {
@@ -7330,4 +7333,14 @@ window.addEventListener('message', event => {
   })()
 })
 
-void installHostThemeBridge().then(() => boot()).then(() => { documentSync.wake(); noteListSync.wake() })
+void installHostThemeBridge().then(() => boot()).then(() => {
+  documentSync.wake(); noteListSync.wake()
+  if (initialDocumentId.length > 0) void openFileDocument(initialDocumentId)
+  if (initialArtifactId.length > 0) void (async () => {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const hit = fileState.artifacts.find(item => item.id === initialArtifactId)
+      if (hit !== undefined) { await openArtifactPreview(hit); return }
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+  })()
+})

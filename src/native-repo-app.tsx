@@ -581,7 +581,9 @@ export function KnowledgeNativeRepo({
 
   const editorUrl = selection === undefined
     ? undefined
-    : `${pagePath}?view=files&documentId=${encodeURIComponent(selection.id)}${baseId === undefined ? '' : `&knowledgeBaseId=${encodeURIComponent(baseId)}`}&embed=sidebar`
+    : `${pagePath}?view=files&${selection.artifactUrl === undefined
+        ? `documentId=${encodeURIComponent(selection.id)}`
+        : `artifact=${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}`}${baseId === undefined ? '' : `&knowledgeBaseId=${encodeURIComponent(baseId)}`}&embed=editor`
 
   return (
     <div className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-native-repo="true">
