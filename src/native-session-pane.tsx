@@ -190,11 +190,9 @@ export interface NativeSessionPaneProps {
   file?: NativeSessionFile | undefined
   /** Optional heading override. */
   title?: string | undefined
-  /** Open the DSH official right-Sidebar side conversation for this session. */
-  onOpenOfficial?: (() => Promise<void>) | undefined
 }
 
-export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, title, onOpenOfficial }: NativeSessionPaneProps) {
+export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, title }: NativeSessionPaneProps) {
   const [binding, setBinding] = useState<NativeSessionBinding | undefined>()
   const [entries, setEntries] = useState<readonly SessionEntryLike[]>(EMPTY_ENTRIES)
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>()
@@ -364,7 +362,6 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
           {running ? '运行中' : binding === undefined ? '未连接' : '已连接'}
         </span>
         {shortId.length > 0 && <span className="dsh-knowledge-repo-session-id" title={activeSessionId}>{shortId}</span>}
-        {onOpenOfficial !== undefined && <button type="button" className="dsh-knowledge-repo-session-official" onClick={() => { void onOpenOfficial() }} title="在 DSH 原生右侧栏打开官方会话">官方会话</button>}
       </header>
       <div className="dsh-knowledge-repo-session-body" ref={scroller} aria-live="polite">
         {error.length > 0 && <p className="dsh-knowledge-repo-session-error" role="alert">{error}</p>}

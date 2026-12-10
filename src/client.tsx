@@ -936,13 +936,6 @@ function KnowledgeWorkspace({
                   cwd={projectId}
                   fileUpload={fileUpload}
                   file={file}
-                  onOpenOfficial={async () => {
-                    if (sessionId === undefined || sessions?.fork === undefined || sidebarRight?.openResourceIn === undefined) return
-                    let child = ''
-                    await sessions.fork({ sessionId, increaseTitle: true, onCreated: id => { child = id } })
-                    if (child === '') return
-                    sidebarRight.openResourceIn(sessionId, `dsh-resource://sidechat/session/${encodeURIComponent(child)}`)
-                  }}
                 />}
               />
             : <div className="dsh-knowledge-native-stage">
