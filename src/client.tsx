@@ -28,6 +28,7 @@ import {
 import { HeroMorningCard } from './morning-card.js'
 import { KnowledgeNativeShell } from './native-shell.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
+import { applyOfficialSidechat } from './official-sidechat.js'
 import { NativeSessionPane, type NativeFileUploadService, type NativeSessionsService } from './native-session-pane.js'
 import { knowledgeDesignCss } from './design-tokens.js'
 import { availableActivitySession, deriveCurrentSession } from './knowledge-activity-state.js'
@@ -80,6 +81,9 @@ export const inject = ['slots', 'theme', 'layout', 'sessions', 'fileUpload']
 /** Register the knowledge launcher in the sidebar's official extension slot. */
 export function apply(ctx: ClientContext): void {
   ctx.effect(installStyles, 'dsh-knowledge: client styles')
+  ctx.inject(['resources', 'sidebarRight', 'sidebarRightTabs'], scoped => {
+    applyOfficialSidechat(scoped as unknown as import('@deepseek-ai/cordis').Context)
+  })
   const docked = supportsDockedPanels(ctx)
   let activity: KnowledgeActivityController | undefined
   const workspace = createKnowledgeWorkspaceController(ctx, () => { if (!docked) activity?.close(undefined, true) })
@@ -696,6 +700,7 @@ function KnowledgeWorkspace({
   // The right column mirrors the real DSH session; no plugin-owned model call.
   const sessions = client.get('sessions') as NativeSessionsService | undefined
   const fileUpload = client.get('fileUpload') as NativeFileUploadService | undefined
+  const sidebarRight = client.get('sidebarRight') as { openResourceIn?: (sessionId: string, address: string) => void } | undefined
   // Entry documents render natively; notes / writeback / citation views still
   // need the management page, so they keep the embedded iframe below.
   const legacyView = target !== undefined && target.view !== undefined && target.view !== 'entries'
@@ -924,7 +929,20 @@ function KnowledgeWorkspace({
                 enabled={panelState === 'ready'}
                 targetDocumentId={targetDocumentId}
                 onDocumentTitle={setDocumentTitle}
-                sessionPane={file => <NativeSessionPane sessions={sessions} sessionId={sessionId} cwd={projectId} fileUpload={fileUpload} file={file} />}
+                sessionPane={file => <NativeSessionPane
+                  sessions={sessions}
+                  sessionId={sessionId}
+                  cwd={projectId}
+                  fileUpload={fileUpload}
+                  file={file}
+                  onOpenOfficial={async () => {
+                    if (sessionId === undefined || sessions?.fork === undefined || sidebarRight?.openResourceIn === undefined) return
+                    let child = ''
+                    await sessions.fork({ sessionId, increaseTitle: true, onCreated: id => { child = id } })
+                    if (child === '') return
+                    sidebarRight.openResourceIn(sessionId, `dsh-resource://sidechat/session/${encodeURIComponent(child)}`)
+                  }}
+                />}
               />
             : <div className="dsh-knowledge-native-stage">
               {panelState === 'ready' && knowledgeUrl !== undefined
