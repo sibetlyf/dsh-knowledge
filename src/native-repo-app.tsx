@@ -535,6 +535,9 @@ export function KnowledgeNativeRepo({
               ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
             })}
           >
+            <span className="dsh-knowledge-repo-file-icon" data-ext={(document.relPath || document.title).split('.').pop()?.toLowerCase()}>
+              {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
+            </span>
             <span className="dsh-knowledge-repo-file-name">{document.title}</span>
             <span className="dsh-knowledge-repo-file-meta">{document.sourcePath === undefined ? document.relPath : fileNameOf(document.sourcePath, document.relPath)}</span>
           </button>
@@ -573,7 +576,7 @@ export function KnowledgeNativeRepo({
     <div className="dsh-knowledge-repo" data-native-repo="true">
       <aside className="dsh-knowledge-repo-files" aria-label="知识文件">
         <header className="dsh-knowledge-repo-files-head">
-          <strong className="dsh-knowledge-repo-files-title">{base?.name ?? '文件'}</strong>
+          <strong className="dsh-knowledge-repo-files-title">资料库</strong>
           <button
             type="button"
             className="dsh-knowledge-repo-icon-button"
@@ -605,6 +608,11 @@ export function KnowledgeNativeRepo({
             onChange={event => { void uploadFiles(event.target.files) }}
           />
         </header>
+        <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
+          <button type="button" onClick={() => { setCreating(true); setCreateError('') }}>＋ 新建</button>
+          <button type="button" onClick={refresh}>◷ 最近</button>
+          <button type="button" onClick={() => document.getElementById('dsh-knowledge-artifacts')?.scrollIntoView({ block: 'start' })}>▱ 本地产物</button>
+        </nav>
         {creating && (
           <form
             className="dsh-knowledge-repo-new-form"
@@ -644,7 +652,11 @@ export function KnowledgeNativeRepo({
               ? <p className="dsh-knowledge-repo-hint" role="status">{listHint}</p>
               : <div className="dsh-knowledge-repo-groups">
                 <section className="dsh-knowledge-repo-group">
-                  <h4>知识库</h4>
+                  <h4>我的资料</h4>
+                  {filteredAttachments.length > 0 ? renderFileRows(filteredAttachments) : <p className="dsh-knowledge-repo-hint">暂无资料，点「上传」添加。</p>}
+                </section>
+                <section className="dsh-knowledge-repo-group">
+                  <h4>团队空间</h4>
                   <ul className="dsh-knowledge-repo-base-list">
                     {bases.map(entry => (
                       <li key={entry.id}>
@@ -653,20 +665,16 @@ export function KnowledgeNativeRepo({
                           className={`dsh-knowledge-repo-base${baseId === entry.id ? ' is-active' : ''}`}
                           onClick={() => { setSelectedBaseId(entry.id); setSelection(undefined) }}
                         >
-                          <span>{entry.name}</span>
+                          <span>▱ {entry.name}</span>
                           <small>{entry.count}</small>
                         </button>
                       </li>
                     ))}
                   </ul>
                 </section>
-                <section className="dsh-knowledge-repo-group">
-                  <h4>制品文件</h4>
-                  {filteredArtifacts.length > 0 ? renderFileRows(filteredArtifacts) : <p className="dsh-knowledge-repo-hint">暂无制品文件。</p>}
-                </section>
-                <section className="dsh-knowledge-repo-group">
-                  <h4>会话附件</h4>
-                  {filteredAttachments.length > 0 ? renderFileRows(filteredAttachments) : <p className="dsh-knowledge-repo-hint">暂无会话附件。</p>}
+                <section className="dsh-knowledge-repo-group" id="dsh-knowledge-artifacts">
+                  <h4>本地产物</h4>
+                  {filteredArtifacts.length > 0 ? renderFileRows(filteredArtifacts) : <p className="dsh-knowledge-repo-hint">暂无本地制品文件。</p>}
                 </section>
               </div>}
         </div>
