@@ -181,6 +181,8 @@ export interface NativeSessionPaneProps {
   sessions: NativeSessionsService | undefined
   /** Base session used only when the host cannot create a fresh session. */
   sessionId: string | undefined
+  /** Workspace cwd inherited by the fresh session so project knowledge mounts still apply. */
+  cwd?: string | undefined
   /** Upload service used to put the previewed file into the fresh session. */
   fileUpload?: NativeFileUploadService | undefined
   /** File currently previewed in the center column. */
@@ -189,7 +191,7 @@ export interface NativeSessionPaneProps {
   title?: string | undefined
 }
 
-export function NativeSessionPane({ sessions, sessionId, fileUpload, file, title }: NativeSessionPaneProps) {
+export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, title }: NativeSessionPaneProps) {
   const [binding, setBinding] = useState<NativeSessionBinding | undefined>()
   const [entries, setEntries] = useState<readonly SessionEntryLike[]>(EMPTY_ENTRIES)
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>()
@@ -214,7 +216,7 @@ export function NativeSessionPane({ sessions, sessionId, fileUpload, file, title
     setBinding(undefined)
     setEntries(EMPTY_ENTRIES)
     setError('')
-    void sessions.create().then(id => {
+    void sessions.create(cwd === undefined ? undefined : { cwd }).then(id => {
       if (!cancelled) {
         setActiveSessionId(id)
         setCreating(false)
@@ -226,7 +228,7 @@ export function NativeSessionPane({ sessions, sessionId, fileUpload, file, title
       setActiveSessionId(sessionId)
     })
     return () => { cancelled = true }
-  }, [sessions, sessionId])
+  }, [cwd, sessions, sessionId])
 
   useEffect(() => {
     setBinding(undefined)

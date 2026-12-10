@@ -648,8 +648,29 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   const [saveState, setSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('')
   const [saveError, setSaveError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
+  const [univerUrl, setUniverUrl] = useState<string>()
+  const [univerError, setUniverError] = useState('')
 
   const editable = selection.artifactUrl === undefined && isEditableTextDocument(selection.sourcePath)
+  const office = !editable && isOfficeFile(selection.sourcePath ?? selection.relPath)
+
+  useEffect(() => {
+    if (!enabled || apiBase === undefined || !office) return undefined
+    const controller = new AbortController()
+    setUniverUrl(undefined)
+    setUniverError('')
+    const id = encodeURIComponent(selection.id.replace(/^artifact:/u, ''))
+    const path = selection.artifactUrl === undefined ? `docs/${encodeURIComponent(selection.id)}/univer` : `artifacts/${id}/univer`
+    void requestJson(apiBase, path, controller.signal, { method: 'POST', body: {} }).then(value => {
+      if (controller.signal.aborted) return
+      const url = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).url).trim() : ''
+      if (url.length === 0) throw new Error('Univer 没有返回查看地址')
+      setUniverUrl(url)
+    }).catch(failure => {
+      if (!controller.signal.aborted) setUniverError(errorMessage(failure))
+    })
+    return () => { controller.abort() }
+  }, [apiBase, enabled, office, selection.id])
 
   useEffect(() => {
     if (!enabled || apiBase === undefined || !editable) {
@@ -711,26 +732,29 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   const fileUrl = apiBase === undefined
     ? undefined
     : selection.artifactUrl === undefined
-      ? isOfficeFile(selection.sourcePath ?? selection.relPath)
-        ? `${apiBase}/docs/${encodeURIComponent(selection.id)}/office-preview`
-        : `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
-      : isOfficeFile(selection.relPath)
-        ? `${apiBase}/artifacts/${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}/office-preview`
-        : `${apiBase}/${selection.artifactUrl}`
+      ? `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
+      : `${apiBase}/${selection.artifactUrl}`
 
   if (!editable) {
     return (
-      <div className="dsh-knowledge-repo-preview" data-repo-preview="file">
+      <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
         <header className="dsh-knowledge-repo-document-head">
           <div>
             <h3>{title}</h3>
             <p>{sourceLabel}</p>
           </div>
-          {fileUrl !== undefined && <a href={fileUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
+          {office && fileUrl !== undefined && <a href={`${apiBase}/${selection.artifactUrl === undefined ? `docs/${encodeURIComponent(selection.id)}` : `artifacts/${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}`}/office-preview`} target="_blank" rel="noreferrer">PDF 预览</a>}
+          {!office && fileUrl !== undefined && <a href={fileUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
         </header>
-        {fileUrl === undefined
-          ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
-          : <iframe className="dsh-knowledge-repo-file-frame" src={fileUrl} title={`${title} 文件预览`} />}
+        {office
+          ? univerUrl === undefined
+            ? univerError.length > 0
+              ? <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>
+              : <p className="dsh-knowledge-repo-hint" role="status">正在用 Univer 打开 Office 文件…</p>
+            : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
+          : fileUrl === undefined
+            ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
+            : <iframe className="dsh-knowledge-repo-file-frame" src={fileUrl} title={`${title} 文件预览`} />}
       </div>
     )
   }

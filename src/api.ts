@@ -74,6 +74,7 @@ export interface KnowledgeApiOptions {
     archive(input: { groups: string[]; olderThanDays: number; limit?: number }): Promise<unknown>
   }
   univerOpen?: (input: { documentId: string; name: string; source: string }) => Promise<unknown>
+  univerOpenPath?: (input: { name: string; source: string }) => Promise<unknown>
   univerExport?: (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => Promise<unknown>
   gitSync?: {
     status(): Promise<unknown>
@@ -376,6 +377,15 @@ async function dispatch(
       await writeFile(source, Buffer.from(result.bytes))
       const pdf = await renderOfficePdf(source, { cacheDir: options.officePreviewDir })
       return sendOpaqueFile(res, `${segments[1] as string}.pdf`, 'application/pdf', await readFile(pdf), false)
+    }
+    if (method === 'POST' && segments.length === 3 && segments[2] === 'univer') {
+      if (options.univerOpenPath === undefined) throw httpError(501, 'Univer is not available')
+      const result = await readArtifactBytes({ root: artifactsRoot }, segments[1] as string)
+      if (result.status !== 200 || result.bytes === undefined) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'artifact read failed')
+      const fileName = result.fileName ?? `${segments[1] as string}.bin`
+      const source = join(tmpdir(), `dsh-knowledge-univer-${segments[1] as string}-${fileName}`)
+      await writeFile(source, Buffer.from(result.bytes))
+      return sendJson(res, 200, await options.univerOpenPath({ name: fileName, source }))
     }
     throw httpError(404, 'artifact route not found')
   }

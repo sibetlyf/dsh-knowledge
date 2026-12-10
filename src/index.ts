@@ -629,6 +629,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             if (service === undefined) throw new Error('dsh-univer-office 未加载')
             return openUniverEditor(service, input.source, input.name)
           } }),
+          ...(managementProvider === undefined ? {} : { univerOpenPath: async (input: { name: string; source: string }) => {
+            const service = resolveUniver()
+            if (service === undefined) throw new Error('dsh-univer-office 未加载')
+            return openUniverEditor(service, input.source, input.name)
+          } }),
           ...(managementProvider === undefined ? {} : { univerExport: async (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => {
             const service = resolveUniver()
             if (service === undefined) throw new Error('dsh-univer-office 未加载')
