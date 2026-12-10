@@ -1503,6 +1503,11 @@ body[data-ds-dark-theme] :is(
   line-height: 17px;
 }
 
+.dsh-knowledge-repo-document > .dsh-knowledge-repo-hint {
+  margin: 0;
+  padding: 14px 16px;
+}
+
 .dsh-knowledge-repo-files-foot {
   flex: none;
   margin: 0;
@@ -1523,6 +1528,37 @@ body[data-ds-dark-theme] :is(
 
 .dsh-knowledge-repo-error {
   padding: 2px 8px 4px;
+}
+
+.dsh-knowledge-repo-save-error {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 7px;
+}
+
+.dsh-knowledge-repo-save-error p {
+  flex: 1;
+  margin: 0;
+  color: var(--knowledge-danger);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.dsh-knowledge-repo-save-error button {
+  flex: none;
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 2px 10px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 7px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
 }
 
 .dsh-knowledge-repo-error-block {

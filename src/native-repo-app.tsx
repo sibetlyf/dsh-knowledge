@@ -664,7 +664,12 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
           }}
         />
       )}
-      {saveError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{saveError}</p>}
+      {saveError.length > 0 && (
+        <div className="dsh-knowledge-repo-save-error" role="alert">
+          <p>{saveError}</p>
+          <button type="button" onClick={() => { setSaveError(''); setSaveState(''); setReloadToken(value => value + 1) }}>重新加载</button>
+        </div>
+      )}
     </div>
   )
 }
