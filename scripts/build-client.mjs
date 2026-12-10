@@ -24,6 +24,10 @@ await build({
   external: [
     'react',
     'react/jsx-runtime',
+    'react-dom',
+    'react-dom/client',
+    'react-dom/server',
+    'scheduler',
     '@deepseek-ai/dsh-client-ui-primitives',
     '@deepseek-ai/dsh-client-ui-settings-plugins/client',
   ],
