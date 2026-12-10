@@ -769,7 +769,12 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       if (!viewer.ok) throw new Error(`无法打开 Univer 编辑器（HTTP ${viewer.status}）`)
       await viewer.body?.cancel()
       const handleId = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).handleId) : ''
-      if (!/^[a-f0-9]{16,}$/u.test(handleId)) throw new Error('当前知识库服务未返回可保存的编辑副本')
+      if (!/^[a-f0-9]{16,}$/u.test(handleId)) {
+        const legacy = value !== null && typeof value === 'object' && asText((value as Record<string, unknown>).worktreeId).length > 0
+        throw new Error(legacy
+          ? 'DSH 还运行着旧版知识库插件，重启后即可用可编辑副本。'
+          : '当前知识库服务未返回可保存的编辑副本')
+      }
       setOfficeHandle(handleId)
       setOfficeNotice('')
       setUniverUrl(url)

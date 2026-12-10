@@ -90,8 +90,9 @@ export async function openUniverOfficeCopy(
     throw new Error('Univer 编辑服务地址无效')
   }
   const workspace = await realpath(input.workspace)
-  const directory = await mkdtemp(join(workspace, '.knowledge-office-'))
-  const file = join(directory, 'office.univer')
+  const target = await realpath(await mkdtemp(join(workspace, '.knowledge-office-')))
+  const directory = target
+  const file = join(target, 'office.univer')
   try {
     await service.newFile({ workspace, file })
     const { viewerUrl } = await service.fileState({ workspace, file })
@@ -105,7 +106,11 @@ export async function openUniverOfficeCopy(
     const signal = AbortSignal.timeout(90_000)
     const request = async (path: string, init?: RequestInit): Promise<Record<string, unknown>> => {
       const response = await fetch(new URL(path, exchange), { ...init, signal, redirect: 'error' })
-      if (!response.ok) throw new Error(`Univer Office 导入失败（HTTP ${response.status}）`)
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '')
+        const reason = detail.replace(/\s+/gu, ' ').trim().slice(0, 200)
+        throw new Error(`Univer Office 导入失败（HTTP ${response.status}）${reason.length > 0 ? `：${reason}` : ''}`)
+      }
       return await response.json() as Record<string, unknown>
     }
     const form = new FormData()
@@ -146,7 +151,7 @@ export async function exportUniverTrunk(
   service: UniverServiceLike,
   input: { file: string; unitId: string; extension: string },
 ): Promise<Buffer> {
-  const directory = await mkdtemp(join(tmpdir(), 'dsh-knowledge-univer-export-'))
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'dsh-knowledge-univer-export-')))
   const output = join(directory, `output${input.extension}`)
   try {
     await service.exportUnitContent({
