@@ -935,20 +935,27 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             disabled={!enabled || openingOffice || sessionId === undefined} onClick={() => { void openOffice() }}>
             {openingOffice ? '正在导入…' : '用 Univer 编辑'}
           </button>}
+          {office && univerUrl !== undefined && <a className="dsh-knowledge-repo-save" href={univerUrl} target="_blank" rel="noreferrer">打开 Univer 编辑</a>}
           {office && univerUrl !== undefined && <button type="button" className="dsh-knowledge-repo-save"
             disabled={savingOffice || officeHandle === undefined} onClick={() => { void saveOffice() }}>
             {savingOffice ? '正在保存…' : '保存回资料库'}
           </button>}
-          {univerUrl !== undefined && <a href={univerUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
           {!office && previewUrl !== undefined && <a href={previewUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
         </header>
         {univerError && <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>}
         {officeNotice && <p className="dsh-knowledge-repo-hint" role="status">{officeNotice}</p>}
         {office
           ? univerUrl === undefined
-            ? officePdfUrl === undefined
-              ? <p className="dsh-knowledge-repo-hint" role="status">{sessionId === undefined ? '打开一个 DSH 会话后即可编辑 Office 文件。' : '用 Univer 打开可编辑副本，改完点「保存回资料库」替换为新版本。'}</p>
-              : <iframe className="dsh-knowledge-repo-file-frame" src={officePdfUrl} title={`${title} · PDF`} />
+            ? <>
+              {officePdfUrl !== undefined && <iframe className="dsh-knowledge-repo-file-frame" src={officePdfUrl} title={`${title} · PDF`} />}
+              <p className="dsh-knowledge-repo-hint" role="status">
+                {officeHandle === undefined
+                  ? sessionId === undefined
+                    ? '打开一个 DSH 会话后即可编辑 Office 文件。'
+                    : '用 Univer 打开可编辑副本，改完点「保存回资料库」替换为新版本。'
+                  : 'Office 编辑副本已就绪，点「打开 Univer 编辑」继续。'}
+              </p>
+            </>
             : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
           : previewUrl === undefined
             ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
