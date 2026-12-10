@@ -322,6 +322,8 @@ export function KnowledgeNativeRepo({
   const [indexError, setIndexError] = useState('')
   const [search, setSearch] = useState('')
   const [navScope, setNavScope] = useState<'all' | 'recent' | 'artifacts'>('all')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const searchInput = useRef<HTMLInputElement | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
   const [selection, setSelection] = useState<Selection>()
   const [creating, setCreating] = useState(false)
@@ -578,10 +580,17 @@ export function KnowledgeNativeRepo({
       }
 
   return (
-    <div className="dsh-knowledge-repo" data-native-repo="true">
-      <aside className="dsh-knowledge-repo-files" aria-label="知识文件">
+    <div className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-native-repo="true">
+      <aside className={`dsh-knowledge-repo-files${sidebarCollapsed ? ' is-collapsed' : ''}`} aria-label="知识文件">
         <header className="dsh-knowledge-repo-files-head">
           <strong className="dsh-knowledge-repo-files-title">资料库</strong>
+          <button
+            type="button"
+            className="dsh-knowledge-repo-icon-button"
+            aria-label="搜索文件"
+            title="搜索文件"
+            onClick={() => searchInput.current?.focus()}
+          >⌕</button>
           <button
             type="button"
             className="dsh-knowledge-repo-icon-button"
@@ -590,22 +599,6 @@ export function KnowledgeNativeRepo({
             disabled={listDisabled || indexState === 'loading'}
             onClick={refresh}
           >⟳</button>
-          <button
-            type="button"
-            className="dsh-knowledge-repo-icon-button"
-            disabled={listDisabled}
-            aria-label="新建 Markdown"
-            title="新建 Markdown 文件"
-            onClick={() => { setCreating(value => !value); setCreateError('') }}
-          >＋</button>
-          <button
-            type="button"
-            className="dsh-knowledge-repo-icon-button"
-            disabled={listDisabled || uploading}
-            aria-label="上传文件"
-            title="上传文件到知识库"
-            onClick={() => uploadInput.current?.click()}
-          >↥</button>
           <input
             ref={uploadInput}
             type="file"
@@ -641,6 +634,7 @@ export function KnowledgeNativeRepo({
         )}
         <div className="dsh-knowledge-repo-search">
           <input
+            ref={searchInput}
             type="search"
             aria-label="搜索文件"
             placeholder="搜索文件"
@@ -659,7 +653,13 @@ export function KnowledgeNativeRepo({
               : <div className="dsh-knowledge-repo-groups">
                 {navScope !== 'artifacts' && (
                   <section className="dsh-knowledge-repo-group">
-                    <h4>{navScope === 'recent' ? '最近' : '我的资料'}</h4>
+                    <div className="dsh-knowledge-repo-group-head">
+                      <h4>{navScope === 'recent' ? '最近' : '我的资料'}</h4>
+                      <div>
+                        <button type="button" title="新建 Markdown" onClick={() => { setCreating(value => !value); setCreateError('') }}>＋</button>
+                        <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>↥</button>
+                      </div>
+                    </div>
                     {visibleAttachments.length > 0 ? renderFileRows(visibleAttachments) : <p className="dsh-knowledge-repo-hint">暂无资料，点「上传」添加。</p>}
                   </section>
                 )}
@@ -698,6 +698,8 @@ export function KnowledgeNativeRepo({
             apiBase={apiBase}
             selection={selection}
             enabled={enabled && apiBase !== undefined}
+            baseName={base?.name}
+            onToggleSidebar={() => setSidebarCollapsed(value => !value)}
           />}
       </section>
       {sessionPane?.(sessionFile)}
@@ -709,13 +711,15 @@ interface NativeDocumentPaneProps {
   apiBase: string | undefined
   selection: Selection
   enabled: boolean
+  baseName?: string | undefined
+  onToggleSidebar: () => void
 }
 
 /**
  * Center column: text editor for Markdown/plain sources, read-only file
  * preview for binary sources, with explicit loading / conflict / error states.
  */
-function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneProps) {
+function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSidebar }: NativeDocumentPaneProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   const [meta, setMeta] = useState<DocumentTextState>()
@@ -830,6 +834,15 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
 
   const title = meta?.title.trim() || selection.title || fileNameOf(selection.sourcePath, selection.id)
   const sourceLabel = selection.artifactUrl === undefined ? (selection.sourcePath ?? selection.relPath) : selection.relPath
+  const breadcrumb = (
+    <nav className="dsh-knowledge-repo-breadcrumb" aria-label="当前位置">
+      <button type="button" title="收起/展开侧边栏" aria-label="收起或展开侧边栏" onClick={onToggleSidebar}>☰</button>
+      <span>资料库</span>
+      {baseName !== undefined && <><i>/</i><span>{baseName}</span></>}
+      <i>/</i>
+      <strong>{title}</strong>
+    </nav>
+  )
   const fileUrl = apiBase === undefined
     ? undefined
     : selection.artifactUrl === undefined
@@ -877,6 +890,7 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
+        {breadcrumb}
         <header className="dsh-knowledge-repo-document-head">
           <div>
             <h3>{title}</h3>
@@ -901,6 +915,7 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
 
   return (
     <div className="dsh-knowledge-repo-editor" data-repo-editor="text">
+      {breadcrumb}
       <header className="dsh-knowledge-repo-document-head">
         <div>
           <h3>{title}</h3>
