@@ -321,6 +321,7 @@ export function KnowledgeNativeRepo({
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [indexError, setIndexError] = useState('')
   const [search, setSearch] = useState('')
+  const [navScope, setNavScope] = useState<'all' | 'recent' | 'artifacts'>('all')
   const [reloadToken, setReloadToken] = useState(0)
   const [selection, setSelection] = useState<Selection>()
   const [creating, setCreating] = useState(false)
@@ -517,6 +518,9 @@ export function KnowledgeNativeRepo({
 
   const filteredArtifacts = filtered.filter(document => document.artifactUrl !== undefined)
   const filteredAttachments = filtered.filter(document => document.artifactUrl === undefined)
+  const visibleAttachments = navScope === 'recent'
+    ? [...filteredAttachments].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+    : filteredAttachments
 
   const renderFileRows = (items: RepoDocument[]) => (
     <ul className="dsh-knowledge-repo-file-list">
@@ -589,19 +593,20 @@ export function KnowledgeNativeRepo({
           >⟳</button>
           <button
             type="button"
-            className="dsh-knowledge-repo-new"
+            className="dsh-knowledge-repo-icon-button"
             disabled={listDisabled}
-            aria-expanded={creating}
+            aria-label="新建 Markdown"
             title="新建 Markdown 文件"
             onClick={() => { setCreating(value => !value); setCreateError('') }}
-          >＋ 新建</button>
+          >＋</button>
           <button
             type="button"
-            className="dsh-knowledge-repo-new"
+            className="dsh-knowledge-repo-icon-button"
             disabled={listDisabled || uploading}
+            aria-label="上传文件"
             title="上传文件到知识库"
             onClick={() => uploadInput.current?.click()}
-          >{uploading ? '上传中…' : '上传'}</button>
+          >↥</button>
           <input
             ref={uploadInput}
             type="file"
@@ -611,9 +616,9 @@ export function KnowledgeNativeRepo({
           />
         </header>
         <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
-          <button type="button" onClick={() => { setCreating(true); setCreateError('') }}>＋ 新建</button>
-          <button type="button" onClick={refresh}>◷ 最近</button>
-          <button type="button" onClick={() => document.getElementById('dsh-knowledge-artifacts')?.scrollIntoView({ block: 'start' })}>▱ 本地产物</button>
+          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
+          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope('recent')}>◷ 最近</button>
+          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope('artifacts')}>▱ 本地产物</button>
         </nav>
         {creating && (
           <form
@@ -653,27 +658,31 @@ export function KnowledgeNativeRepo({
             : listHint !== undefined
               ? <p className="dsh-knowledge-repo-hint" role="status">{listHint}</p>
               : <div className="dsh-knowledge-repo-groups">
-                <section className="dsh-knowledge-repo-group">
-                  <h4>我的资料</h4>
-                  {filteredAttachments.length > 0 ? renderFileRows(filteredAttachments) : <p className="dsh-knowledge-repo-hint">暂无资料，点「上传」添加。</p>}
-                </section>
-                <section className="dsh-knowledge-repo-group">
-                  <h4>团队空间</h4>
-                  <ul className="dsh-knowledge-repo-base-list">
-                    {bases.map(entry => (
-                      <li key={entry.id}>
-                        <button
-                          type="button"
-                          className={`dsh-knowledge-repo-base${baseId === entry.id ? ' is-active' : ''}`}
-                          onClick={() => { setSelectedBaseId(entry.id); setSelection(undefined) }}
-                        >
-                          <span>▱ {entry.name}</span>
-                          <small>{entry.count}</small>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
+                {navScope !== 'artifacts' && (
+                  <section className="dsh-knowledge-repo-group">
+                    <h4>{navScope === 'recent' ? '最近' : '我的资料'}</h4>
+                    {visibleAttachments.length > 0 ? renderFileRows(visibleAttachments) : <p className="dsh-knowledge-repo-hint">暂无资料，点「上传」添加。</p>}
+                  </section>
+                )}
+                {navScope === 'all' && (
+                  <section className="dsh-knowledge-repo-group">
+                    <h4>团队空间</h4>
+                    <ul className="dsh-knowledge-repo-base-list">
+                      {bases.map(entry => (
+                        <li key={entry.id}>
+                          <button
+                            type="button"
+                            className={`dsh-knowledge-repo-base${baseId === entry.id ? ' is-active' : ''}`}
+                            onClick={() => { setSelectedBaseId(entry.id); setSelection(undefined) }}
+                          >
+                            <span>▱ {entry.name}</span>
+                            <small>{entry.count}</small>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
                 <section className="dsh-knowledge-repo-group" id="dsh-knowledge-artifacts">
                   <h4>本地产物</h4>
                   {filteredArtifacts.length > 0 ? renderFileRows(filteredArtifacts) : <p className="dsh-knowledge-repo-hint">暂无本地制品文件。</p>}
