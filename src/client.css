@@ -2039,4 +2039,7 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-base-body .dsh-knowledge-repo-error-block{margin:4px 0 0}.dsh-knowledge-repo-attachment{display:flex;align-items:center;gap:8px}
 .dsh-knowledge-repo-attachment span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-knowledge-repo-attachment button{flex:0 0 auto;border:0;background:transparent;color:var(--text-muted);cursor:pointer;font-size:13px;line-height:1;padding:0 2px;border-radius:4px}
-.dsh-knowledge-repo-attachment button:hover{background:var(--surface-2);color:var(--text)}
+.dsh-knowledge-repo-attachment button:hover{background:var(--surface-2);color:var(--text)}/* 块编辑画布：撑满中央区域并自己滚动，富文本与源码两种模式一致 */
+.dsh-knowledge-repo-rich{display:flex;flex-direction:column;flex:1;min-height:0;height:auto;overflow:auto}
+.dsh-knowledge-repo-block-editor{display:flex;flex-direction:column;flex:1 0 auto;min-height:100%}
+.dsh-knowledge-repo-block-editor .ProseMirror{flex:1 1 auto;min-height:100%;outline:none}

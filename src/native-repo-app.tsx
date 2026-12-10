@@ -408,6 +408,29 @@ export function isEditableTextDocument(sourcePath: string | undefined): boolean 
   return TEXT_EXTENSIONS.has(extension)
 }
 
+/**
+ * Indexed archival documents may carry a path that names the archived blob (a
+ * content hash with no extension) instead of the original file. The display
+ * name always keeps it, so it decides the format when the path cannot.
+ */
+export function isTextSelection(selection: { sourcePath?: string | undefined; title?: string | undefined }): boolean {
+  const extension = sourceExtension(selection.sourcePath)
+  if (extension.length > 0) return TEXT_EXTENSIONS.has(extension)
+  const titleExtension = sourceExtension(selection.title)
+  return titleExtension.length === 0 || TEXT_EXTENSIONS.has(titleExtension)
+}
+
+function officeExtensionOf(selection: { sourcePath?: string | undefined; title?: string | undefined }): string | undefined {
+  for (const candidate of [selection.title, selection.sourcePath]) {
+    if (candidate === undefined) continue
+    const extension = sourceExtension(candidate)
+    if (OFFICE_EXTENSIONS.has(extension)) return extension
+  }
+  return undefined
+}
+
+const OFFICE_EXTENSIONS = new Set(['docx', 'xlsx', 'pptx', 'csv', 'tsv'])
+
 function fileNameOf(path: string | undefined, fallback: string): string {
   if (path === undefined || path.length === 0) return fallback
   return path.split(/[\\/]/u).pop() ?? fallback
@@ -695,7 +718,7 @@ export function KnowledgeNativeRepo({
         name: selection.title.trim() || fileNameOf(selection.sourcePath, selection.id),
         ...(selection.artifactUrl !== undefined
           ? { url: `${apiBase}/${selection.artifactUrl}`, kind: 'binary' as const }
-          : isEditableTextDocument(selection.sourcePath)
+          : isTextSelection(selection)
             ? { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/text`, kind: 'text' as const }
             : { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`, kind: 'binary' as const }),
       }, [apiBase, selection])
@@ -859,8 +882,8 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const [univerError, setUniverError] = useState('')
   const [officePdfUrl, setOfficePdfUrl] = useState<string>()
 
-  const editable = selection.artifactUrl === undefined && isEditableTextDocument(selection.sourcePath)
-  const office = !editable && isOfficeFile(selection.sourcePath ?? selection.relPath)
+  const editable = selection.artifactUrl === undefined && isTextSelection(selection)
+  const office = !editable && officeExtensionOf(selection) !== undefined
 
   const [openingOffice, setOpeningOffice] = useState(false)
   const [officeHandle, setOfficeHandle] = useState<string>()
