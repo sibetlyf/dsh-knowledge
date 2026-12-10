@@ -1,0 +1,106 @@
+/**
+ * BlockNote bundled into the plugin client (no network at runtime).
+ *
+ * This is the deterministic path: the three BlockNote packages ship inside
+ * `lib/client.js` and share the host's React, so no second dispatcher can
+ * appear. React/ReactDOM resolve to the plugin's externals.
+ */
+import { createRoot } from 'react-dom/client'
+import { useEffect } from 'react'
+import { BlockNoteView } from '@blocknote/mantine'
+import { useCreateBlockNote } from '@blocknote/react'
+import mantineCss from '@blocknote/mantine/style.css'
+import { createElement } from 'react'
+
+export interface BlockNoteLocalOptions {
+  host: HTMLElement
+  markdown: string
+  label: string
+  dark: boolean
+  onChange(markdown: string): void
+  onReady?(): void
+  onError?(message: string): void
+}
+
+export interface BlockNoteLocalHandle {
+  getMarkdown(): string | undefined
+  focus(): void
+  destroy(): void
+}
+
+const STYLE_ID = 'dsh-knowledge-blocknote-local-style'
+
+function ensureStyles(): void {
+  if (document.getElementById(STYLE_ID) !== null) return
+  const style = document.createElement('style')
+  style.id = STYLE_ID
+  style.textContent = mantineCss
+  document.head.append(style)
+}
+
+/** Mount the bundled BlockNote editor; resolves after the first parse. */
+export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promise<BlockNoteLocalHandle> {
+  ensureStyles()
+  let latest: string | undefined
+  let serializing = false
+  let openError: ((message: string) => void) | undefined
+
+  function Island(): ReturnType<typeof createElement> {
+    const editor = useCreateBlockNote()
+    useEffect(() => {
+      let cancelled = false
+      void (async () => {
+        try {
+          if (options.markdown.trim().length > 0) {
+            const blocks = await editor.tryParseMarkdownToBlocks(options.markdown)
+            if (cancelled) return
+            editor.replaceBlocks(editor.document, blocks)
+          }
+          latest = await editor.blocksToMarkdownLossy(editor.document)
+          if (!cancelled) options.onReady?.()
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (!cancelled) openError?.(message)
+        }
+      })()
+      const off = editor.onChange(() => {
+        if (serializing) return
+        serializing = true
+        void editor.blocksToMarkdownLossy(editor.document)
+          .then(markdown => {
+            serializing = false
+            if (markdown === latest) return
+            latest = markdown
+            options.onChange(markdown)
+          })
+          .catch(() => { serializing = false })
+      })
+      return () => { cancelled = true; off?.() }
+    }, [editor])
+    const View = BlockNoteView as unknown as (props: Record<string, unknown>) => ReturnType<typeof createElement>
+    return (createElement as (type: unknown, props: Record<string, unknown>) => ReturnType<typeof createElement>)(View, {
+      editor,
+      theme: options.dark ? 'dark' : 'light',
+      'aria-label': options.label,
+      className: 'dsh-knowledge-blocknote-surface',
+    })
+  }
+
+  openError = options.onError
+  const container = document.createElement('div')
+  container.className = 'dsh-knowledge-blocknote-host'
+  options.host.append(container)
+  const root = createRoot(container)
+  const Root = Island as unknown as (props: Record<string, never>) => ReturnType<typeof createElement>
+  root.render((createElement as (type: unknown, props: Record<string, never>) => ReturnType<typeof createElement>)(Root, {}))
+
+  return {
+    getMarkdown: () => latest,
+    focus: () => { container.querySelector<HTMLElement>('[contenteditable="true"]')?.focus() },
+    destroy: () => {
+      try { root.unmount() } catch { /* already unmounted */ }
+      container.remove()
+      options.host.replaceChildren()
+    },
+  }
+}

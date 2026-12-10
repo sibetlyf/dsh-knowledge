@@ -32,7 +32,10 @@ test('browser bundle supports legacy conversation and new keyed main workspaces'
   assert.match(source, /dsh-knowledge-workspace-title/)
   assert.match(source, /\\u8FD4\\u56DE\\u5BF9\\u8BDD/)
   assert.doesNotMatch(source, /dsh-knowledge-overlay|dsh-knowledge-mask/)
-  assert.doesNotMatch(source, /ResizeObserver|PANEL_SIZE_KEY/)
+  assert.doesNotMatch(source, /PANEL_SIZE_KEY/)
+  // The rich text canvas ships BlockNote twice: bundled, and a CDN-first loader.
+  assert.match(source, /dsh-knowledge-blocknote-local-style/)
+  assert.match(source, /esm\.sh/)
   assert.match(source, /settings\.plugins\.tab/)
   assert.match(source, /KnowledgeConnectionCard/)
   assert.match(source, /id:\s*"knowledge"/)

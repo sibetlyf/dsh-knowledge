@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createMarkdownEditor } from './web-note-editor.js'
-import { mountBlockNoteCdn } from './blocknote-cdn.js'
+import { mountRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 
 /**
@@ -1079,7 +1079,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     autosaveTimer.current = globalThis.setTimeout(() => { void saveRef.current() }, 1400)
     return () => { globalThis.clearTimeout(autosaveTimer.current) }
   }, [draft, readOnly, savedBody, state, selection.id])
-  const [editorEngine, setEditorEngine] = useState<'blocknote' | 'tiptap'>('blocknote')
+  const [editorEngine, setEditorEngine] = useState<'blocknote-cdn' | 'blocknote' | 'tiptap'>('blocknote-cdn')
   const saveRef = useRef(save)
   saveRef.current = save
   const draftRef = useRef(draft)
@@ -1089,7 +1089,28 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     if (state !== 'ready' || sourceMode || readOnly || host === null) return undefined
     let disposed = false
     let handle: { destroy(): void } | undefined
-    const fallback = (reason: string): void => {
+    void mountRichText({
+      host,
+      markdown: draftRef.current,
+      label: '正文',
+      dark: document.body.hasAttribute('data-ds-dark-theme'),
+      onChange(markdown) {
+        setDraft(markdown)
+        setSaveState('')
+      },
+      onReady(engine) {
+        if (disposed) return
+        setEditorEngine(engine)
+        setEditorError('')
+      },
+      onNotice(message) {
+        if (!disposed) setEditorError(message)
+      },
+    }).then(current => {
+      if (disposed) { current.destroy(); return }
+      handle = current
+    }).catch(error => {
+      if (disposed) return
       try {
         handle = createMarkdownEditor({
           host,
@@ -1102,34 +1123,11 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
           onSave() { void saveRef.current() },
         })
         setEditorEngine('tiptap')
-        setEditorError(`BlockNote 未能加载，已切到内置编辑器：${reason}`)
-      } catch (error) {
-        setEditorError(errorMessage(error))
+        setEditorError(`BlockNote 未能加载，已切到内置编辑器：${errorMessage(error)}`)
+      } catch (inner) {
+        setEditorError(errorMessage(inner))
         setSourceMode(true)
       }
-    }
-    void mountBlockNoteCdn({
-      host,
-      markdown: draftRef.current,
-      label: '正文',
-      dark: document.body.hasAttribute('data-ds-dark-theme'),
-      onReady() {
-        if (disposed) return
-        setEditorEngine('blocknote')
-        setEditorError('')
-      },
-      onChange(markdown) {
-        setDraft(markdown)
-        setSaveState('')
-      },
-      onError(message) {
-        if (!disposed) setEditorError(`BlockNote：${message}`)
-      },
-    }).then(current => {
-      if (disposed) { current.destroy(); return }
-      handle = current
-    }).catch(error => {
-      if (!disposed) fallback(errorMessage(error))
     })
     return () => {
       disposed = true
@@ -1215,7 +1213,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             <button type="button" disabled={readOnly} onClick={() => setSourceMode(value => !value)}>
               {sourceMode ? '可视化编辑' : 'Markdown 源码'}
             </button>
-            {!sourceMode && !readOnly && <span>{editorEngine === 'blocknote' ? 'BlockNote · 输入 / 插入内容块' : '输入 / 插入内容块'}</span>}
+            {!sourceMode && !readOnly && <span>{editorEngine === 'blocknote-cdn' ? 'BlockNote (CDN) · 输入 / 插入内容块' : editorEngine === 'blocknote' ? 'BlockNote · 输入 / 插入内容块' : '输入 / 插入内容块'}</span>}
           </div>
           {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
           {sourceMode || readOnly ? (
