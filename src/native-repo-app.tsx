@@ -1,0 +1,670 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+
+/**
+ * Experimental native three-column knowledge repository.
+ *
+ * Left   — flat file list of the first knowledge base, with search / refresh /
+ *          a "new Markdown" action; every row is a knowledge document.
+ * Center — Markdown/text editor backed by `GET/PUT docs/:id/text`; binary
+ *          sources (PDF / Office / image) render through `docs/:id/file` in an
+ *          iframe instead of pretending to be text.
+ * Right  — the DSH session mirror owned by its own component.
+ *
+ * It never talks to a plugin-owned model panel: the only APIs used are the
+ * existing same-origin management API and, in the right column, the real DSH
+ * session service. Loading / error states stay explicit so the workspace can
+ * fall back to the legacy management iframe when the probe fails.
+ */
+
+/** Matches config.apiPrefix's default; refined from the management page's meta. */
+const DEFAULT_MANAGEMENT_API_BASE = '/knowledge-api/v1'
+const CLIENT_HEADERS = { accept: 'application/json', 'x-dsh-knowledge-client': 'management-web' } as const
+const DOCUMENT_PAGE_LIMIT = 200
+const TITLE_LIMIT = 200
+/** Extensions served as editable text; everything else is a source file preview. */
+const TEXT_EXTENSIONS = new Set([
+  'md', 'markdown', 'mdx', 'txt', 'text', 'csv', 'tsv', 'json', 'jsonl',
+  'yaml', 'yml', 'toml', 'ini', 'log', 'xml', 'html', 'htm', 'css',
+  'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'sql', 'rs', 'go', 'py', 'sh',
+])
+
+interface KnowledgeBaseEntry {
+  id: string
+  name: string
+  count: number
+}
+
+/** One flat file-list row: a knowledge document, never a folder. */
+interface RepoDocument {
+  id: string
+  title: string
+  knowledgeBaseId: string
+  relPath: string
+  group: string
+  updatedAt: string
+  sourcePath?: string
+}
+
+interface DocumentPage {
+  items: RepoDocument[]
+  total: number
+}
+
+interface DocumentText {
+  id: string
+  title: string
+  version: number
+  body: string
+}
+
+interface DocumentTextState extends DocumentText {
+  editable: boolean
+}
+
+interface Selection {
+  id: string
+  /** Empty until the document text (or the list row) supplies a title. */
+  title: string
+  relPath: string
+  sourcePath?: string
+}
+
+class RepoRequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message) }
+}
+
+function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message.trim() : ''
+  return message.length === 0 ? '请求失败' : message
+}
+
+async function requestJson(
+  apiBase: string,
+  path: string,
+  signal: AbortSignal | undefined,
+  init: { method?: 'GET' | 'POST' | 'PUT'; body?: unknown } = {},
+): Promise<unknown> {
+  const headers: Record<string, string> = { ...CLIENT_HEADERS }
+  if (init.body !== undefined) headers['content-type'] = 'application/json'
+  const response = await fetch(`${apiBase}/${path}`, {
+    method: init.method ?? 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers,
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(signal === undefined ? {} : { signal }),
+  })
+  if (!response.ok) {
+    let message = `请求失败（HTTP ${response.status}）`
+    try {
+      const payload = await response.json() as { error?: unknown }
+      if (typeof payload.error === 'string' && payload.error.trim().length > 0) message = payload.error.trim()
+    } catch { /* keep the status based message */ }
+    throw new RepoRequestError(message, response.status)
+  }
+  return response.json() as Promise<unknown>
+}
+
+function asArray(value: unknown, keys: readonly string[] = ['items']): unknown[] {
+  if (Array.isArray(value)) return value
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const key of keys) {
+      const candidate = record[key]
+      if (Array.isArray(candidate)) return candidate
+    }
+  }
+  return []
+}
+
+function asText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function asCount(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
+
+function normalizeBases(value: unknown): KnowledgeBaseEntry[] {
+  const entries: KnowledgeBaseEntry[] = []
+  for (const item of asArray(value, ['knowledgeBases'])) {
+    if (item === null || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const id = asText(record.id).trim()
+    if (id.length === 0) continue
+    entries.push({ id, name: asText(record.name).trim() || id, count: 0 })
+  }
+  return entries
+}
+
+function normalizeStats(value: unknown): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const item of asArray(value)) {
+    if (item === null || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const id = asText(record.knowledgeBaseId).trim()
+    if (id.length === 0) continue
+    counts.set(id, (counts.get(id) ?? 0) + asCount(record.count))
+  }
+  return counts
+}
+
+function normalizeDocumentPage(value: unknown): DocumentPage {
+  const items: RepoDocument[] = []
+  for (const item of asArray(value, ['items', 'documents'])) {
+    if (item === null || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const id = asText(record.id).trim()
+    if (id.length === 0) continue
+    const relPath = asText(record.relPath).trim()
+    const sourcePath = asText(record.sourcePath).trim()
+    items.push({
+      id,
+      title: asText(record.title).trim() || relPath || id,
+      knowledgeBaseId: asText(record.knowledgeBaseId).trim(),
+      relPath,
+      group: asText(record.group),
+      updatedAt: asText(record.updatedAt),
+      ...(sourcePath.length === 0 ? {} : { sourcePath }),
+    })
+  }
+  const total = value !== null && typeof value === 'object' ? (value as Record<string, unknown>).total : undefined
+  return { items, total: Math.max(asCount(total), items.length) }
+}
+
+function normalizeDocumentText(value: unknown): DocumentTextState | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const id = asText(record.id).trim()
+  if (id.length === 0) return undefined
+  return {
+    id,
+    title: asText(record.title).trim(),
+    version: typeof record.version === 'number' && Number.isFinite(record.version) ? record.version : 0,
+    body: typeof record.body === 'string' ? record.body : '',
+    editable: record.editable !== false,
+  }
+}
+
+/** Prefer the page's own API-prefix meta so a custom `apiPrefix` keeps working. */
+export function apiBaseFromManagementHtml(html: string): string | undefined {
+  const tags = html.match(/<meta\b[^>]*>/giu) ?? []
+  for (const tag of tags) {
+    if (!/name\s*=\s*["']dsh-knowledge-api["']/iu.test(tag)) continue
+    const content = /content\s*=\s*["']([^"']*)["']/iu.exec(tag)?.[1]?.trim() ?? ''
+    const normalized = content.replace(/\/+$/u, '')
+    if (normalized.startsWith('/') && !normalized.startsWith('//')) return normalized
+  }
+  return undefined
+}
+
+async function discoverApiBase(pagePath: string, signal: AbortSignal): Promise<string> {
+  try {
+    const response = await fetch(pagePath, {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { accept: 'text/html' },
+      signal,
+    })
+    if (response.ok) {
+      const discovered = apiBaseFromManagementHtml(await response.text())
+      if (discovered !== undefined) return discovered
+    }
+  } catch {
+    // A page that cannot be read keeps the documented default prefix.
+  }
+  return DEFAULT_MANAGEMENT_API_BASE
+}
+
+function sourceExtension(sourcePath: string | undefined): string {
+  if (sourcePath === undefined || sourcePath.length === 0) return ''
+  const name = sourcePath.split(/[\\/]/u).pop() ?? ''
+  const dot = name.lastIndexOf('.')
+  return dot < 0 ? '' : name.slice(dot + 1).toLowerCase()
+}
+
+/** True when the document body is editable text rather than a binary source. */
+export function isEditableTextDocument(sourcePath: string | undefined): boolean {
+  const extension = sourceExtension(sourcePath)
+  if (extension.length === 0) return true
+  return TEXT_EXTENSIONS.has(extension)
+}
+
+function fileNameOf(path: string | undefined, fallback: string): string {
+  if (path === undefined || path.length === 0) return fallback
+  return path.split(/[\\/]/u).pop() ?? fallback
+}
+
+export interface KnowledgeNativeRepoProps {
+  /** Management page path used once to read the API prefix; never rendered. */
+  pagePath: string
+  /** True once the workspace probe reported a usable management API. */
+  enabled: boolean
+  /** Document requested from the host (citation / activity navigation). */
+  targetDocumentId?: string | undefined
+  /** Reports the open document title so the native strip can show it. */
+  onDocumentTitle?: ((title: string | undefined) => void) | undefined
+  /** Right column: the DSH session mirror, injected by the workspace. */
+  sessionPane?: ReactNode
+}
+
+export function KnowledgeNativeRepo({
+  pagePath,
+  enabled,
+  targetDocumentId,
+  onDocumentTitle,
+  sessionPane,
+}: KnowledgeNativeRepoProps) {
+  const [apiBase, setApiBase] = useState<string>()
+  const [bases, setBases] = useState<KnowledgeBaseEntry[]>([])
+  const [baseId, setBaseId] = useState<string>()
+  const [documents, setDocuments] = useState<RepoDocument[]>([])
+  const [documentTotal, setDocumentTotal] = useState(0)
+  const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [indexError, setIndexError] = useState('')
+  const [search, setSearch] = useState('')
+  const [reloadToken, setReloadToken] = useState(0)
+  const [selection, setSelection] = useState<Selection>()
+  const [creating, setCreating] = useState(false)
+  const [newTitle, setNewTitle] = useState('')
+  const [createError, setCreateError] = useState('')
+  const [creatingBusy, setCreatingBusy] = useState(false)
+  const appliedTarget = useRef<string>()
+  const titleCallback = useRef(onDocumentTitle)
+  titleCallback.current = onDocumentTitle
+
+  // Resolve the API prefix from the management page before any data request.
+  useEffect(() => {
+    if (!enabled || pagePath.length === 0) {
+      setApiBase(undefined)
+      return undefined
+    }
+    const controller = new AbortController()
+    void discoverApiBase(pagePath, controller.signal).then(value => {
+      if (!controller.signal.aborted) setApiBase(value)
+    })
+    return () => { controller.abort() }
+  }, [enabled, pagePath])
+
+  // Load the knowledge bases, per-base document counts and the flat document index.
+  useEffect(() => {
+    if (!enabled || apiBase === undefined) return undefined
+    const controller = new AbortController()
+    setIndexState('loading')
+    setIndexError('')
+    void (async () => {
+      try {
+        const basesValue = await requestJson(apiBase, 'knowledge-bases', controller.signal)
+        const nextBases = normalizeBases(basesValue)
+        // Counts are cosmetic: a stats failure must never hide the file list.
+        const statsValue = await requestJson(apiBase, 'documents/stats', controller.signal).catch(() => undefined)
+        if (controller.signal.aborted) return
+        const counts = normalizeStats(statsValue)
+        const withCounts = nextBases.map(entry => ({ ...entry, count: counts.get(entry.id) ?? 0 }))
+        const chosen = withCounts[0]
+        const query = chosen === undefined
+          ? `documents?index=1&limit=${DOCUMENT_PAGE_LIMIT}`
+          : `documents?index=1&knowledgeBaseId=${encodeURIComponent(chosen.id)}&limit=${DOCUMENT_PAGE_LIMIT}`
+        const documentsValue = await requestJson(apiBase, query, controller.signal)
+        if (controller.signal.aborted) return
+        const page = normalizeDocumentPage(documentsValue)
+        setBases(withCounts)
+        setBaseId(chosen?.id)
+        setDocuments(page.items)
+        setDocumentTotal(page.total)
+        setIndexState('ready')
+      } catch (failure) {
+        if (controller.signal.aborted) return
+        setIndexError(errorMessage(failure))
+        setIndexState('error')
+      }
+    })()
+    return () => { controller.abort() }
+  }, [apiBase, enabled, reloadToken])
+
+  const selectDocument = useCallback((next: Selection) => {
+    setSelection(next)
+    setCreating(false)
+    setCreateError('')
+  }, [])
+
+  // First load opens the first file, so the center pane always has content.
+  useEffect(() => {
+    if (selection !== undefined || documents.length === 0) return
+    const first = documents[0]
+    if (first === undefined) return
+    setSelection({
+      id: first.id,
+      title: first.title,
+      relPath: first.relPath,
+      ...(first.sourcePath === undefined ? {} : { sourcePath: first.sourcePath }),
+    })
+  }, [documents, selection])
+
+  // Host-driven navigation (citation links, knowledge activity) opens that document.
+  useEffect(() => {
+    if (targetDocumentId === undefined || targetDocumentId.length === 0) return
+    if (appliedTarget.current === targetDocumentId) return
+    appliedTarget.current = targetDocumentId
+    const known = documents.find(document => document.id === targetDocumentId)
+    selectDocument(known === undefined
+      ? { id: targetDocumentId, title: '', relPath: '' }
+      : {
+          id: known.id,
+          title: known.title,
+          relPath: known.relPath,
+          ...(known.sourcePath === undefined ? {} : { sourcePath: known.sourcePath }),
+        })
+  }, [documents, selectDocument, targetDocumentId])
+
+  useEffect(() => {
+    const callback = titleCallback.current
+    if (callback === undefined) return
+    const title = selection === undefined ? undefined : selection.title.trim() || undefined
+    callback(title)
+  }, [selection])
+
+  const refresh = useCallback(() => { setReloadToken(value => value + 1) }, [])
+
+  const reloadListThen = useCallback(async (selectId: string): Promise<void> => {
+    // The projection of a freshly created entry is written before POST entries
+    // resolves, so one refetch is enough; the explicit selection keeps the new
+    // document open even before its list row is repainted.
+    selectDocument({ id: selectId, title: newTitle.trim(), relPath: '' })
+    setReloadToken(value => value + 1)
+  }, [newTitle, selectDocument])
+
+  const createMarkdown = useCallback(async (): Promise<void> => {
+    const title = newTitle.trim()
+    if (title.length === 0 || title.length > TITLE_LIMIT || apiBase === undefined || creatingBusy) return
+    setCreatingBusy(true)
+    setCreateError('')
+    try {
+      const created = await requestJson(apiBase, 'entries', undefined, {
+        method: 'POST',
+        body: {
+          draft: {
+            ...(baseId === undefined ? {} : { knowledgeBaseId: baseId }),
+            title,
+            body: `# ${title}\n`,
+            type: 'fact',
+            scope: { kind: 'global' },
+            confidence: 0.8,
+          },
+        },
+      })
+      const id = created !== null && typeof created === 'object' ? asText((created as Record<string, unknown>).id).trim() : ''
+      if (id.length === 0) throw new Error('创建成功但没有拿到文档标识，请刷新后查看')
+      await reloadListThen(id)
+      setNewTitle('')
+      setCreating(false)
+    } catch (failure) {
+      setCreateError(errorMessage(failure))
+    } finally {
+      setCreatingBusy(false)
+    }
+  }, [apiBase, baseId, creatingBusy, newTitle, reloadListThen])
+
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    if (query.length === 0) return documents
+    return documents.filter(document => `${document.title}\n${document.relPath}`.toLowerCase().includes(query))
+  }, [documents, search])
+
+  const base = bases.find(entry => entry.id === baseId)
+  const listDisabled = !enabled || apiBase === undefined
+  const listHint = !enabled
+    ? '知识库连接后显示文件。'
+    : indexState === 'loading' && documents.length === 0
+      ? '正在读取…'
+      : indexState === 'error'
+        ? undefined
+        : documents.length === 0
+          ? '这个知识库还没有 Markdown 文件。'
+          : filtered.length === 0
+            ? '没有匹配的文件。'
+            : undefined
+
+  return (
+    <div className="dsh-knowledge-repo" data-native-repo="true">
+      <aside className="dsh-knowledge-repo-files" aria-label="知识文件">
+        <header className="dsh-knowledge-repo-files-head">
+          <strong className="dsh-knowledge-repo-files-title">{base?.name ?? '文件'}</strong>
+          <button
+            type="button"
+            className="dsh-knowledge-repo-icon-button"
+            aria-label="刷新文件列表"
+            title="刷新文件列表"
+            disabled={listDisabled || indexState === 'loading'}
+            onClick={refresh}
+          >⟳</button>
+          <button
+            type="button"
+            className="dsh-knowledge-repo-new"
+            disabled={listDisabled}
+            aria-expanded={creating}
+            title="新建 Markdown 文件"
+            onClick={() => { setCreating(value => !value); setCreateError('') }}
+          >＋ 新建</button>
+        </header>
+        {creating && (
+          <form
+            className="dsh-knowledge-repo-new-form"
+            onSubmit={event => { event.preventDefault(); void createMarkdown() }}
+          >
+            <input
+              type="text"
+              aria-label="新 Markdown 标题"
+              placeholder="标题，例如：发布流程"
+              value={newTitle}
+              maxLength={TITLE_LIMIT}
+              disabled={creatingBusy}
+              onChange={event => setNewTitle(event.target.value)}
+              autoFocus
+            />
+            <button type="submit" disabled={creatingBusy || newTitle.trim().length === 0}>{creatingBusy ? '创建中…' : '创建'}</button>
+            <button type="button" disabled={creatingBusy} onClick={() => { setCreating(false); setNewTitle(''); setCreateError('') }}>取消</button>
+            {createError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{createError}</p>}
+          </form>
+        )}
+        <div className="dsh-knowledge-repo-search">
+          <input
+            type="search"
+            aria-label="搜索文件"
+            placeholder="搜索文件"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+          />
+        </div>
+        <div className="dsh-knowledge-repo-files-body">
+          {indexState === 'error'
+            ? <div className="dsh-knowledge-repo-error-block" role="alert">
+              <p>{indexError}</p>
+              <button type="button" onClick={refresh}>重试</button>
+            </div>
+            : listHint !== undefined
+              ? <p className="dsh-knowledge-repo-hint" role="status">{listHint}</p>
+              : <ul className="dsh-knowledge-repo-file-list">
+                {filtered.map(document => (
+                  <li key={document.id}>
+                    <button
+                      type="button"
+                      className={`dsh-knowledge-repo-file${selection?.id === document.id ? ' is-active' : ''}`}
+                      aria-current={selection?.id === document.id ? 'page' : undefined}
+                      title={document.sourcePath ?? document.relPath}
+                      onClick={() => selectDocument({
+                        id: document.id,
+                        title: document.title,
+                        relPath: document.relPath,
+                        ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
+                      })}
+                    >
+                      <span className="dsh-knowledge-repo-file-name">{document.title}</span>
+                      <span className="dsh-knowledge-repo-file-meta">{document.sourcePath === undefined ? document.relPath : fileNameOf(document.sourcePath, document.relPath)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>}
+        </div>
+        {documentTotal > documents.length && <p className="dsh-knowledge-repo-files-foot">仅显示前 {documents.length} 篇，共 {documentTotal} 篇</p>}
+      </aside>
+      <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
+        {selection === undefined
+          ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
+          : <NativeDocumentPane
+            key={selection.id}
+            apiBase={apiBase}
+            selection={selection}
+            enabled={enabled && apiBase !== undefined}
+          />}
+      </section>
+      {sessionPane}
+    </div>
+  )
+}
+
+interface NativeDocumentPaneProps {
+  apiBase: string | undefined
+  selection: Selection
+  enabled: boolean
+}
+
+/**
+ * Center column: text editor for Markdown/plain sources, read-only file
+ * preview for binary sources, with explicit loading / conflict / error states.
+ */
+function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneProps) {
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [loadError, setLoadError] = useState('')
+  const [meta, setMeta] = useState<DocumentTextState>()
+  const [draft, setDraft] = useState('')
+  const [version, setVersion] = useState(0)
+  const [savedBody, setSavedBody] = useState('')
+  const [saveState, setSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('')
+  const [saveError, setSaveError] = useState('')
+  const [reloadToken, setReloadToken] = useState(0)
+
+  const editable = isEditableTextDocument(selection.sourcePath)
+
+  useEffect(() => {
+    if (!enabled || apiBase === undefined || !editable) {
+      setState(editable ? 'loading' : 'ready')
+      return undefined
+    }
+    const controller = new AbortController()
+    setState('loading')
+    setLoadError('')
+    setSaveState('')
+    setSaveError('')
+    void (async () => {
+      try {
+        const value = await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, controller.signal)
+        if (controller.signal.aborted) return
+        const text = normalizeDocumentText(value)
+        if (text === undefined) throw new Error('文档内容无法识别')
+        setMeta(text)
+        setVersion(text.version)
+        setDraft(text.body)
+        setSavedBody(text.body)
+        setState('ready')
+      } catch (failure) {
+        if (controller.signal.aborted) return
+        setLoadError(errorMessage(failure))
+        setState('error')
+      }
+    })()
+    return () => { controller.abort() }
+  }, [apiBase, editable, enabled, reloadToken, selection.id])
+
+  const dirty = state === 'ready' && draft !== savedBody
+  const readOnly = meta?.editable === false
+
+  const save = useCallback(async (): Promise<void> => {
+    if (apiBase === undefined || !dirty || saveState === 'saving' || readOnly) return
+    setSaveState('saving')
+    setSaveError('')
+    try {
+      const value = await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, undefined, {
+        method: 'PUT',
+        body: { body: draft, expectedVersion: version },
+      })
+      const saved = normalizeDocumentText(value)
+      if (saved === undefined) throw new Error('保存结果无法识别')
+      setVersion(saved.version)
+      setSavedBody(draft)
+      setSaveState('saved')
+    } catch (failure) {
+      setSaveState('error')
+      setSaveError(failure instanceof RepoRequestError && failure.status === 409
+        ? '文档已被修改，请刷新后重试（不会覆盖别人的改动）'
+        : errorMessage(failure))
+    }
+  }, [apiBase, dirty, draft, readOnly, saveState, selection.id, version])
+
+  const title = meta?.title.trim() || selection.title || fileNameOf(selection.sourcePath, selection.id)
+  const sourceLabel = selection.sourcePath ?? selection.relPath
+  const fileUrl = apiBase === undefined ? undefined : `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
+
+  if (!editable) {
+    return (
+      <div className="dsh-knowledge-repo-preview" data-repo-preview="file">
+        <header className="dsh-knowledge-repo-document-head">
+          <div>
+            <h3>{title}</h3>
+            <p>{sourceLabel}</p>
+          </div>
+          {fileUrl !== undefined && <a href={fileUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
+        </header>
+        {fileUrl === undefined
+          ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
+          : <iframe className="dsh-knowledge-repo-file-frame" src={fileUrl} title={`${title} 文件预览`} />}
+      </div>
+    )
+  }
+
+  return (
+    <div className="dsh-knowledge-repo-editor" data-repo-editor="text">
+      <header className="dsh-knowledge-repo-document-head">
+        <div>
+          <h3>{title}</h3>
+          <p>{sourceLabel}</p>
+        </div>
+        <span className="dsh-knowledge-repo-save-state" data-save-state={saveState} role="status" aria-live="polite">
+          {saveState === 'saving' ? '保存中…' : saveState === 'saved' && !dirty ? '已保存' : dirty ? '未保存' : state === 'ready' ? '已保存' : ''}
+        </span>
+        <button
+          type="button"
+          className="dsh-knowledge-repo-save"
+          disabled={!dirty || saveState === 'saving' || readOnly}
+          title={readOnly ? '这篇文档当前只读' : '保存（Ctrl+S）'}
+          onClick={() => { void save() }}
+        >保存</button>
+      </header>
+      {state === 'loading' && <p className="dsh-knowledge-repo-hint" role="status">正在读取文档…</p>}
+      {state === 'error' && (
+        <div className="dsh-knowledge-repo-error-block" role="alert">
+          <p>{loadError}</p>
+          <button type="button" onClick={() => setReloadToken(value => value + 1)}>重试</button>
+        </div>
+      )}
+      {state === 'ready' && (
+        <textarea
+          className="dsh-knowledge-repo-textarea"
+          aria-label={`${title} 正文`}
+          value={draft}
+          readOnly={readOnly}
+          spellCheck={false}
+          onChange={event => { setDraft(event.target.value); setSaveState('') }}
+          onKeyDown={event => {
+            if (event.key === 's' && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault()
+              void save()
+            }
+          }}
+        />
+      )}
+      {saveError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{saveError}</p>}
+    </div>
+  )
+}

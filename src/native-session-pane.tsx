@@ -1,0 +1,311 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+
+/**
+ * Read-only DSH session mirror for the native repository's right column.
+ *
+ * It never calls a plugin-owned model: the pane retains the real DSH session
+ * (`sessions.retain`), subscribes to its event source, and sends through
+ * `session.prompt`, so the conversation lives in the same session as the rest
+ * of the UI (the same pattern work-desk uses).
+ */
+
+/** Minimal event shape: only the fields the mirror reads are declared. */
+interface SessionEventLike {
+  type?: string
+  seq?: number
+  data?: {
+    content?: unknown
+    message?: { content?: unknown }
+    source?: { kind?: string }
+    chunk?: { type?: string; text?: string }
+    attemptId?: string
+  }
+}
+
+interface SessionEntryLike {
+  type?: string
+  event?: SessionEventLike
+}
+
+interface SessionWindowLike {
+  entries?: readonly SessionEntryLike[]
+}
+
+/** The subset of `eventSource` the mirror subscribes to. */
+export interface NativeSessionEventSource {
+  getSnapshot(): SessionWindowLike
+  subscribe(listener: () => void): () => void
+}
+
+/** The lifecycle snapshot the mirror reads for the running indicator. */
+export interface NativeSessionSnapshot {
+  running?: boolean
+  openState?: string
+}
+
+/** The subset of `SessionFace` the mirror uses. */
+export interface NativeSessionFace {
+  getSnapshot?(): NativeSessionSnapshot
+  subscribe?(listener: () => void): () => void
+  prompt(content: readonly { type: 'text'; text: string }[], mode: 'queue'): Promise<unknown>
+}
+
+/** The subset of `SessionBinding` the mirror reads after `ready` settles. */
+export interface NativeSessionBinding {
+  sessionId?: string
+  eventSource?: NativeSessionEventSource
+  session?: NativeSessionFace
+}
+
+/** The subset of `SessionReference` the mirror owns and releases. */
+export interface NativeSessionReference {
+  ready: Promise<NativeSessionBinding>
+  release?(): void
+}
+
+/** The subset of the host `sessions` service the mirror needs. */
+export interface NativeSessionsService {
+  retain?(target: string, options: { source: string }): NativeSessionReference
+}
+
+/** One flattened conversation row. */
+interface SessionMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  tools: string[]
+}
+
+const EMPTY_SNAPSHOT: NativeSessionSnapshot = {}
+const EMPTY_ENTRIES: readonly SessionEntryLike[] = []
+/** The mirror only shows the tail of a long session instead of growing without bound. */
+const MESSAGE_LIMIT = 40
+const LIVE_TEXT_LIMIT = 120_000
+const SOURCE = 'dsh-knowledge'
+
+function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message.trim() : ''
+  return message.length === 0 ? '会话读取失败' : message
+}
+
+function textOfBlocks(blocks: unknown): string {
+  if (!Array.isArray(blocks)) return ''
+  const parts: string[] = []
+  for (const block of blocks) {
+    if (block === null || typeof block !== 'object') continue
+    const record = block as Record<string, unknown>
+    if (record.type === 'text' && typeof record.text === 'string') parts.push(record.text)
+  }
+  return parts.join('')
+}
+
+function toolNamesOf(blocks: unknown): string[] {
+  if (!Array.isArray(blocks)) return []
+  const names: string[] = []
+  for (const block of blocks) {
+    if (block === null || typeof block !== 'object') continue
+    const record = block as Record<string, unknown>
+    if (record.type === 'tool-call' && typeof record.name === 'string' && record.name.length > 0) names.push(record.name)
+  }
+  return names
+}
+
+/**
+ * Flatten session events into display rows. Only human-authored user messages
+ * are shown, so synthetic reminders and skill injections never appear as chat.
+ */
+export function sessionMessages(entries: readonly SessionEntryLike[] | undefined): SessionMessage[] {
+  const messages: SessionMessage[] = []
+  for (const entry of entries ?? EMPTY_ENTRIES) {
+    if (entry?.type !== 'event') continue
+    const event = entry.event
+    const seq = typeof event?.seq === 'number' ? event.seq : 0
+    if (event?.type === 'user/message') {
+      const kind = event.data?.source?.kind
+      if (kind !== undefined && kind !== 'user') continue
+      const text = textOfBlocks(event.data?.content).trim()
+      if (text.length > 0) messages.push({ id: `u${seq}`, role: 'user', text, tools: [] })
+    } else if (event?.type === 'assistant/message') {
+      const text = textOfBlocks(event.data?.message?.content).trim()
+      const tools = toolNamesOf(event.data?.message?.content)
+      if (text.length > 0 || tools.length > 0) messages.push({ id: `a${seq}`, role: 'assistant', text, tools })
+    }
+  }
+  return messages.slice(-MESSAGE_LIMIT)
+}
+
+/** Concatenate the live streaming deltas of the newest assistant attempt. */
+export function sessionLiveText(entries: readonly SessionEntryLike[] | undefined): string {
+  let text = ''
+  let attempt: string | undefined
+  for (const entry of entries ?? EMPTY_ENTRIES) {
+    const event = entry?.event
+    if (event?.type === 'assistant/message') { text = ''; attempt = undefined }
+    if (entry?.type !== 'transient' || event?.type !== 'assistant/live-chunk') continue
+    const chunk = event.data?.chunk
+    if (chunk?.type !== 'text-delta') continue
+    const id = event.data?.attemptId
+    if (attempt !== id) { text = ''; attempt = id }
+    text += chunk.text ?? ''
+  }
+  return text.slice(-LIVE_TEXT_LIMIT)
+}
+
+/** `prompt` resolves with the host result; a rejected admission is reported, not thrown. */
+function promptFailure(result: unknown): string | undefined {
+  if (result === null || typeof result !== 'object') return undefined
+  const record = result as { ok?: unknown; error?: { message?: unknown }; message?: unknown }
+  if (record.ok !== false) return undefined
+  if (typeof record.error?.message === 'string' && record.error.message.length > 0) return record.error.message
+  if (typeof record.message === 'string' && record.message.length > 0) return record.message
+  return '发送失败'
+}
+
+export interface NativeSessionPaneProps {
+  /** Host `sessions` service, or undefined when the host does not expose it. */
+  sessions: NativeSessionsService | undefined
+  /** Session to mirror; undefined renders an explicit empty state. */
+  sessionId: string | undefined
+  /** Optional heading override. */
+  title?: string | undefined
+}
+
+export function NativeSessionPane({ sessions, sessionId, title }: NativeSessionPaneProps) {
+  const [binding, setBinding] = useState<NativeSessionBinding | undefined>()
+  const [entries, setEntries] = useState<readonly SessionEntryLike[]>(EMPTY_ENTRIES)
+  const [error, setError] = useState('')
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const scroller = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    setBinding(undefined)
+    setEntries(EMPTY_ENTRIES)
+    setError('')
+    setText('')
+    if (sessions === undefined || typeof sessions.retain !== 'function') {
+      setError(sessionId === undefined ? '' : '当前宿主没有会话服务，无法镜像 DSH 会话。')
+      return undefined
+    }
+    if (sessionId === undefined || sessionId.length === 0) return undefined
+    let cancelled = false
+    let off: (() => void) | undefined
+    let reference: NativeSessionReference | undefined
+    try {
+      reference = sessions.retain(sessionId, { source: SOURCE })
+    } catch (failure) {
+      setError(errorMessage(failure))
+      return undefined
+    }
+    void reference.ready.then(bound => {
+      if (cancelled) return
+      setBinding(bound)
+      const source = bound.eventSource
+      if (source === undefined) return
+      const read = (): void => { setEntries(source.getSnapshot().entries ?? EMPTY_ENTRIES) }
+      read()
+      off = source.subscribe(read)
+    }).catch(failure => {
+      if (!cancelled) setError(errorMessage(failure))
+    })
+    return () => {
+      cancelled = true
+      if (off !== undefined) off()
+      try { reference?.release?.() } catch { /* a released reference must not break unmount */ }
+    }
+  }, [sessions, sessionId])
+
+  const subscribeSnapshot = useCallback(
+    (listener: () => void) => binding?.session?.subscribe?.(listener) ?? (() => {}),
+    [binding],
+  )
+  const readSnapshot = useCallback(() => binding?.session?.getSnapshot?.() ?? EMPTY_SNAPSHOT, [binding])
+  const snapshot = useSyncExternalStore(subscribeSnapshot, readSnapshot)
+
+  const messages = useMemo(() => sessionMessages(entries), [entries])
+  const liveText = useMemo(() => sessionLiveText(entries), [entries])
+  const running = snapshot.running === true
+
+  useEffect(() => {
+    const element = scroller.current
+    if (element === null) return
+    element.scrollTop = element.scrollHeight
+  }, [messages.length, liveText, running])
+
+  const send = async (): Promise<void> => {
+    const value = text.trim()
+    const face = binding?.session
+    if (value.length === 0 || face === undefined || sending) return
+    setSending(true)
+    setError('')
+    try {
+      const result = await face.prompt([{ type: 'text', text: value }], 'queue')
+      const failure = promptFailure(result)
+      if (failure === undefined) setText('')
+      else setError(failure)
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const disabled = binding?.session === undefined || sending
+  const shortId = sessionId === undefined ? '' : sessionId.length > 12 ? `${sessionId.slice(0, 12)}…` : sessionId
+
+  return (
+    <aside className="dsh-knowledge-repo-session" aria-label="DSH 会话镜像" data-native-session-pane="true" data-session-id={sessionId ?? ''}>
+      <header className="dsh-knowledge-repo-session-head">
+        <strong className="dsh-knowledge-repo-session-title">{title ?? 'DSH 会话'}</strong>
+        <span className="dsh-knowledge-repo-session-engine" data-running={running ? 'true' : 'false'} title={running ? '这条会话正在运行' : '这条就是 DSH 的会话，不是插件自己的模型调用'}>
+          <i aria-hidden="true" />
+          {running ? '运行中' : binding === undefined ? '未连接' : '已连接'}
+        </span>
+        {shortId.length > 0 && <span className="dsh-knowledge-repo-session-id" title={sessionId}>{shortId}</span>}
+      </header>
+      <div className="dsh-knowledge-repo-session-body" ref={scroller} aria-live="polite">
+        {error.length > 0 && <p className="dsh-knowledge-repo-session-error" role="alert">{error}</p>}
+        {binding === undefined && error.length === 0 && (
+          <p className="dsh-knowledge-repo-session-hint" role="status">
+            {sessions !== undefined && typeof sessions.retain === 'function' && sessionId !== undefined
+              ? '正在接上会话…'
+              : sessions === undefined
+                ? '这个宿主没有会话服务，会话镜像不可用。'
+                : '进入一条会话后，这里会镜像它的消息。'}
+          </p>
+        )}
+        {binding !== undefined && messages.length === 0 && liveText.length === 0 && (
+          <p className="dsh-knowledge-repo-session-hint">这里就是 DSH 的会话；消息会实时出现在这里。</p>
+        )}
+        {messages.map(message => (
+          <div key={message.id} className={`dsh-knowledge-repo-message is-${message.role}`}>
+            {message.text.length > 0 && <p>{message.text}</p>}
+            {message.tools.length > 0 && <p className="dsh-knowledge-repo-message-tools">{message.tools.join(' · ')}</p>}
+          </div>
+        ))}
+        {liveText.length > 0 && <div className="dsh-knowledge-repo-message is-assistant is-streaming"><p>{liveText}</p></div>}
+        {running && liveText.length === 0 && <p className="dsh-knowledge-repo-session-hint">正在处理……</p>}
+      </div>
+      <form
+        className="dsh-knowledge-repo-session-composer"
+        onSubmit={event => { event.preventDefault(); void send() }}
+      >
+        <textarea
+          rows={1}
+          aria-label="给当前 DSH 会话发消息"
+          value={text}
+          placeholder={binding === undefined ? '接上会话后可在这里说话' : '说一句话，进的是同一条 DSH 会话'}
+          disabled={disabled}
+          onChange={event => setText(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              void send()
+            }
+          }}
+        />
+        <button type="submit" disabled={disabled || text.trim().length === 0} aria-label="发送">发送</button>
+      </form>
+    </aside>
+  )
+}

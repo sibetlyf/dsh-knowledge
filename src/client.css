@@ -1276,3 +1276,591 @@ body[data-ds-dark-theme] :is(
 @media (max-width: 640px) { .dsh-knowledge-morning-card { border-radius: 16px; padding: 15px; } .dsh-knowledge-morning-hero { gap: 14px; } }
 
 .dsh-knowledge-sidebar-frame{display:block;width:100%;height:100%;min-height:420px;border:0;border-radius:10px;background:var(--surface-1,#fff)}
+
+/* Phase 3 experimental native repository: flat file list, native text editor
+ * and a DSH session mirror replace the embedded management page for entry
+ * documents. Notes / writeback / citation views still fall back to the iframe. */
+.dsh-knowledge-native-split[data-native-layout="repo"] {
+  padding: 6px 10px 10px;
+}
+
+.dsh-knowledge-repo {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr) 360px;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  color: var(--knowledge-text);
+}
+
+.dsh-knowledge-repo-files,
+.dsh-knowledge-repo-document,
+.dsh-knowledge-repo-session {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 11px;
+  background: var(--knowledge-pane);
+  box-shadow: var(--knowledge-glass-shadow);
+  -webkit-backdrop-filter: var(--knowledge-glass-filter);
+  backdrop-filter: var(--knowledge-glass-filter);
+}
+
+.dsh-knowledge-repo-files-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 6px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--knowledge-border) 70%, transparent);
+}
+
+.dsh-knowledge-repo-files-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--knowledge-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-knowledge-repo-icon-button,
+.dsh-knowledge-repo-new {
+  flex: none;
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 8px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.dsh-knowledge-repo-icon-button:hover:not(:disabled),
+.dsh-knowledge-repo-new:hover:not(:disabled) {
+  border-color: var(--knowledge-text-tertiary);
+  background: var(--knowledge-hover);
+}
+
+.dsh-knowledge-repo-icon-button:disabled,
+.dsh-knowledge-repo-new:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+.dsh-knowledge-repo-icon-button:focus-visible,
+.dsh-knowledge-repo-new:focus-visible,
+.dsh-knowledge-repo-new-form button:focus-visible,
+.dsh-knowledge-repo-file:focus-visible,
+.dsh-knowledge-repo-save:focus-visible,
+.dsh-knowledge-repo-session-composer button:focus-visible {
+  outline: 2px solid var(--knowledge-accent);
+  outline-offset: 2px;
+}
+
+.dsh-knowledge-repo-new-form {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 5px;
+  padding: 7px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--knowledge-border) 70%, transparent);
+}
+
+.dsh-knowledge-repo-new-form input {
+  grid-column: 1 / -1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 8px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.dsh-knowledge-repo-new-form input::placeholder,
+.dsh-knowledge-repo-search input::placeholder,
+.dsh-knowledge-repo-session-composer textarea::placeholder {
+  color: var(--knowledge-text-tertiary);
+}
+
+.dsh-knowledge-repo-new-form button {
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 8px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dsh-knowledge-repo-new-form button:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+.dsh-knowledge-repo-new-form .dsh-knowledge-repo-error {
+  grid-column: 1 / -1;
+}
+
+.dsh-knowledge-repo-search {
+  flex: none;
+  padding: 6px 8px;
+}
+
+.dsh-knowledge-repo-search input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 8px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.dsh-knowledge-repo-files-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 6px 6px;
+}
+
+.dsh-knowledge-repo-file-list {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dsh-knowledge-repo-file {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--knowledge-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dsh-knowledge-repo-file:hover {
+  background: var(--knowledge-hover);
+}
+
+.dsh-knowledge-repo-file.is-active {
+  border-color: color-mix(in srgb, var(--knowledge-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--knowledge-accent) 11%, transparent);
+}
+
+.dsh-knowledge-repo-file-name,
+.dsh-knowledge-repo-file-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-knowledge-repo-file-name {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.dsh-knowledge-repo-file-meta {
+  color: var(--knowledge-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.dsh-knowledge-repo-hint {
+  margin: 8px 4px;
+  color: var(--knowledge-text-tertiary);
+  font-size: 11.5px;
+  line-height: 17px;
+}
+
+.dsh-knowledge-repo-files-foot {
+  flex: none;
+  margin: 0;
+  padding: 5px 10px 7px;
+  border-top: 1px solid color-mix(in srgb, var(--knowledge-border) 70%, transparent);
+  color: var(--knowledge-text-tertiary);
+  font-size: 10.5px;
+}
+
+.dsh-knowledge-repo-error,
+.dsh-knowledge-repo-error-block p {
+  margin: 0;
+  color: var(--knowledge-danger);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.dsh-knowledge-repo-error {
+  padding: 2px 8px 4px;
+}
+
+.dsh-knowledge-repo-error-block {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 8px;
+}
+
+.dsh-knowledge-repo-error-block button {
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 2px 10px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 7px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dsh-knowledge-repo-editor,
+.dsh-knowledge-repo-preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.dsh-knowledge-repo-document-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--knowledge-border) 70%, transparent);
+}
+
+.dsh-knowledge-repo-document-head > div {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.dsh-knowledge-repo-document-head h3 {
+  margin: 0;
+  overflow: hidden;
+  color: var(--knowledge-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-knowledge-repo-document-head p {
+  margin: 0;
+  overflow: hidden;
+  color: var(--knowledge-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-knowledge-repo-document-head a {
+  flex: none;
+  color: var(--knowledge-text-secondary);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.dsh-knowledge-repo-document-head a:hover {
+  color: var(--knowledge-text);
+  text-decoration: underline;
+}
+
+.dsh-knowledge-repo-save-state {
+  flex: none;
+  color: var(--knowledge-text-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.dsh-knowledge-repo-save-state[data-save-state="saved"] {
+  color: var(--knowledge-success);
+}
+
+.dsh-knowledge-repo-save-state[data-save-state="error"] {
+  color: var(--knowledge-danger);
+}
+
+.dsh-knowledge-repo-save {
+  flex: none;
+  box-sizing: border-box;
+  min-height: 25px;
+  padding: 2px 11px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 8px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dsh-knowledge-repo-save:hover:not(:disabled) {
+  border-color: var(--knowledge-text-tertiary);
+  background: var(--knowledge-hover);
+}
+
+.dsh-knowledge-repo-save:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+.dsh-knowledge-repo-textarea {
+  flex: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--knowledge-text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  resize: none;
+}
+
+.dsh-knowledge-repo-textarea:focus-visible {
+  outline: none;
+}
+
+.dsh-knowledge-repo-file-frame {
+  flex: 1;
+  display: block;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
+.dsh-knowledge-repo-session-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--knowledge-border) 70%, transparent);
+}
+
+.dsh-knowledge-repo-session-title {
+  flex: none;
+  color: var(--knowledge-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dsh-knowledge-repo-session-engine {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--knowledge-text-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.dsh-knowledge-repo-session-engine i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.dsh-knowledge-repo-session-engine[data-running="true"] {
+  color: var(--knowledge-success);
+}
+
+.dsh-knowledge-repo-session-id {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--knowledge-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-knowledge-repo-session-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+}
+
+.dsh-knowledge-repo-session-hint {
+  margin: 0;
+  color: var(--knowledge-text-tertiary);
+  font-size: 11.5px;
+  line-height: 17px;
+}
+
+.dsh-knowledge-repo-session-error {
+  margin: 0;
+  color: var(--knowledge-danger);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.dsh-knowledge-repo-message {
+  display: grid;
+  gap: 3px;
+  max-width: 100%;
+  padding: 6px 9px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.dsh-knowledge-repo-message p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.dsh-knowledge-repo-message.is-user {
+  background: color-mix(in srgb, var(--knowledge-accent) 13%, transparent);
+  color: var(--knowledge-text);
+}
+
+.dsh-knowledge-repo-message.is-assistant {
+  background: var(--knowledge-hover);
+  color: var(--knowledge-text);
+}
+
+.dsh-knowledge-repo-message.is-streaming {
+  opacity: .85;
+}
+
+.dsh-knowledge-repo-message-tools {
+  color: var(--knowledge-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.dsh-knowledge-repo-session-composer {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 7px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--knowledge-border) 70%, transparent);
+}
+
+.dsh-knowledge-repo-session-composer textarea {
+  flex: 1;
+  box-sizing: border-box;
+  min-width: 0;
+  max-height: 96px;
+  padding: 5px 8px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 8px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 17px;
+  resize: none;
+}
+
+.dsh-knowledge-repo-session-composer button {
+  flex: none;
+  box-sizing: border-box;
+  min-height: 27px;
+  padding: 2px 11px;
+  border: 1px solid var(--knowledge-border);
+  border-radius: 8px;
+  background: var(--knowledge-control);
+  color: var(--knowledge-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dsh-knowledge-repo-session-composer button:hover:not(:disabled) {
+  border-color: var(--knowledge-text-tertiary);
+  background: var(--knowledge-hover);
+}
+
+.dsh-knowledge-repo-session-composer button:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+@media (max-width: 1180px) {
+  .dsh-knowledge-repo { grid-template-columns: 216px minmax(0, 1fr) 300px; }
+}
+
+@media (max-width: 980px) {
+  .dsh-knowledge-repo {
+    grid-template-columns: 190px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 34%);
+  }
+  .dsh-knowledge-repo-session { grid-column: 1 / -1; }
+}
+
+@media (max-width: 640px) {
+  .dsh-knowledge-repo {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 132px minmax(0, 1fr) minmax(0, 34%);
+  }
+  .dsh-knowledge-repo-files { grid-column: 1; }
+  .dsh-knowledge-repo-session { grid-column: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsh-knowledge-repo-file,
+  .dsh-knowledge-repo-save,
+  .dsh-knowledge-repo-session-composer button {
+    transition: none;
+  }
+}
+
