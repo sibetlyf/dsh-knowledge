@@ -1995,3 +1995,12 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-file.is-active{background:#e9eaec;border-color:transparent}
 
 .dsh-knowledge-repo.is-sidebar-collapsed{grid-template-columns:minmax(0,1fr) 360px}.dsh-knowledge-repo.is-sidebar-collapsed .dsh-knowledge-repo-files{display:none}
+
+.dsh-knowledge-repo-document{display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff}
+.dsh-knowledge-repo-frame-bar{flex:none;display:flex;align-items:center;gap:7px;padding:8px 14px;border-bottom:1px solid rgba(0,0,0,.07);font-size:11.5px;color:#6b7280;min-width:0}
+.dsh-knowledge-repo-frame-bar button{border:0;background:transparent;color:#6b7280;font-size:15px;cursor:pointer;border-radius:4px;padding:0 4px}
+.dsh-knowledge-repo-frame-bar button:hover{background:rgba(0,0,0,.06)}
+.dsh-knowledge-repo-frame-bar span,.dsh-knowledge-repo-frame-bar strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-knowledge-repo-frame-bar strong{color:#111827;font-weight:600}
+.dsh-knowledge-repo-frame-bar i{font-style:normal;opacity:.45}
+.dsh-knowledge-repo-editor-frame{flex:1;width:100%;min-height:0;border:0;background:#fff}

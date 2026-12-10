@@ -579,6 +579,10 @@ export function KnowledgeNativeRepo({
             : { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`, kind: 'binary' as const }),
       }
 
+  const editorUrl = selection === undefined
+    ? undefined
+    : `${pagePath}?view=files&documentId=${encodeURIComponent(selection.id)}${baseId === undefined ? '' : `&knowledgeBaseId=${encodeURIComponent(baseId)}`}&embed=sidebar`
+
   return (
     <div className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-native-repo="true">
       <aside className={`dsh-knowledge-repo-files${sidebarCollapsed ? ' is-collapsed' : ''}`} aria-label="知识文件">
@@ -693,14 +697,17 @@ export function KnowledgeNativeRepo({
       <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
         {selection === undefined
           ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
-          : <NativeDocumentPane
-            key={selection.id}
-            apiBase={apiBase}
-            selection={selection}
-            enabled={enabled && apiBase !== undefined}
-            baseName={base?.name}
-            onToggleSidebar={() => setSidebarCollapsed(value => !value)}
-          />}
+          : <>
+            <div className="dsh-knowledge-repo-frame-bar">
+              <button type="button" onClick={() => setSidebarCollapsed(value => !value)} title="收起/展开侧边栏">☰</button>
+              <span>{base?.name ?? '资料库'}</span>
+              <i>/</i>
+              <strong>{selection.title}</strong>
+            </div>
+            {editorUrl === undefined
+              ? <p className="dsh-knowledge-repo-hint">无法生成编辑器地址。</p>
+              : <iframe className="dsh-knowledge-repo-editor-frame" src={editorUrl} title={`${selection.title} 编辑器`} />}
+          </>}
       </section>
       {sessionPane?.(sessionFile)}
     </div>
