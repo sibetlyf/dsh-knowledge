@@ -538,8 +538,10 @@ export function KnowledgeNativeRepo({
             <span className="dsh-knowledge-repo-file-icon" data-ext={(document.relPath || document.title).split('.').pop()?.toLowerCase()}>
               {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
             </span>
-            <span className="dsh-knowledge-repo-file-name">{document.title}</span>
-            <span className="dsh-knowledge-repo-file-meta">{document.sourcePath === undefined ? document.relPath : fileNameOf(document.sourcePath, document.relPath)}</span>
+            <span className="dsh-knowledge-repo-file-text">
+              <span className="dsh-knowledge-repo-file-name">{document.title}</span>
+              <span className="dsh-knowledge-repo-file-meta">{document.sourcePath === undefined ? document.relPath : fileNameOf(document.sourcePath, document.relPath)}</span>
+            </span>
           </button>
         </li>
       ))}
