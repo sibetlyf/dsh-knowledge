@@ -1949,3 +1949,22 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-group h4{position:sticky;top:0;background:var(--knowledge-surface,var(--surface));z-index:1}
 .dsh-knowledge-repo-file-name{font-size:12.5px;line-height:17px;font-weight:500}
 .dsh-knowledge-repo-file-meta{font-size:10px;line-height:14px;opacity:.75}
+
+.dsh-knowledge-repo-session{background:var(--knowledge-surface,var(--surface));border-left:1px solid var(--knowledge-border)}
+.dsh-knowledge-repo-session-head{padding:10px 12px;gap:7px}
+.dsh-knowledge-repo-session-title{font-size:13px;font-weight:650}
+.dsh-knowledge-repo-session-id{display:none}
+.dsh-knowledge-repo-session-engine{margin-left:auto;font-size:10px}
+.dsh-knowledge-repo-session-official{margin-left:2px;border:1px solid var(--knowledge-border);background:transparent;color:var(--knowledge-text-secondary);border-radius:999px;padding:3px 9px;font-size:10px;cursor:pointer}
+.dsh-knowledge-repo-session-body{padding:12px;gap:10px}
+.dsh-knowledge-repo-message{max-width:92%;padding:8px 11px;border-radius:12px;font-size:12.5px;line-height:19px}
+.dsh-knowledge-repo-message.is-user{margin-left:auto;background:color-mix(in srgb,var(--knowledge-accent) 16%,transparent);border-bottom-right-radius:4px}
+.dsh-knowledge-repo-message.is-assistant{padding:2px 2px 2px 4px;background:transparent;border-radius:0;max-width:100%}
+.dsh-knowledge-repo-message-tools{padding:4px 7px;border-radius:6px;background:var(--knowledge-hover);width:fit-content}
+.dsh-knowledge-repo-session-composer{margin:8px;padding:7px 8px;border:1px solid var(--knowledge-border);border-radius:14px;background:var(--knowledge-control);align-items:flex-end}
+.dsh-knowledge-repo-session-composer textarea{border:0;background:transparent;padding:4px 5px;min-height:26px;font-size:12.5px;line-height:19px}
+.dsh-knowledge-repo-session-composer textarea:focus-visible{outline:none}
+.dsh-knowledge-repo-session-composer button{width:28px;height:28px;min-height:0;padding:0;border-radius:50%;background:var(--knowledge-accent);color:#fff;border-color:transparent;font-size:0}
+.dsh-knowledge-repo-session-composer button::after{content:"¡ü";font-size:15px;line-height:1}
+.dsh-knowledge-repo-session-hint{text-align:center;padding:16px 8px}
+.dsh-knowledge-repo-attachment{margin:0 8px;padding:5px 8px;font-size:11px;color:var(--knowledge-text-secondary);background:var(--knowledge-hover);border-radius:7px}

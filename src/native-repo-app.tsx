@@ -728,6 +728,7 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   const editorRef = useRef<HTMLTextAreaElement | null>(null)
   const [univerUrl, setUniverUrl] = useState<string>()
   const [univerError, setUniverError] = useState('')
+  const [officePdfUrl, setOfficePdfUrl] = useState<string>()
 
   const editable = selection.artifactUrl === undefined && isEditableTextDocument(selection.sourcePath)
   const office = !editable && isOfficeFile(selection.sourcePath ?? selection.relPath)
@@ -749,6 +750,28 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
     })
     return () => { controller.abort() }
   }, [apiBase, enabled, office, selection.id])
+
+  useEffect(() => {
+    if (!office || univerError.length === 0 || apiBase === undefined) return undefined
+    const controller = new AbortController()
+    let objectUrl: string | undefined
+    setOfficePdfUrl(undefined)
+    const id = selection.id.replace(/^artifact:/u, '')
+    const path = selection.artifactUrl === undefined
+      ? `docs/${encodeURIComponent(selection.id)}/office-preview`
+      : `artifacts/${encodeURIComponent(id)}/office-preview`
+    void fetch(`${apiBase}/${path}`, {
+      credentials: 'include', cache: 'no-store', headers: { ...CLIENT_HEADERS, accept: 'application/pdf' }, signal: controller.signal,
+    }).then(async response => {
+      if (!response.ok) throw new Error(`PDF 预览失败（HTTP ${response.status}）`)
+      objectUrl = URL.createObjectURL(await response.blob())
+      setOfficePdfUrl(objectUrl)
+    }).catch(() => { if (!controller.signal.aborted) setOfficePdfUrl(undefined) })
+    return () => {
+      controller.abort()
+      if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
+    }
+  }, [apiBase, office, selection.id, univerError])
 
   useEffect(() => {
     if (!enabled || apiBase === undefined || !editable) {
@@ -864,7 +887,9 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
         {office
           ? univerUrl === undefined
             ? univerError.length > 0
-              ? <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>
+              ? officePdfUrl === undefined
+                ? <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>
+                : <iframe className="dsh-knowledge-repo-file-frame" src={officePdfUrl} title={`${title} · PDF`} />
               : <p className="dsh-knowledge-repo-hint" role="status">正在用 Univer 打开 Office 文件…</p>
             : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
           : previewUrl === undefined

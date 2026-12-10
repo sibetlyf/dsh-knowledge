@@ -353,7 +353,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   return (
     <aside className="dsh-knowledge-repo-session" aria-label="DSH 新会话" data-native-session-pane="true" data-session-id={activeSessionId ?? ''}>
       <header className="dsh-knowledge-repo-session-head">
-        <strong className="dsh-knowledge-repo-session-title">{title ?? '新会话'}</strong>
+        <strong className="dsh-knowledge-repo-session-title">{title ?? '会话'}</strong>
         <span className="dsh-knowledge-repo-session-engine" data-running={running ? 'true' : 'false'} title={running ? '这条会话正在运行' : '这条就是 DSH 的会话，不是插件自己的模型调用'}>
           <i aria-hidden="true" />
           {running ? '运行中' : binding === undefined ? '未连接' : '已连接'}
