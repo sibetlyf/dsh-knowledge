@@ -366,6 +366,17 @@ async function dispatch(
       res.end(Buffer.from(result.bytes))
       return
     }
+    if (method === 'GET' && segments.length === 3 && segments[2] === 'office-preview') {
+      if (options.officePreviewDir === undefined) throw httpError(501, 'Office preview is not configured')
+      const result = await readArtifactBytes({ root: artifactsRoot }, segments[1] as string)
+      if (result.status !== 200 || result.bytes === undefined) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'artifact read failed')
+      const fileName = result.fileName ?? `${segments[1] as string}.bin`
+      const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')) : '.bin'
+      const source = join(tmpdir(), `dsh-knowledge-artifact-${segments[1] as string}${extension}`)
+      await writeFile(source, Buffer.from(result.bytes))
+      const pdf = await renderOfficePdf(source, { cacheDir: options.officePreviewDir })
+      return sendOpaqueFile(res, `${segments[1] as string}.pdf`, 'application/pdf', await readFile(pdf), false)
+    }
     throw httpError(404, 'artifact route not found')
   }
   if (segments[0] === 'skills' && segments[1] === 'propose' && segments.length === 2 && method === 'POST') {

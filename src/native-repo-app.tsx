@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { BlockNoteView } from '@blocknote/mantine'
+import { useCreateBlockNote } from '@blocknote/react'
+import blockNoteCss from '@blocknote/mantine/style.css'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -22,11 +25,17 @@ const CLIENT_HEADERS = { accept: 'application/json', 'x-dsh-knowledge-client': '
 const DOCUMENT_PAGE_LIMIT = 200
 const TITLE_LIMIT = 200
 /** Extensions served as editable text; everything else is a source file preview. */
-const TEXT_EXTENSIONS = new Set([
-  'md', 'markdown', 'mdx', 'txt', 'text', 'csv', 'tsv', 'json', 'jsonl',
+const TEXT_EXTENSIONS = new Set([  'md', 'markdown', 'mdx', 'txt', 'text', 'csv', 'tsv', 'json', 'jsonl',
   'yaml', 'yml', 'toml', 'ini', 'log', 'xml', 'html', 'htm', 'css',
   'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'sql', 'rs', 'go', 'py', 'sh',
 ])
+
+if (typeof document !== 'undefined' && document.getElementById('dsh-knowledge-blocknote-style') === null) {
+  const style = document.createElement('style')
+  style.id = 'dsh-knowledge-blocknote-style'
+  style.textContent = blockNoteCss
+  document.head.append(style)
+}
 
 interface KnowledgeBaseEntry {
   id: string
@@ -158,6 +167,12 @@ function normalizeStats(value: unknown): Map<string, number> {
     counts.set(id, (counts.get(id) ?? 0) + asCount(record.count))
   }
   return counts
+}
+
+function isOfficeFile(path: string | undefined): boolean {
+  if (path === undefined) return false
+  const extension = path.toLowerCase().split('.').pop() ?? ''
+  return ['pptx', 'ppt', 'docx', 'doc', 'xlsx', 'xls', 'odp', 'odt', 'ods'].includes(extension)
 }
 
 function normalizeArtifacts(value: unknown): RepoArtifact[] {
@@ -589,6 +604,36 @@ interface NativeDocumentPaneProps {
   enabled: boolean
 }
 
+function RichTextEditor({ markdown, editable, onChange }: {
+  markdown: string
+  editable: boolean
+  onChange: (markdown: string) => void
+}) {
+  const editor = useCreateBlockNote()
+  const parsing = useRef(true)
+  useEffect(() => {
+    let cancelled = false
+    parsing.current = true
+    void editor.tryParseMarkdownToBlocks(markdown).then(blocks => {
+      if (cancelled) return
+      editor.replaceBlocks(editor.document, blocks)
+      parsing.current = false
+    }).catch(() => { parsing.current = false })
+    return () => { cancelled = true }
+  }, [editor])
+  return (
+    <BlockNoteView
+      editor={editor}
+      theme="light"
+      editable={editable}
+      onChange={() => {
+        if (parsing.current) return
+        void editor.blocksToMarkdownLossy(editor.document).then(onChange).catch(() => {})
+      }}
+    />
+  )
+}
+
 /**
  * Center column: text editor for Markdown/plain sources, read-only file
  * preview for binary sources, with explicit loading / conflict / error states.
@@ -666,8 +711,12 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   const fileUrl = apiBase === undefined
     ? undefined
     : selection.artifactUrl === undefined
-      ? `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
-      : `${apiBase}/${selection.artifactUrl}`
+      ? isOfficeFile(selection.sourcePath ?? selection.relPath)
+        ? `${apiBase}/docs/${encodeURIComponent(selection.id)}/office-preview`
+        : `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
+      : isOfficeFile(selection.relPath)
+        ? `${apiBase}/artifacts/${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}/office-preview`
+        : `${apiBase}/${selection.artifactUrl}`
 
   if (!editable) {
     return (
@@ -712,20 +761,18 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
         </div>
       )}
       {state === 'ready' && (
-        <textarea
-          className="dsh-knowledge-repo-textarea"
-          aria-label={`${title} 正文`}
-          value={draft}
-          readOnly={readOnly}
-          spellCheck={false}
-          onChange={event => { setDraft(event.target.value); setSaveState('') }}
-          onKeyDown={event => {
-            if (event.key === 's' && (event.ctrlKey || event.metaKey)) {
-              event.preventDefault()
-              void save()
-            }
-          }}
-        />
+        <div className="dsh-knowledge-repo-rich" onKeyDown={event => {
+          if (event.key === 's' && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault()
+            void save()
+          }
+        }}>
+          <RichTextEditor
+            markdown={draft}
+            editable={!readOnly}
+            onChange={value => { setDraft(value); setSaveState('') }}
+          />
+        </div>
       )}
       {saveError.length > 0 && (
         <div className="dsh-knowledge-repo-save-error" role="alert">
