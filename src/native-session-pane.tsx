@@ -203,6 +203,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   const [error, setError] = useState('')
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  const [pendingAttachment, setPendingAttachment] = useState<{ id: string; name: string; receiptId: string }>()
   const scroller = useRef<HTMLDivElement | null>(null)
   const fileRef = useRef<NativeSessionFile | undefined>(file)
   fileRef.current = file
@@ -294,10 +295,16 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
     setSending(true)
     setError('')
     try {
-      const result = await face.prompt([{ type: 'text', text: value }], 'queue')
+      const parts: ({ type: 'text'; text: string } | { type: 'file'; receiptId: string })[] = [
+        { type: 'text', text: value },
+      ]
+      if (pendingAttachment !== undefined) parts.unshift({ type: 'file', receiptId: pendingAttachment.receiptId })
+      const result = await face.prompt(parts, 'queue')
       const failure = promptFailure(result)
-      if (failure === undefined) setText('')
-      else setError(failure)
+      if (failure === undefined) {
+        setText('')
+        setPendingAttachment(undefined)
+      } else setError(failure)
     } catch (failure) {
       setError(errorMessage(failure))
     } finally {
@@ -331,12 +338,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
         const receiptId = uploaded.value?.receiptId
         if (receiptId === undefined) throw new Error('上传成功但没有拿到附件回执')
         if (cancelled) return
-        const result = await face.prompt([
-          { type: 'file', receiptId },
-          { type: 'text', text: `已附加当前预览文件：${current.name}` },
-        ], 'queue')
-        const failure = promptFailure(result)
-        if (failure !== undefined) throw new Error(failure)
+        setPendingAttachment({ id: current.id, name, receiptId })
       } catch (failure) {
         attemptedFileRef.current = undefined
         if (!cancelled) setError(errorMessage(failure))
@@ -382,6 +384,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
         {liveText.length > 0 && <div className="dsh-knowledge-repo-message is-assistant is-streaming"><p>{liveText}</p></div>}
         {running && liveText.length === 0 && <p className="dsh-knowledge-repo-session-hint">正在处理……</p>}
       </div>
+      {pendingAttachment !== undefined && <div className="dsh-knowledge-repo-attachment">附件：{pendingAttachment.name}</div>}
       <form
         className="dsh-knowledge-repo-session-composer"
         onSubmit={event => { event.preventDefault(); void send() }}
