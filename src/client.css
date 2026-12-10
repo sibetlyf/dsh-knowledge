@@ -1908,3 +1908,5 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-attachment{padding:4px 8px;font-size:11px;color:var(--text-muted);border-top:1px solid var(--border)}
 
 .dsh-knowledge-repo-base-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}.dsh-knowledge-repo-base{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:transparent;color:var(--text);padding:5px 8px;border-radius:6px;cursor:pointer;font-size:12px;text-align:left}.dsh-knowledge-repo-base:hover{background:var(--surface-2)}.dsh-knowledge-repo-base.is-active{background:var(--accent-soft);color:var(--accent)}.dsh-knowledge-repo-base small{color:var(--text-muted);font-size:10px}
+
+.dsh-knowledge-repo-format-bar{display:flex;gap:4px;padding:4px 8px;border-bottom:1px solid var(--border)}.dsh-knowledge-repo-format-bar button{border:1px solid var(--border);background:var(--surface-2);color:var(--text);border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer}

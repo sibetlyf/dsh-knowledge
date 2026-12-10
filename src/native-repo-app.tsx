@@ -1,7 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BlockNoteView } from '@blocknote/mantine'
-import { useCreateBlockNote } from '@blocknote/react'
-import blockNoteCss from '@blocknote/mantine/style.css'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -29,13 +26,6 @@ const TEXT_EXTENSIONS = new Set([  'md', 'markdown', 'mdx', 'txt', 'text', 'csv'
   'yaml', 'yml', 'toml', 'ini', 'log', 'xml', 'html', 'htm', 'css',
   'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'sql', 'rs', 'go', 'py', 'sh',
 ])
-
-if (typeof document !== 'undefined' && document.getElementById('dsh-knowledge-blocknote-style') === null) {
-  const style = document.createElement('style')
-  style.id = 'dsh-knowledge-blocknote-style'
-  style.textContent = blockNoteCss
-  document.head.append(style)
-}
 
 const ALLOWED_REPO_EXTENSIONS = new Set([
   'md', 'markdown', 'pdf',
@@ -703,36 +693,6 @@ interface NativeDocumentPaneProps {
   enabled: boolean
 }
 
-function RichTextEditor({ markdown, editable, onChange }: {
-  markdown: string
-  editable: boolean
-  onChange: (markdown: string) => void
-}) {
-  const editor = useCreateBlockNote()
-  const parsing = useRef(true)
-  useEffect(() => {
-    let cancelled = false
-    parsing.current = true
-    void editor.tryParseMarkdownToBlocks(markdown).then(blocks => {
-      if (cancelled) return
-      editor.replaceBlocks(editor.document, blocks)
-      parsing.current = false
-    }).catch(() => { parsing.current = false })
-    return () => { cancelled = true }
-  }, [editor])
-  return (
-    <BlockNoteView
-      editor={editor}
-      theme="light"
-      editable={editable}
-      onChange={() => {
-        if (parsing.current) return
-        void editor.blocksToMarkdownLossy(editor.document).then(onChange).catch(() => {})
-      }}
-    />
-  )
-}
-
 /**
  * Center column: text editor for Markdown/plain sources, read-only file
  * preview for binary sources, with explicit loading / conflict / error states.
@@ -747,6 +707,7 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   const [saveState, setSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('')
   const [saveError, setSaveError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
+  const editorRef = useRef<HTMLTextAreaElement | null>(null)
   const [univerUrl, setUniverUrl] = useState<string>()
   const [univerError, setUniverError] = useState('')
 
@@ -857,6 +818,21 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
     }
   }, [editable, fileUrl, office])
 
+  const applyMarkdown = (prefix: string, suffix = prefix): void => {
+    const element = editorRef.current
+    if (element === null || readOnly) return
+    const start = element.selectionStart
+    const end = element.selectionEnd
+    const selected = draft.slice(start, end) || '文本'
+    const next = draft.slice(0, start) + prefix + selected + suffix + draft.slice(end)
+    setDraft(next)
+    setSaveState('')
+    requestAnimationFrame(() => {
+      element.focus()
+      element.setSelectionRange(start + prefix.length, start + prefix.length + selected.length)
+    })
+  }
+
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
@@ -912,10 +888,21 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
             void save()
           }
         }}>
-          <RichTextEditor
-            markdown={draft}
-            editable={!readOnly}
-            onChange={value => { setDraft(value); setSaveState('') }}
+          <div className="dsh-knowledge-repo-format-bar" role="toolbar" aria-label="格式">
+            <button type="button" onClick={() => applyMarkdown('**')}>B</button>
+            <button type="button" onClick={() => applyMarkdown('*')}>I</button>
+            <button type="button" onClick={() => applyMarkdown('## ', '\n')}>H2</button>
+            <button type="button" onClick={() => applyMarkdown('- ', '\n')}>•</button>
+            <button type="button" onClick={() => applyMarkdown('`')}>code</button>
+          </div>
+          <textarea
+            ref={editorRef}
+            className="dsh-knowledge-repo-textarea"
+            aria-label={`${title} 正文`}
+            value={draft}
+            readOnly={readOnly}
+            spellCheck={false}
+            onChange={event => { setDraft(event.target.value); setSaveState('') }}
           />
         </div>
       )}
