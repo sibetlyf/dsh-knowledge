@@ -825,7 +825,6 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
             <h3>{title}</h3>
             <p>{sourceLabel}</p>
           </div>
-          {office && fileUrl !== undefined && <a href={`${apiBase}/${selection.artifactUrl === undefined ? `docs/${encodeURIComponent(selection.id)}` : `artifacts/${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}`}/office-preview`} target="_blank" rel="noreferrer">PDF 预览</a>}
           {!office && previewUrl !== undefined && <a href={previewUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
         </header>
         {office
