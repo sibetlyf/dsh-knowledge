@@ -28,7 +28,6 @@ import {
 import { HeroMorningCard } from './morning-card.js'
 import { KnowledgeNativeShell } from './native-shell.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
-import { applyOfficialSidechat } from './official-sidechat.js'
 import { NativeSessionPane, type NativeFileUploadService, type NativeSessionsService } from './native-session-pane.js'
 import { knowledgeDesignCss } from './design-tokens.js'
 import { availableActivitySession, deriveCurrentSession } from './knowledge-activity-state.js'
@@ -81,9 +80,6 @@ export const inject = ['slots', 'theme', 'layout', 'sessions', 'fileUpload']
 /** Register the knowledge launcher in the sidebar's official extension slot. */
 export function apply(ctx: ClientContext): void {
   ctx.effect(installStyles, 'dsh-knowledge: client styles')
-  ctx.inject(['resources', 'sidebarRight', 'sidebarRightTabs'], scoped => {
-    applyOfficialSidechat(scoped as unknown as import('@deepseek-ai/cordis').Context)
-  })
   const docked = supportsDockedPanels(ctx)
   let activity: KnowledgeActivityController | undefined
   const workspace = createKnowledgeWorkspaceController(ctx, () => { if (!docked) activity?.close(undefined, true) })
