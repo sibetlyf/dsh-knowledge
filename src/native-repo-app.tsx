@@ -79,6 +79,7 @@ interface Selection {
   /** Empty until the document text (or the list row) supplies a title. */
   title: string
   relPath: string
+  knowledgeBaseId?: string
   sourcePath?: string
   artifactUrl?: string
 }
@@ -197,6 +198,135 @@ function fileNameOfPath(path: string): string {
   return parts[parts.length - 1] ?? path
 }
 
+function toSelection(document: RepoDocument): Selection {
+  return {
+    id: document.id,
+    title: document.title,
+    relPath: document.relPath,
+    ...(document.knowledgeBaseId.length === 0 ? {} : { knowledgeBaseId: document.knowledgeBaseId }),
+    ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
+    ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
+  }
+}
+
+function matchesQuery(document: RepoDocument, query: string): boolean {
+  if (query.length === 0) return true
+  return `${document.title}\n${document.relPath}`.toLowerCase().includes(query)
+}
+
+/** File rows shared by every folder, so a row looks the same wherever it appears. */
+function FileRows({ items, selectedId, onOpen }: {
+  items: readonly RepoDocument[]
+  selectedId: string | undefined
+  onOpen: (document: RepoDocument) => void
+}) {
+  return (
+    <ul className="dsh-knowledge-repo-file-list">
+      {items.map(document => (
+        <li key={document.id}>
+          <button
+            type="button"
+            className={`dsh-knowledge-repo-file${selectedId === document.id ? ' is-active' : ''}`}
+            aria-current={selectedId === document.id ? 'page' : undefined}
+            title={document.sourcePath ?? document.relPath}
+            onClick={() => onOpen(document)}
+          >
+            <span className="dsh-knowledge-repo-file-icon" data-ext={(document.relPath || document.title).split('.').pop()?.toLowerCase()}>
+              {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
+            </span>
+            <span className="dsh-knowledge-repo-file-text">
+              <span className="dsh-knowledge-repo-file-name">{document.title}</span>
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+interface TeamBaseGroupProps {
+  apiBase: string
+  base: KnowledgeBaseEntry
+  expanded: boolean
+  selectedId: string | undefined
+  query: string
+  reloadToken: number
+  /** Present when the base archives bytes: its manifest replaces the document page. */
+  artifacts?: readonly RepoDocument[]
+  onToggle: () => void
+  onOpen: (document: RepoDocument) => void
+  onLoaded: (rows: readonly RepoDocument[]) => void
+}
+
+/**
+ * One collapsible team folder. Documents load the first time it expands and stay
+ * cached while it stays mounted, so collapsing never costs another request.
+ */
+function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken, artifacts, onToggle, onOpen, onLoaded }: TeamBaseGroupProps) {
+  const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [rows, setRows] = useState<readonly RepoDocument[]>([])
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const loadedToken = useRef<number>()
+
+  useEffect(() => {
+    if (artifacts !== undefined || !expanded) return undefined
+    if (loadedToken.current === reloadToken && state !== 'idle') return undefined
+    const controller = new AbortController()
+    loadedToken.current = reloadToken
+    setState('loading')
+    setError('')
+    void requestJson(apiBase, `documents?index=1&knowledgeBaseId=${encodeURIComponent(base.id)}&limit=${DOCUMENT_PAGE_LIMIT}`, controller.signal)
+      .then(value => {
+        if (controller.signal.aborted) return
+        const next = normalizeDocumentPage(value).items
+          .filter(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+        setRows(next)
+        setState('ready')
+        onLoaded(next)
+      })
+      .catch(failure => {
+        if (controller.signal.aborted) return
+        setError(errorMessage(failure))
+        setState('error')
+      })
+    return () => { controller.abort() }
+  }, [apiBase, artifacts, attempt, base.id, expanded, onLoaded, reloadToken, state])
+
+  const source = artifacts ?? rows
+  const visible = useMemo(() => source.filter(row => matchesQuery(row, query)), [source, query])
+  return (
+    <section className="dsh-knowledge-repo-group dsh-knowledge-repo-base-group">
+      <button
+        type="button"
+        className={`dsh-knowledge-repo-base${expanded ? ' is-open' : ''}`}
+        aria-expanded={expanded}
+        onClick={onToggle}
+      >
+        <span className="dsh-knowledge-repo-base-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+        <span className="dsh-knowledge-repo-base-name">{base.name}</span>
+        <small>{base.count}</small>
+      </button>
+      {expanded && (
+        <div className="dsh-knowledge-repo-base-body">
+          {state === 'loading' && artifacts === undefined && <p className="dsh-knowledge-repo-hint" role="status">正在读取…</p>}
+          {state === 'error' && (
+            <div className="dsh-knowledge-repo-error-block" role="alert">
+              <p>{error}</p>
+              <button type="button" onClick={() => { setState('idle'); setAttempt(value => value + 1) }}>重试</button>
+            </div>
+          )}
+          {visible.length > 0
+            ? <FileRows items={visible} selectedId={selectedId} onOpen={onOpen} />
+            : state === 'ready' || artifacts !== undefined
+              ? <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '这个知识库还没有可显示的文件。'}</p>
+              : null}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function normalizeDocumentPage(value: unknown): DocumentPage {
   const items: RepoDocument[] = []
   for (const item of asArray(value, ['items', 'documents'])) {
@@ -307,10 +437,9 @@ export function KnowledgeNativeRepo({
 }: KnowledgeNativeRepoProps) {
   const [apiBase, setApiBase] = useState<string>()
   const [bases, setBases] = useState<KnowledgeBaseEntry[]>([])
-  const [baseId, setBaseId] = useState<string>()
-  const [selectedBaseId, setSelectedBaseId] = useState<string>()
-  const [documents, setDocuments] = useState<RepoDocument[]>([])
-  const [documentTotal, setDocumentTotal] = useState(0)
+  const [artifacts, setArtifacts] = useState<RepoDocument[]>([])
+  const [recent, setRecent] = useState<RepoDocument[]>([])
+  const [expandedBases, setExpandedBases] = useState<readonly string[]>([])
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [indexError, setIndexError] = useState('')
   const [search, setSearch] = useState('')
@@ -319,6 +448,9 @@ export function KnowledgeNativeRepo({
   const searchInput = useRef<HTMLInputElement | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
   const [selection, setSelection] = useState<Selection>()
+  const [firstDocument, setFirstDocument] = useState<RepoDocument>()
+  /** Documents seen anywhere in the tree, so host navigation can resolve a title. */
+  const knownDocuments = useRef(new Map<string, RepoDocument>())
   const [creating, setCreating] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [createError, setCreateError] = useState('')
@@ -342,7 +474,12 @@ export function KnowledgeNativeRepo({
     return () => { controller.abort() }
   }, [enabled, pagePath])
 
-  // Load the knowledge bases, per-base document counts and the flat document index.
+  /** Remember every row the tree has shown, so host navigation can resolve a title. */
+  const rememberDocuments = useCallback((rows: readonly RepoDocument[]) => {
+    for (const row of rows) knownDocuments.current.set(row.id, row)
+  }, [])
+
+  // Load the knowledge bases, the artifact manifest, and one row to open initially.
   useEffect(() => {
     if (!enabled || apiBase === undefined) return undefined
     const controller = new AbortController()
@@ -352,35 +489,39 @@ export function KnowledgeNativeRepo({
       try {
         const basesValue = await requestJson(apiBase, 'knowledge-bases', controller.signal)
         const nextBases = normalizeBases(basesValue)
-        // Counts are cosmetic: a stats failure must never hide the file list.
+        // Counts are cosmetic: a stats failure must never hide the file tree.
         const statsValue = await requestJson(apiBase, 'documents/stats', controller.signal).catch(() => undefined)
         if (controller.signal.aborted) return
         const counts = normalizeStats(statsValue)
         const withCounts = nextBases.map(entry => ({ ...entry, count: counts.get(entry.id) ?? 0 }))
-        const chosen = withCounts.find(entry => entry.id === selectedBaseId) ?? withCounts[0]
-        const query = chosen === undefined
-          ? `documents?index=1&limit=${DOCUMENT_PAGE_LIMIT}`
-          : `documents?index=1&knowledgeBaseId=${encodeURIComponent(chosen.id)}&limit=${DOCUMENT_PAGE_LIMIT}`
-        const documentsValue = await requestJson(apiBase, query, controller.signal)
-        if (controller.signal.aborted) return
-        const page = normalizeDocumentPage(documentsValue)
         const artifactsValue = await requestJson(apiBase, 'artifacts?limit=200', controller.signal).catch(() => undefined)
         if (controller.signal.aborted) return
-        const artifactDocs: RepoDocument[] = normalizeArtifacts(artifactsValue)
+        const artifactRows = normalizeArtifacts(artifactsValue)
           .filter(artifact => isAllowedRepoFile(artifact.display))
           .map(artifact => ({
-          id: `artifact:${artifact.id}`,
-          title: fileNameOfPath(artifact.display),
-          knowledgeBaseId: '',
-          relPath: artifact.extension,
-          group: '',
-          updatedAt: artifact.updatedAt ?? '',
-          artifactUrl: `artifacts/${encodeURIComponent(artifact.id)}/raw`,
-        }))
+            id: `artifact:${artifact.id}`,
+            title: fileNameOfPath(artifact.display),
+            knowledgeBaseId: artifact.knowledgeBaseId ?? '',
+            relPath: artifact.extension,
+            group: '',
+            updatedAt: artifact.updatedAt ?? '',
+            artifactUrl: `artifacts/${encodeURIComponent(artifact.id)}/raw`,
+          }))
+        rememberDocuments(artifactRows)
         setBases(withCounts)
-        setBaseId(chosen?.id)
-        setDocuments([...page.items.filter(document => isAllowedRepoFile(document.sourcePath ?? document.relPath ?? document.title)), ...artifactDocs])
-        setDocumentTotal(page.total + artifactDocs.length)
+        setArtifacts(artifactRows)
+        setExpandedBases(current => {
+          if (current.length > 0) return current
+          const artifactBase = artifactRows.find(row => row.knowledgeBaseId.length > 0)?.knowledgeBaseId
+          const first = withCounts.find(entry => entry.id === artifactBase) ?? withCounts[0]
+          return first === undefined ? current : [first.id]
+        })
+        // One real row so the center pane always starts with content; the rest loads per folder.
+        const firstValue = await requestJson(apiBase, `documents?index=1&limit=1`, controller.signal).catch(() => undefined)
+        if (controller.signal.aborted) return
+        const firstItem = normalizeDocumentPage(firstValue).items
+          .find(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+        setFirstDocument(firstItem ?? artifactRows[0])
         setIndexState('ready')
       } catch (failure) {
         if (controller.signal.aborted) return
@@ -389,7 +530,22 @@ export function KnowledgeNativeRepo({
       }
     })()
     return () => { controller.abort() }
-  }, [apiBase, enabled, reloadToken, selectedBaseId])
+  }, [apiBase, enabled, reloadToken, rememberDocuments])
+
+  // 最近 reads one page across every knowledge base; the tree itself stays lazy.
+  useEffect(() => {
+    if (!enabled || apiBase === undefined || navScope !== 'recent') return undefined
+    const controller = new AbortController()
+    void requestJson(apiBase, `documents?index=1&limit=${DOCUMENT_PAGE_LIMIT}`, controller.signal).then(value => {
+      if (controller.signal.aborted) return
+      const rows = normalizeDocumentPage(value).items
+        .filter(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+        .filter((row): row is RepoDocument => row !== undefined)
+      rememberDocuments(rows)
+      setRecent(rows)
+    }).catch(() => { if (!controller.signal.aborted) setRecent([]) })
+    return () => { controller.abort() }
+  }, [apiBase, enabled, navScope, rememberDocuments, reloadToken])
 
   const selectDocument = useCallback((next: Selection) => {
     setSelection(next)
@@ -399,33 +555,20 @@ export function KnowledgeNativeRepo({
 
   // First load opens the first file, so the center pane always has content.
   useEffect(() => {
-    if (selection !== undefined || documents.length === 0) return
-    const first = documents[0]
-    if (first === undefined) return
-    setSelection({
-      id: first.id,
-      title: first.title,
-      relPath: first.relPath,
-      ...(first.sourcePath === undefined ? {} : { sourcePath: first.sourcePath }),
-      ...(first.artifactUrl === undefined ? {} : { artifactUrl: first.artifactUrl }),
-    })
-  }, [documents, selection])
+    if (selection !== undefined || firstDocument === undefined) return
+    selectDocument(toSelection(firstDocument))
+  }, [firstDocument, selectDocument, selection])
 
   // Host-driven navigation (citation links, knowledge activity) opens that document.
   useEffect(() => {
     if (targetDocumentId === undefined || targetDocumentId.length === 0) return
     if (appliedTarget.current === targetDocumentId) return
     appliedTarget.current = targetDocumentId
-    const known = documents.find(document => document.id === targetDocumentId)
+    const known = knownDocuments.current.get(targetDocumentId)
     selectDocument(known === undefined
       ? { id: targetDocumentId, title: '', relPath: '' }
-      : {
-          id: known.id,
-          title: known.title,
-          relPath: known.relPath,
-          ...(known.sourcePath === undefined ? {} : { sourcePath: known.sourcePath }),
-        })
-  }, [documents, selectDocument, targetDocumentId])
+      : toSelection(known))
+  }, [selectDocument, targetDocumentId])
 
   useEffect(() => {
     const callback = titleCallback.current
@@ -436,13 +579,21 @@ export function KnowledgeNativeRepo({
 
   const refresh = useCallback(() => { setReloadToken(value => value + 1) }, [])
 
+  /** A new note joins the folder the user is currently looking at. */
+  const createTargetBase = selection?.knowledgeBaseId ?? bases[0]?.id
+
   const reloadListThen = useCallback(async (selectId: string): Promise<void> => {
     // The projection of a freshly created entry is written before POST entries
     // resolves, so one refetch is enough; the explicit selection keeps the new
     // document open even before its list row is repainted.
-    selectDocument({ id: selectId, title: newTitle.trim(), relPath: '' })
+    selectDocument({
+      id: selectId,
+      title: newTitle.trim(),
+      relPath: '',
+      ...(createTargetBase === undefined ? {} : { knowledgeBaseId: createTargetBase }),
+    })
     setReloadToken(value => value + 1)
-  }, [newTitle, selectDocument])
+  }, [createTargetBase, newTitle, selectDocument])
 
   const createMarkdown = useCallback(async (): Promise<void> => {
     const title = newTitle.trim()
@@ -454,7 +605,7 @@ export function KnowledgeNativeRepo({
         method: 'POST',
         body: {
           draft: {
-            ...(baseId === undefined ? {} : { knowledgeBaseId: baseId }),
+            ...(createTargetBase === undefined ? {} : { knowledgeBaseId: createTargetBase }),
             title,
             body: `# ${title}\n`,
             type: 'fact',
@@ -473,7 +624,7 @@ export function KnowledgeNativeRepo({
     } finally {
       setCreatingBusy(false)
     }
-  }, [apiBase, baseId, creatingBusy, newTitle, reloadListThen])
+  }, [apiBase, createTargetBase, creatingBusy, newTitle, reloadListThen])
 
   const uploadFiles = useCallback(async (files: FileList | null): Promise<void> => {
     if (files === null || files.length === 0 || apiBase === undefined || uploading) return
@@ -505,60 +656,37 @@ export function KnowledgeNativeRepo({
     }
   }, [apiBase, refresh, uploading])
 
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase()
-    if (query.length === 0) return documents
-    return documents.filter(document => `${document.title}\n${document.relPath}`.toLowerCase().includes(query))
-  }, [documents, search])
+  const query = search.trim().toLowerCase()
+  const artifactsByBase = useMemo(() => {
+    const grouped = new Map<string, RepoDocument[]>()
+    for (const row of artifacts) {
+      const key = row.knowledgeBaseId ?? ''
+      const bucket = grouped.get(key)
+      if (bucket === undefined) grouped.set(key, [row])
+      else bucket.push(row)
+    }
+    return grouped
+  }, [artifacts])
+  const orphanArtifacts = artifactsByBase.get('') ?? []
+  const recentRows = useMemo(() => {
+    const merged = [...recent, ...artifacts]
+    const seen = new Set<string>()
+    return merged
+      .filter(row => matchesQuery(row, query))
+      .filter(row => { if (seen.has(row.id)) return false; seen.add(row.id); return true })
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+  }, [artifacts, query, recent])
+  const artifactRows = useMemo(() => artifacts.filter(row => matchesQuery(row, query)), [artifacts, query])
 
-  const filteredArtifacts = filtered.filter(document => document.artifactUrl !== undefined)
-  const filteredAttachments = filtered.filter(document => document.artifactUrl === undefined)
-  const visibleAttachments = navScope === 'recent'
-    ? [...filteredAttachments].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-    : filteredAttachments
-
-  const renderFileRows = (items: RepoDocument[]) => (
-    <ul className="dsh-knowledge-repo-file-list">
-      {items.map(document => (
-        <li key={document.id}>
-          <button
-            type="button"
-            className={`dsh-knowledge-repo-file${selection?.id === document.id ? ' is-active' : ''}`}
-            aria-current={selection?.id === document.id ? 'page' : undefined}
-            title={document.sourcePath ?? document.relPath}
-            onClick={() => selectDocument({
-              id: document.id,
-              title: document.title,
-              relPath: document.relPath,
-              ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
-              ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
-            })}
-          >
-            <span className="dsh-knowledge-repo-file-icon" data-ext={(document.relPath || document.title).split('.').pop()?.toLowerCase()}>
-              {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
-            </span>
-            <span className="dsh-knowledge-repo-file-text">
-              <span className="dsh-knowledge-repo-file-name">{document.title}</span>
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  )
-
-  const base = bases.find(entry => entry.id === baseId)
+  const base = bases.find(entry => entry.id === selection?.knowledgeBaseId)
   const listDisabled = !enabled || apiBase === undefined
-  const listHint = !enabled
+  const bodyHint = !enabled || apiBase === undefined
     ? '知识库连接后显示文件。'
-    : indexState === 'loading' && documents.length === 0
+    : indexState === 'loading' && bases.length === 0
       ? '正在读取…'
-      : indexState === 'error'
-        ? undefined
-        : documents.length === 0
-          ? '这个知识库还没有 Markdown 文件。'
-          : filtered.length === 0
-            ? '没有匹配的文件。'
-            : undefined
+      : indexState === 'ready' && bases.length === 0
+        ? '还没有可用的知识库。'
+        : undefined
 
   const sessionFile = useMemo(() => selection === undefined || apiBase === undefined
     ? undefined
@@ -641,47 +769,53 @@ export function KnowledgeNativeRepo({
               <p>{indexError}</p>
               <button type="button" onClick={refresh}>重试</button>
             </div>
-            : listHint !== undefined
-              ? <p className="dsh-knowledge-repo-hint" role="status">{listHint}</p>
+            : bodyHint !== undefined
+              ? <p className="dsh-knowledge-repo-hint" role="status">{bodyHint}</p>
               : <div className="dsh-knowledge-repo-groups">
-                {navScope !== 'artifacts' && (
-                  <section className="dsh-knowledge-repo-group">
-                    <div className="dsh-knowledge-repo-group-head">
-                      <h4>{navScope === 'recent' ? '最近' : '我的资料'}</h4>
-                      <div>
-                        <button type="button" title="新建 Markdown" onClick={() => { setCreating(value => !value); setCreateError('') }}>＋</button>
-                        <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>↥</button>
-                      </div>
+                <section className="dsh-knowledge-repo-group">
+                  <div className="dsh-knowledge-repo-group-head">
+                    <h4>{navScope === 'recent' ? '最近' : navScope === 'artifacts' ? '本地产物' : '团队空间'}</h4>
+                    <div>
+                      <button type="button" title="新建 Markdown" onClick={() => { setCreating(value => !value); setCreateError('') }}>＋</button>
+                      <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>↥</button>
                     </div>
-                    {visibleAttachments.length > 0 ? renderFileRows(visibleAttachments) : <p className="dsh-knowledge-repo-hint">暂无资料，点「上传」添加。</p>}
-                  </section>
-                )}
-                {navScope === 'all' && (
-                  <section className="dsh-knowledge-repo-group">
-                    <h4>团队空间</h4>
-                    <ul className="dsh-knowledge-repo-base-list">
-                      {bases.map(entry => (
-                        <li key={entry.id}>
-                          <button
-                            type="button"
-                            className={`dsh-knowledge-repo-base${baseId === entry.id ? ' is-active' : ''}`}
-                            onClick={() => { setSelectedBaseId(entry.id); setSelection(undefined) }}
-                          >
-                            <span>▱ {entry.name}</span>
-                            <small>{entry.count}</small>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-                <section className="dsh-knowledge-repo-group" id="dsh-knowledge-artifacts">
-                  <h4>本地产物</h4>
-                  {filteredArtifacts.length > 0 ? renderFileRows(filteredArtifacts) : <p className="dsh-knowledge-repo-hint">暂无本地制品文件。</p>}
+                  </div>
+                  {navScope === 'recent' && (recentRows.length > 0
+                    ? <FileRows items={recentRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} />
+                    : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '还没有最近更新的文件。'}</p>)}
+                  {navScope === 'artifacts' && (artifactRows.length > 0
+                    ? <FileRows items={artifactRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} />
+                    : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '暂无本地制品文件。'}</p>)}
                 </section>
+                {navScope === 'all' && bases.map(entry => (
+                  <TeamBaseGroup
+                    key={entry.id}
+                    apiBase={apiBase as string}
+                    base={entry}
+                    expanded={expandedBases.includes(entry.id)}
+                    selectedId={selection?.id}
+                    query={query}
+                    reloadToken={reloadToken}
+                    {...artifactsByBase.has(entry.id) ? { artifacts: artifactsByBase.get(entry.id) as RepoDocument[] } : {}}
+                    onToggle={() => setExpandedBases(current => current.includes(entry.id)
+                      ? current.filter(id => id !== entry.id)
+                      : [...current, entry.id])}
+                    onOpen={row => selectDocument(toSelection(row))}
+                    onLoaded={rememberDocuments}
+                  />
+                ))}
+                {navScope === 'all' && orphanArtifacts.length > 0 && (
+                  <section className="dsh-knowledge-repo-group">
+                    <h4>其他文件</h4>
+                    <FileRows
+                      items={orphanArtifacts.filter(row => matchesQuery(row, query))}
+                      selectedId={selection?.id}
+                      onOpen={row => selectDocument(toSelection(row))}
+                    />
+                  </section>
+                )}
               </div>}
         </div>
-        {documentTotal > documents.length && <p className="dsh-knowledge-repo-files-foot">仅显示前 {documents.length} 篇，共 {documentTotal} 篇</p>}
       </aside>
       <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
         {selection === undefined
@@ -926,7 +1060,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       setSourceMode(true)
       return undefined
     }
-  }, [state, sourceMode, readOnly, reloadToken])
+  }, [state, sourceMode, readOnly, reloadToken, selection.id])
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
@@ -1013,7 +1147,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} 正文`}
               value={draft} readOnly={readOnly} spellCheck={false}
               onChange={event => { setDraft(event.target.value); setSaveState('') }} />
-          ) : <div ref={editorHost} className="dsh-knowledge-repo-block-editor" />}
+          ) : <div key={`editor-${reloadToken}-${selection.id}`} ref={editorHost} className="dsh-knowledge-repo-block-editor" />}
         </div>
       )}
       {saveError.length > 0 && (

@@ -2027,3 +2027,16 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-block-editor .slash-item { display: flex; justify-content: space-between; gap: 14px; border: 0; border-radius: 4px; padding: 4px 8px; background: transparent; color: inherit; cursor: pointer; }
 .dsh-knowledge-repo-block-editor .slash-item.is-active { background: var(--knowledge-hover); }
 .dsh-knowledge-repo-format-bar span { align-self: center; color: var(--knowledge-text-tertiary); font-size: 11px; }
+
+/* 团队空间：可折叠的知识库目录 */
+.dsh-knowledge-repo-base-group{display:flex;flex-direction:column;gap:2px}
+.dsh-knowledge-repo-base-group .dsh-knowledge-repo-base{justify-content:flex-start;gap:6px}
+.dsh-knowledge-repo-base-chevron{flex:0 0 10px;color:var(--text-muted);font-size:9px}
+.dsh-knowledge-repo-base-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-knowledge-repo-base.is-open{font-weight:600}
+.dsh-knowledge-repo-base-body{display:flex;flex-direction:column;gap:2px;padding:2px 0 4px 14px}
+.dsh-knowledge-repo-base-body .dsh-knowledge-repo-hint{padding:2px 4px}
+.dsh-knowledge-repo-base-body .dsh-knowledge-repo-error-block{margin:4px 0 0}.dsh-knowledge-repo-attachment{display:flex;align-items:center;gap:8px}
+.dsh-knowledge-repo-attachment span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsh-knowledge-repo-attachment button{flex:0 0 auto;border:0;background:transparent;color:var(--text-muted);cursor:pointer;font-size:13px;line-height:1;padding:0 2px;border-radius:4px}
+.dsh-knowledge-repo-attachment button:hover{background:var(--surface-2);color:var(--text)}

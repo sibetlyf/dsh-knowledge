@@ -386,7 +386,12 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
         {liveText.length > 0 && <div className="dsh-knowledge-repo-message is-assistant is-streaming"><p>{liveText}</p></div>}
         {running && liveText.length === 0 && <p className="dsh-knowledge-repo-session-hint">正在处理……</p>}
       </div>
-      {currentAttachment !== undefined && <div className="dsh-knowledge-repo-attachment">附件：{currentAttachment.name}</div>}
+      {currentAttachment !== undefined && (
+        <div className="dsh-knowledge-repo-attachment">
+          <span>附件：{currentAttachment.name}</span>
+          <button type="button" aria-label={`移除附件 ${currentAttachment.name}`} title="不随这条消息发送" onClick={() => setPendingAttachment(undefined)}>×</button>
+        </div>
+      )}
       <form
         className="dsh-knowledge-repo-session-composer"
         onSubmit={event => { event.preventDefault(); void send() }}
