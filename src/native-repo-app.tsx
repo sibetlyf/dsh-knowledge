@@ -544,7 +544,6 @@ export function KnowledgeNativeRepo({
             </span>
             <span className="dsh-knowledge-repo-file-text">
               <span className="dsh-knowledge-repo-file-name">{document.title}</span>
-              <span className="dsh-knowledge-repo-file-meta">{document.sourcePath === undefined ? document.relPath : fileNameOf(document.sourcePath, document.relPath)}</span>
             </span>
           </button>
         </li>
