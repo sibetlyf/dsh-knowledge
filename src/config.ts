@@ -60,6 +60,14 @@ export interface Config {
   artifactArchiveExclude: string[]
   autoWritableMountEnabled: boolean
   autoWritableMountWriteMode: 'direct' | 'audit'
+  dreamEnabled: boolean
+  dreamTime: string
+  dreamTimeZone: string
+  dreamBaseName: string
+  dreamProvider: string
+  dreamModel: string
+  dreamMaxInputChars: number
+  dreamRetentionDays: number
 }
 
 export const Config: Schema<Config> = Schema.object({
@@ -116,6 +124,15 @@ export const Config: Schema<Config> = Schema.object({
   artifactArchiveExclude: Schema.array(Schema.string()).default(['**/.env', '**/.git/**']),
   autoWritableMountEnabled: Schema.boolean().default(true),
   autoWritableMountWriteMode: Schema.union(['direct', 'audit']).default('direct'),
+  /** Nightly consolidation of the day's conversations into one Markdown note. */
+  dreamEnabled: Schema.boolean().default(true),
+  dreamTime: Schema.string().default('23:30'),
+  dreamTimeZone: Schema.string().default('Asia/Shanghai'),
+  dreamBaseName: Schema.string().default('每日整理'),
+  dreamProvider: Schema.string().default(''),
+  dreamModel: Schema.string().default(''),
+  dreamMaxInputChars: Schema.number().min(2000).max(200_000).default(40_000),
+  dreamRetentionDays: Schema.number().min(1).max(90).default(14),
 })
 
 export interface ResolvedConfig extends Config {
@@ -150,6 +167,14 @@ export interface ResolvedConfig extends Config {
   autoRecallLimit: number
   autoRecallMinScore: number
   recallMaxChars: number
+  dreamEnabled: boolean
+  dreamTime: string
+  dreamTimeZone: string
+  dreamBaseName: string
+  dreamProvider: string
+  dreamModel: string
+  dreamMaxInputChars: number
+  dreamRetentionDays: number
 }
 
 export function resolveConfig(config: Config): ResolvedConfig {
@@ -205,6 +230,14 @@ export function resolveConfig(config: Config): ResolvedConfig {
     artifactArchiveExclude: config.artifactArchiveExclude ?? ['**/.env', '**/.git/**'],
     autoWritableMountEnabled: config.autoWritableMountEnabled ?? true,
     autoWritableMountWriteMode: config.autoWritableMountWriteMode ?? 'direct',
+    dreamEnabled: config.dreamEnabled ?? true,
+    dreamTime: normalizeDreamTime(config.dreamTime ?? '23:30'),
+    dreamTimeZone: config.dreamTimeZone ?? 'Asia/Shanghai',
+    dreamBaseName: (config.dreamBaseName ?? '每日整理').trim() || '每日整理',
+    dreamProvider: config.dreamProvider ?? '',
+    dreamModel: config.dreamModel ?? '',
+    dreamMaxInputChars: config.dreamMaxInputChars ?? 40_000,
+    dreamRetentionDays: config.dreamRetentionDays ?? 14,
     ...config.artifactArchivePath === undefined ? {} : { artifactArchivePath: config.artifactArchivePath },
   }
   if (resolved.backend === 'local' && (resolved.databasePath === undefined || resolved.databasePath.trim().length === 0)) {
@@ -230,6 +263,11 @@ export function resolveConfig(config: Config): ResolvedConfig {
     throw new Error('webPath and apiPrefix must not overlap')
   }
   return resolved
+}
+
+/** Accept HH:mm, falling back to a late-evening default instead of failing startup. */
+export function normalizeDreamTime(value: string): string {
+  return /^([01][0-9]|2[0-3]):[0-5][0-9]$/u.test(value.trim()) ? value.trim() : '23:30'
 }
 
 export function normalizeTrustedShareOrigins(values: readonly string[]): string[] {

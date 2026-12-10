@@ -1,0 +1,270 @@
+/**
+ * 每日整理（dream）：把当天会话里的**文字内容**收拢成一篇精简 Markdown。
+ *
+ * 明确排除制品与用户上传：这里只读会话事件里的文本块，不读附件字节、
+ * 不读文件工具产物，也不进入制品知识库。整理结果写入独立知识库
+ * （默认「每日整理」），一天一篇，便于回溯与召回。
+ */
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+
+export interface DreamEntry {
+  /** Local calendar day in the configured time zone. */
+  day: string
+  sessionId: string
+  sessionTitle?: string
+  projectId?: string
+  turn: number
+  /** User's ask, already trimmed of attachment payloads. */
+  user: string
+  /** Assistant's visible answer text. */
+  assistant: string
+  at: number
+}
+
+export interface DreamSettings {
+  enabled: boolean
+  /** HH:mm in `timeZone`. */
+  time: string
+  timeZone: string
+  baseName: string
+  maxInputChars: number
+  retentionDays: number
+}
+
+export interface DreamState {
+  lastRunDay?: string
+  lastRunAt?: number
+  lastError?: string
+}
+
+/** Calendar day and minutes-since-midnight for one instant in a time zone. */
+export function localClock(now: number, timeZone: string): { day: string; minutes: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(now))
+  const pick = (type: string): string => parts.find(part => part.type === type)?.value ?? ''
+  const hour = Number(pick('hour'))
+  return {
+    day: `${pick('year')}-${pick('month')}-${pick('day')}`,
+    minutes: (Number.isFinite(hour) ? hour % 24 : 0) * 60 + Number(pick('minute')),
+  }
+}
+
+/** True when tonight's consolidation is due and has not run yet for this day. */
+export function dreamDue(now: number, settings: DreamSettings, state: DreamState): boolean {
+  if (!settings.enabled) return false
+  const { day, minutes } = localClock(now, settings.timeZone)
+  if (state.lastRunDay === day) return false
+  const [hour = '0', minute = '0'] = settings.time.split(':')
+  return minutes >= Number(hour) * 60 + Number(minute)
+}
+
+/** Drop attachment markers and file-path chatter so only prose remains. */
+export function cleanSessionText(text: string, maxChars: number): string {
+  const cleaned = text
+    .replace(/!\[[^\]]*\]\([^)]*\)/gu, '')
+    .replace(/\[([^\]]+)\]\((?:file|attachment|dsh-resource):[^)]*\)/gu, '$1')
+    .replace(/^\s*[-*]\s*`[^`]+\.(?:md|pdf|docx?|pptx?|xlsx?|csv|tsv|png|jpe?g|gif|webp)`\s*$/gimu, '')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim()
+  return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars)}…`
+}
+
+/** Group the day's entries by session, newest turn last, and render the model input. */
+export function renderDreamPrompt(entries: readonly DreamEntry[], day: string, maxChars: number): { text: string; sessions: number; turns: number } {
+  const bySession = new Map<string, DreamEntry[]>()
+  for (const entry of entries) {
+    if (entry.day !== day) continue
+    const bucket = bySession.get(entry.sessionId)
+    if (bucket === undefined) bySession.set(entry.sessionId, [entry])
+    else bucket.push(entry)
+  }
+  const blocks: string[] = []
+  let turns = 0
+  for (const [sessionId, items] of bySession) {
+    const sorted = [...items].sort((left, right) => left.turn - right.turn)
+    const title = sorted.find(item => (item.sessionTitle ?? '').trim().length > 0)?.sessionTitle?.trim() ?? sessionId
+    const lines = sorted.map(item => {
+      turns += 1
+      return [
+        `### 第 ${item.turn} 轮`,
+        item.user.length > 0 ? `用户：${item.user}` : '',
+        item.assistant.length > 0 ? `助手：${item.assistant}` : '',
+      ].filter(Boolean).join('\n')
+    })
+    blocks.push(`## 会话：${title}\n\n${lines.join('\n\n')}`)
+  }
+  const text = blocks.join('\n\n')
+  return {
+    text: text.length <= maxChars ? text : `${text.slice(0, maxChars)}\n\n（后续内容已省略）`,
+    sessions: bySession.size,
+    turns,
+  }
+}
+
+const SYSTEM = [
+  '你负责把一天里的多段会话整理成一篇精简的中文 Markdown 笔记，供日后检索与回顾。',
+  '只写会话里真实出现的事实、决定、结论与未决问题；不要编造，不要写过程性寒暄。',
+  '不要收录文件清单、上传附件、制品产物或工具调用日志。',
+  '结构固定为：`# 每日整理 · <日期>`，随后是 `## 今天做了什么`、`## 决定与结论`、`## 未决问题`、`## 值得记住的细节`。',
+  '每一节用短句或列表，总长度控制在 800 字以内；没有内容的节写「无」。',
+].join('\n')
+
+function documentTitle(day: string): string {
+  return `每日整理 · ${day}`
+}
+
+/** Append-only daily buffer plus tiny run-state file. */
+export class DreamStore {
+  private readonly directory: string
+  private readonly bufferPath: string
+  private readonly statePath: string
+
+  public constructor(root: string) {
+    this.directory = join(root, 'dream')
+    this.bufferPath = join(this.directory, 'entries.jsonl')
+    this.statePath = join(this.directory, 'state.json')
+  }
+
+  public async append(entry: DreamEntry): Promise<void> {
+    await mkdir(this.directory, { recursive: true })
+    const line = `${JSON.stringify(entry)}\n`
+    const existing = await readFile(this.bufferPath, 'utf8').catch(() => '')
+    await writeFile(this.bufferPath, `${existing}${line}`, 'utf8')
+  }
+
+  public async readDay(day: string): Promise<DreamEntry[]> {
+    const raw = await readFile(this.bufferPath, 'utf8').catch(() => '')
+    const entries: DreamEntry[] = []
+    for (const line of raw.split('\n')) {
+      if (line.trim().length === 0) continue
+      try {
+        const parsed = JSON.parse(line) as DreamEntry
+        if (parsed.day === day && typeof parsed.sessionId === 'string') entries.push(parsed)
+      } catch { /* one corrupt line must not drop the whole day */ }
+    }
+    return entries
+  }
+
+  /** Keep the buffer bounded: rewrite only the retained days. */
+  public async prune(retentionDays: number, today: string): Promise<void> {
+    const raw = await readFile(this.bufferPath, 'utf8').catch(() => '')
+    const cutoff = new Date(`${today}T00:00:00Z`).getTime() - retentionDays * 86_400_000
+    const kept = raw.split('\n').filter(line => {
+      if (line.trim().length === 0) return false
+      try {
+        const parsed = JSON.parse(line) as DreamEntry
+        return new Date(`${parsed.day}T00:00:00Z`).getTime() >= cutoff
+      } catch { return false }
+    })
+    if (kept.length === 0) return
+    const temporary = `${this.bufferPath}.tmp`
+    await writeFile(temporary, `${kept.join('\n')}\n`, 'utf8')
+    await rename(temporary, this.bufferPath)
+  }
+
+  public async state(): Promise<DreamState> {
+    const raw = await readFile(this.statePath, 'utf8').catch(() => '')
+    if (raw.trim().length === 0) return {}
+    try {
+      const parsed = JSON.parse(raw) as DreamState
+      return typeof parsed === 'object' && parsed !== null ? parsed : {}
+    } catch { return {} }
+  }
+
+  public async setState(state: DreamState): Promise<void> {
+    await mkdir(dirname(this.statePath), { recursive: true })
+    await writeFile(this.statePath, JSON.stringify(state), 'utf8')
+  }
+}
+
+export interface DreamRunDependencies {
+  store: DreamStore
+  settings: DreamSettings
+  now(): number
+  /** Calls the model and returns the Markdown body. */
+  complete(input: { system: string; user: string }): Promise<string>
+  /** Creates or replaces the single document for `day`; returns its id. */
+  publish(input: { title: string; day: string; body: string }): Promise<string>
+  log(message: string): void
+}
+
+export interface DreamRunResult {
+  status: 'skipped' | 'written' | 'failed'
+  day: string
+  sessions?: number
+  turns?: number
+  documentId?: string
+  reason?: string
+}
+
+/** Run tonight's consolidation once. Safe to call repeatedly: state guards re-runs. */
+export async function runDream(deps: DreamRunDependencies): Promise<DreamRunResult> {
+  const now = deps.now()
+  const { day } = localClock(now, deps.settings.timeZone)
+  const state = await deps.store.state()
+  if (!dreamDue(now, deps.settings, state)) return { status: 'skipped', day, reason: 'not due' }
+
+  const entries = await deps.store.readDay(day)
+  if (entries.length === 0) {
+    await deps.store.setState({ ...state, lastRunDay: day, lastRunAt: now })
+    deps.log(`dsh-knowledge: dream ${day} had no conversation text`)
+    return { status: 'skipped', day, reason: 'no entries' }
+  }
+
+  const prompt = renderDreamPrompt(entries, day, deps.settings.maxInputChars)
+  try {
+    const body = await deps.complete({ system: SYSTEM, user: `日期：${day}\n\n${prompt.text}` })
+    const trimmed = body.trim()
+    if (trimmed.length === 0) throw new Error('模型返回了空内容')
+    const documentId = await deps.publish({ title: documentTitle(day), day, body: trimmed })
+    await deps.store.setState({ lastRunDay: day, lastRunAt: now })
+    await deps.store.prune(deps.settings.retentionDays, day).catch(() => {})
+    deps.log(`dsh-knowledge: dream ${day} wrote ${trimmed.length} chars from ${prompt.sessions} sessions`)
+    return { status: 'written', day, sessions: prompt.sessions, turns: prompt.turns, documentId }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    await deps.store.setState({ ...state, lastError: reason }).catch(() => {})
+    deps.log(`dsh-knowledge: dream ${day} failed: ${reason}`)
+    return { status: 'failed', day, reason }
+  }
+}
+
+/** Pull just this turn's prose out of a session: no attachment bytes, no tool output. */
+export function collectTurnText(events: readonly unknown[], turn: number): { user: string; assistant: string } {
+  let user = ''
+  let assistant = ''
+  const textOf = (content: unknown): string => {
+    if (!Array.isArray(content)) return ''
+    const parts: string[] = []
+    for (const block of content) {
+      if (block === null || typeof block !== 'object') continue
+      const record = block as Record<string, unknown>
+      if (record.type === 'text' && typeof record.text === 'string') parts.push(record.text)
+      // file / image / tool blocks are deliberately skipped here.
+    }
+    return parts.join('\n').trim()
+  }
+  for (const event of events) {
+    if (event === null || typeof event !== 'object') continue
+    const record = event as Record<string, unknown>
+    const data = (record.data ?? {}) as Record<string, unknown>
+    if (Number(data.turn) !== turn) continue
+    const message = (data.message ?? {}) as Record<string, unknown>
+    if (record.type === 'user/message') user = textOf(message.content)
+    if (record.type === 'assistant/message') assistant = textOf(message.content)
+  }
+  return { user, assistant }
+}
+/** Stable document body so a re-run replaces instead of appending. */
+export function dreamDocumentHash(day: string, body: string): string {
+  return createHash('sha256').update(`${day}\0${body}`).digest('hex')
+}

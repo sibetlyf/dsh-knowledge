@@ -11,6 +11,7 @@ import { dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
+import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
 import { registerKnowledgeActivityControl } from './activity-control.js'
 import { registerWritebackControl } from './writeback/control.js'
@@ -305,6 +306,133 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     if (job?.status === 'running') throw new WritebackDeferred('上一次远端回写租约尚未释放，等待恢复')
     throw new Error(job?.lastError ?? '未能确认远端回写状态，请重试')
   }, message => runtime.logger.warn(message), () => ({everyTurns:clientSettings.extractionEveryTurns??1,idleSeconds:clientSettings.extractionIdleSeconds??180,maxChars:resolved.extractionMaxInputChars})) : undefined
+  // 每日整理（dream）：只收会话文本，晚间合并成一篇精简 Markdown。
+  const dreamStore = resolved.databasePath === undefined || resolved.databasePath === ':memory:'
+    ? undefined
+    : new DreamStore(dirname(resolved.databasePath))
+  const dreamSettings = {
+    enabled: resolved.dreamEnabled,
+    time: resolved.dreamTime,
+    timeZone: resolved.dreamTimeZone,
+    baseName: resolved.dreamBaseName,
+    maxInputChars: resolved.dreamMaxInputChars,
+    retentionDays: resolved.dreamRetentionDays,
+  }
+  const dreamRoute = async (): Promise<{ provider: string; model: string } | undefined> => {
+    const configuredProvider = resolved.dreamProvider || clientSettings.writebackProvider
+    const configuredModel = resolved.dreamModel || clientSettings.writebackModel
+    if (configuredProvider && configuredModel) return { provider: configuredProvider, model: configuredModel }
+    try {
+      const providers = runtime.llm.listProviders()
+      for (const candidate of providers) {
+        const models = await runtime.llm.listModels(candidate.id)
+        const first = models[0]
+        if (first !== undefined) return { provider: candidate.id, model: first.id }
+      }
+    } catch (error) {
+      runtime.logger.warn(`dsh-knowledge: 无法解析每日整理模型: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    return undefined
+  }
+  const dreamPublish = async (input: { title: string; day: string; body: string }): Promise<string> => {
+    const bases = await provider.listKnowledgeBases()
+    let base = bases.find(item => item.name === dreamSettings.baseName)
+    base ??= await provider.createKnowledgeBase({
+      name: dreamSettings.baseName,
+      description: '每晚由知识库插件自动整理当天会话，一天一篇精简笔记。',
+      defaultTags: ['每日整理'],
+      extractionInstructions: '合并同一天的多次会话；只保留事实、决定与未决问题。',
+      writebackPolicy: 'conservative',
+    })
+    const index = await provider.listDocumentIndex({ knowledgeBaseIds: [base.id], query: input.title, limit: 20 })
+    const existing = index.items.find(item => item.title === input.title)
+    const draft = {
+      knowledgeBaseId: base.id,
+      title: input.title,
+      body: input.body,
+      type: 'fact' as const,
+      tags: ['每日整理', input.day],
+      scope: { kind: 'global' as const },
+      confidence: 0.9,
+    }
+    if (existing === undefined) {
+      const created = await provider.create(draft)
+      return created.id
+    }
+    const current = await provider.get(existing.id)
+    const updated = await provider.update(existing.id, draft, undefined, current?.version)
+    return updated.id
+  }
+  let dreamRunning = false
+  const runDreamNow = async (): Promise<unknown> => {
+    if (dreamStore === undefined) throw Object.assign(new Error('当前知识库没有可写的本地目录'), { status: 409 })
+    if (dreamRunning) throw Object.assign(new Error('每日整理正在运行'), { status: 409 })
+    dreamRunning = true
+    try {
+      const route = await dreamRoute()
+      if (route === undefined) throw Object.assign(new Error('没有可用的模型路由，无法生成每日整理'), { status: 409 })
+      return await runDream({
+        store: dreamStore,
+        settings: dreamSettings,
+        now: () => Date.now(),
+        async complete({ system, user }) {
+          let text = ''
+          for await (const chunk of runtime.llm.stream({
+            provider: route.provider,
+            model: route.model,
+            system,
+            messages: [{ id: randomBytes(8).toString('hex'), role: 'user', source: { kind: 'plugin', plugin: 'dsh-knowledge:dream' }, content: [{ type: 'text', text: user }] }],
+            temperature: 0.2,
+            maxTokens: 4096,
+          })) {
+            if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+          }
+          return text
+        },
+        publish: dreamPublish,
+        log: message => runtime.logger.info(message),
+      })
+    } finally {
+      dreamRunning = false
+    }
+  }
+  if (dreamStore !== undefined && dreamSettings.enabled) {
+    const store = dreamStore
+    const tick = (): void => {
+      const { day } = localClock(Date.now(), dreamSettings.timeZone)
+      void store.state().then(state => {
+        if (state.lastRunDay === day) return
+        const [hour = '23', minute = '30'] = dreamSettings.time.split(':')
+        const { minutes } = localClock(Date.now(), dreamSettings.timeZone)
+        if (minutes < Number(hour) * 60 + Number(minute)) return
+        void runDreamNow().catch(error => runtime.logger.warn(`dsh-knowledge: 每日整理失败: ${error instanceof Error ? error.message : String(error)}`))
+      }).catch(() => {})
+    }
+    const timer = setInterval(tick, 60_000)
+    timer.unref?.()
+    runtime.effect(() => () => clearInterval(timer))
+    runtime.on('agent/turn-stopping', ({ agent, turn }) => {
+      if (!dreamSettings.enabled) return
+      try {
+        const events = typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
+        const text = collectTurnText(events, turn)
+        if (text.user.length === 0 && text.assistant.length === 0) return
+        const at = Date.now()
+        const entry: DreamEntry = {
+          day: localClock(at, dreamSettings.timeZone).day,
+          sessionId: String(agent.session.id),
+          turn,
+          user: cleanSessionText(text.user, 4000),
+          assistant: cleanSessionText(text.assistant, 6000),
+          at,
+          ...(agent.session.header.cwd === undefined ? {} : { projectId: agent.session.header.cwd }),
+        }
+        void store.append(entry).catch(error => runtime.logger.warn(`dsh-knowledge: 记录每日整理条目失败: ${error instanceof Error ? error.message : String(error)}`))
+      } catch (error) {
+        runtime.logger.warn(`dsh-knowledge: 读取会话文本失败: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+  }
   const handleCodec = new KnowledgeHandleCodec(randomBytes(32), () => createHash('sha256').update(destination()).digest('hex'))
   const noteHandleCodec = new KnowledgeNoteHandleCodec(randomBytes(32))
   const tencentDocs = createTencentDocsBridge(runtime, provider)
@@ -796,6 +924,42 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       },
     })
     if (disposeWritebackStatus !== undefined) httpRuntime.effect(() => disposeWritebackStatus, 'dsh-knowledge.writeback-status')
+    const disposeDream = httpRuntime.webServer?.register({
+      kind: 'exact', path: '/knowledge-control/v1/dream',
+      async handler(req, res) {
+        try {
+          assertKnowledgeBrowserRequest(req, 'management-web')
+          if (req.method === 'GET') {
+            if (dreamStore === undefined) {
+              res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify({ enabled: false, reason: '没有本地数据目录' }))
+              return
+            }
+            const state = await dreamStore.state()
+            const day = localClock(Date.now(), dreamSettings.timeZone).day
+            const entries = await dreamStore.readDay(day)
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify({
+              enabled: dreamSettings.enabled,
+              time: dreamSettings.time,
+              timeZone: dreamSettings.timeZone,
+              baseName: dreamSettings.baseName,
+              today: day,
+              todayTurns: entries.length,
+              state,
+            }))
+            return
+          }
+          if (req.method === 'POST') {
+            const result = await runDreamNow()
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(result))
+            return
+          }
+          res.writeHead(405, { allow: 'GET, POST' }).end()
+        } catch (error) {
+          sendControlError(res, error)
+        }
+      },
+    })
+    if (disposeDream !== undefined) httpRuntime.effect(() => disposeDream, 'dsh-knowledge.dream')
     const disposeModelCatalog = httpRuntime.webServer?.register({
       kind: 'exact', path: '/knowledge-control/v1/models',
       async handler(req, res) {
