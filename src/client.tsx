@@ -926,6 +926,7 @@ function KnowledgeWorkspace({
           {panelState === 'ready' && managementPath !== undefined && !legacyView
             ? <KnowledgeNativeRepo
                 pagePath={managementPath}
+                sessionId={sessionId}
                 enabled={panelState === 'ready'}
                 targetDocumentId={targetDocumentId}
                 onDocumentTitle={setDocumentTitle}

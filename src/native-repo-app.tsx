@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createMarkdownEditor } from './web-note-editor.js'
+import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -26,17 +28,6 @@ const TEXT_EXTENSIONS = new Set([  'md', 'markdown', 'mdx', 'txt', 'text', 'csv'
   'yaml', 'yml', 'toml', 'ini', 'log', 'xml', 'html', 'htm', 'css',
   'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'sql', 'rs', 'go', 'py', 'sh',
 ])
-
-const ALLOWED_REPO_EXTENSIONS = new Set([
-  'md', 'markdown', 'pdf',
-  'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx',
-  'odt', 'ods', 'odp',
-])
-
-function isAllowedRepoFile(path: string): boolean {
-  const extension = path.toLowerCase().split('.').pop() ?? ''
-  return ALLOWED_REPO_EXTENSIONS.has(extension)
-}
 
 interface KnowledgeBaseEntry {
   id: string
@@ -297,6 +288,7 @@ export interface KnowledgeNativeRepoProps {
   pagePath: string
   /** True once the workspace probe reported a usable management API. */
   enabled: boolean
+  sessionId?: string | undefined
   /** Document requested from the host (citation / activity navigation). */
   targetDocumentId?: string | undefined
   /** Reports the open document title so the native strip can show it. */
@@ -308,6 +300,7 @@ export interface KnowledgeNativeRepoProps {
 export function KnowledgeNativeRepo({
   pagePath,
   enabled,
+  sessionId,
   targetDocumentId,
   onDocumentTitle,
   sessionPane,
@@ -567,7 +560,7 @@ export function KnowledgeNativeRepo({
             ? '没有匹配的文件。'
             : undefined
 
-  const sessionFile = selection === undefined || apiBase === undefined
+  const sessionFile = useMemo(() => selection === undefined || apiBase === undefined
     ? undefined
     : {
         id: selection.id,
@@ -577,13 +570,7 @@ export function KnowledgeNativeRepo({
           : isEditableTextDocument(selection.sourcePath)
             ? { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/text`, kind: 'text' as const }
             : { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`, kind: 'binary' as const }),
-      }
-
-  const editorUrl = selection === undefined
-    ? undefined
-    : `${pagePath}?view=files&${selection.artifactUrl === undefined
-        ? `documentId=${encodeURIComponent(selection.id)}`
-        : `artifact=${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}`}${baseId === undefined ? '' : `&knowledgeBaseId=${encodeURIComponent(baseId)}`}&embed=editor`
+      }, [apiBase, selection])
 
   return (
     <div className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-native-repo="true">
@@ -699,17 +686,9 @@ export function KnowledgeNativeRepo({
       <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
         {selection === undefined
           ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
-          : <>
-            <div className="dsh-knowledge-repo-frame-bar">
-              <button type="button" onClick={() => setSidebarCollapsed(value => !value)} title="收起/展开侧边栏">☰</button>
-              <span>{base?.name ?? '资料库'}</span>
-              <i>/</i>
-              <strong>{selection.title}</strong>
-            </div>
-            {editorUrl === undefined
-              ? <p className="dsh-knowledge-repo-hint">无法生成编辑器地址。</p>
-              : <iframe className="dsh-knowledge-repo-editor-frame" src={editorUrl} title={`${selection.title} 编辑器`} />}
-          </>}
+          : <NativeDocumentPane key={selection.id} apiBase={apiBase} selection={selection}
+              enabled={enabled && apiBase !== undefined} baseName={base?.name} sessionId={sessionId}
+              onToggleSidebar={() => setSidebarCollapsed(value => !value)} />}
       </section>
       {sessionPane?.(sessionFile)}
     </div>
@@ -721,6 +700,7 @@ interface NativeDocumentPaneProps {
   selection: Selection
   enabled: boolean
   baseName?: string | undefined
+  sessionId?: string | undefined
   onToggleSidebar: () => void
 }
 
@@ -728,7 +708,7 @@ interface NativeDocumentPaneProps {
  * Center column: text editor for Markdown/plain sources, read-only file
  * preview for binary sources, with explicit loading / conflict / error states.
  */
-function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSidebar }: NativeDocumentPaneProps) {
+function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, onToggleSidebar }: NativeDocumentPaneProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   const [meta, setMeta] = useState<DocumentTextState>()
@@ -738,7 +718,9 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
   const [saveState, setSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('')
   const [saveError, setSaveError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
-  const editorRef = useRef<HTMLTextAreaElement | null>(null)
+  const editorHost = useRef<HTMLDivElement | null>(null)
+  const [sourceMode, setSourceMode] = useState(false)
+  const [editorError, setEditorError] = useState('')
   const [univerUrl, setUniverUrl] = useState<string>()
   const [univerError, setUniverError] = useState('')
   const [officePdfUrl, setOfficePdfUrl] = useState<string>()
@@ -746,26 +728,60 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
   const editable = selection.artifactUrl === undefined && isEditableTextDocument(selection.sourcePath)
   const office = !editable && isOfficeFile(selection.sourcePath ?? selection.relPath)
 
-  useEffect(() => {
-    if (!enabled || apiBase === undefined || !office) return undefined
-    const controller = new AbortController()
-    setUniverUrl(undefined)
+  const [openingOffice, setOpeningOffice] = useState(false)
+  const [officeHandle, setOfficeHandle] = useState<string>()
+  const [savingOffice, setSavingOffice] = useState(false)
+  const [officeNotice, setOfficeNotice] = useState('')
+  const saveOffice = async (): Promise<void> => {
+    if (apiBase === undefined || officeHandle === undefined || savingOffice) return
+    setSavingOffice(true)
+    setUniverError('')
+    setOfficeNotice('')
+    try {
+      const path = selection.artifactUrl === undefined
+        ? `docs/${encodeURIComponent(selection.id)}/univer-export`
+        : `artifacts/${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}/univer-export`
+      await requestJson(apiBase, path, undefined, { method: 'POST', body: { handleId: officeHandle } })
+      setUniverUrl(undefined)
+      setOfficeHandle(undefined)
+      setOfficeNotice('已保存为新版本')
+    } catch (failure) {
+      setUniverError(errorMessage(failure))
+    } finally {
+      setSavingOffice(false)
+    }
+  }
+  const openOffice = async () => {
+    if (!enabled || apiBase === undefined || sessionId === undefined || openingOffice) return
+    setOpeningOffice(true)
     setUniverError('')
     const id = encodeURIComponent(selection.id.replace(/^artifact:/u, ''))
-    const path = selection.artifactUrl === undefined ? `docs/${encodeURIComponent(selection.id)}/univer` : `artifacts/${id}/univer`
-    void requestJson(apiBase, path, controller.signal, { method: 'POST', body: {} }).then(value => {
-      if (controller.signal.aborted) return
-      const url = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).url).trim() : ''
-      if (url.length === 0) throw new Error('Univer 没有返回查看地址')
+    const path = selection.artifactUrl === undefined ? `docs/${id}/univer` : `artifacts/${id}/univer`
+    try {
+      const value = await requestJson(apiBase, path, undefined, { method: 'POST', body: { sessionId } })
+      const url = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).url) : ''
+      if (!url.startsWith('/univer-viewer/')) throw new Error('Univer 没有返回查看地址')
+      const target = new URL(url, window.location.origin)
+      if (target.searchParams.get('scope') !== 'trunk' || target.searchParams.get('sessionId') !== sessionId) {
+        throw new Error('当前知识库服务未返回可编辑的 Office 副本')
+      }
+      const viewer = await fetch(url, { credentials: 'include', cache: 'no-store', redirect: 'error' })
+      if (!viewer.ok) throw new Error(`无法打开 Univer 编辑器（HTTP ${viewer.status}）`)
+      await viewer.body?.cancel()
+      const handleId = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).handleId) : ''
+      if (!/^[a-f0-9]{16,}$/u.test(handleId)) throw new Error('当前知识库服务未返回可保存的编辑副本')
+      setOfficeHandle(handleId)
+      setOfficeNotice('')
       setUniverUrl(url)
-    }).catch(failure => {
-      if (!controller.signal.aborted) setUniverError(errorMessage(failure))
-    })
-    return () => { controller.abort() }
-  }, [apiBase, enabled, office, selection.id])
+    } catch (failure) {
+      setUniverError(errorMessage(failure))
+    } finally {
+      setOpeningOffice(false)
+    }
+  }
 
   useEffect(() => {
-    if (!office || univerError.length === 0 || apiBase === undefined) return undefined
+    if (!office || univerUrl !== undefined || apiBase === undefined) return undefined
     const controller = new AbortController()
     let objectUrl: string | undefined
     setOfficePdfUrl(undefined)
@@ -784,7 +800,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
       controller.abort()
       if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
     }
-  }, [apiBase, office, selection.id, univerError])
+  }, [apiBase, office, selection.id, univerUrl])
 
   useEffect(() => {
     if (!enabled || apiBase === undefined || !editable) {
@@ -842,7 +858,6 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
   }, [apiBase, dirty, draft, readOnly, saveState, selection.id, version])
 
   const title = meta?.title.trim() || selection.title || fileNameOf(selection.sourcePath, selection.id)
-  const sourceLabel = selection.artifactUrl === undefined ? (selection.sourcePath ?? selection.relPath) : selection.relPath
   const breadcrumb = (
     <nav className="dsh-knowledge-repo-breadcrumb" aria-label="当前位置">
       <button type="button" title="收起/展开侧边栏" aria-label="收起或展开侧边栏" onClick={onToggleSidebar}>☰</button>
@@ -881,21 +896,32 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
     }
   }, [editable, fileUrl, office])
 
-  const applyMarkdown = (prefix: string, suffix = prefix): void => {
-    const element = editorRef.current
-    if (element === null || readOnly) return
-    const start = element.selectionStart
-    const end = element.selectionEnd
-    const selected = draft.slice(start, end) || '文本'
-    const next = draft.slice(0, start) + prefix + selected + suffix + draft.slice(end)
-    setDraft(next)
-    setSaveState('')
-    requestAnimationFrame(() => {
-      element.focus()
-      element.setSelectionRange(start + prefix.length, start + prefix.length + selected.length)
-    })
-  }
-
+  const saveRef = useRef(save)
+  saveRef.current = save
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  useEffect(() => {
+    const host = editorHost.current
+    if (state !== 'ready' || sourceMode || readOnly || host === null) return
+    try {
+      const editor = createMarkdownEditor({
+        host,
+        markdown: draftRef.current,
+        label: '正文',
+        onChange(markdown) {
+          setDraft(markdown)
+          setSaveState('')
+        },
+        onSave() { void saveRef.current() },
+      })
+      setEditorError('')
+      return () => editor.destroy()
+    } catch (error) {
+      setEditorError(errorMessage(error))
+      setSourceMode(true)
+      return undefined
+    }
+  }, [state, sourceMode, readOnly, reloadToken])
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
@@ -903,17 +929,26 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
         <header className="dsh-knowledge-repo-document-head">
           <div>
             <h3>{title}</h3>
-            <p>{sourceLabel}</p>
+            
           </div>
+          {office && univerUrl === undefined && <button type="button" className="dsh-knowledge-repo-save"
+            disabled={!enabled || openingOffice || sessionId === undefined} onClick={() => { void openOffice() }}>
+            {openingOffice ? '正在导入…' : '用 Univer 编辑'}
+          </button>}
+          {office && univerUrl !== undefined && <button type="button" className="dsh-knowledge-repo-save"
+            disabled={savingOffice || officeHandle === undefined} onClick={() => { void saveOffice() }}>
+            {savingOffice ? '正在保存…' : '保存回资料库'}
+          </button>}
+          {univerUrl !== undefined && <a href={univerUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
           {!office && previewUrl !== undefined && <a href={previewUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
         </header>
+        {univerError && <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>}
+        {officeNotice && <p className="dsh-knowledge-repo-hint" role="status">{officeNotice}</p>}
         {office
           ? univerUrl === undefined
-            ? univerError.length > 0
-              ? officePdfUrl === undefined
-                ? <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>
-                : <iframe className="dsh-knowledge-repo-file-frame" src={officePdfUrl} title={`${title} · PDF`} />
-              : <p className="dsh-knowledge-repo-hint" role="status">正在用 Univer 打开 Office 文件…</p>
+            ? officePdfUrl === undefined
+              ? <p className="dsh-knowledge-repo-hint" role="status">{sessionId === undefined ? '打开一个 DSH 会话后即可编辑 Office 文件。' : '用 Univer 打开可编辑副本，改完点「保存回资料库」替换为新版本。'}</p>
+              : <iframe className="dsh-knowledge-repo-file-frame" src={officePdfUrl} title={`${title} · PDF`} />
             : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
           : previewUrl === undefined
             ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
@@ -928,7 +963,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
       <header className="dsh-knowledge-repo-document-head">
         <div>
           <h3>{title}</h3>
-          <p>{sourceLabel}</p>
+          
         </div>
         <span className="dsh-knowledge-repo-save-state" data-save-state={saveState} role="status" aria-live="polite">
           {saveState === 'saving' ? '保存中…' : saveState === 'saved' && !dirty ? '已保存' : dirty ? '未保存' : state === 'ready' ? '已保存' : ''}
@@ -955,22 +990,18 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, onToggleSid
             void save()
           }
         }}>
-          <div className="dsh-knowledge-repo-format-bar" role="toolbar" aria-label="格式">
-            <button type="button" onClick={() => applyMarkdown('**')}>B</button>
-            <button type="button" onClick={() => applyMarkdown('*')}>I</button>
-            <button type="button" onClick={() => applyMarkdown('## ', '\n')}>H2</button>
-            <button type="button" onClick={() => applyMarkdown('- ', '\n')}>•</button>
-            <button type="button" onClick={() => applyMarkdown('`')}>code</button>
+          <div className="dsh-knowledge-repo-format-bar">
+            <button type="button" disabled={readOnly} onClick={() => setSourceMode(value => !value)}>
+              {sourceMode ? '可视化编辑' : 'Markdown 源码'}
+            </button>
+            {!sourceMode && !readOnly && <span>输入 / 插入内容块</span>}
           </div>
-          <textarea
-            ref={editorRef}
-            className="dsh-knowledge-repo-textarea"
-            aria-label={`${title} 正文`}
-            value={draft}
-            readOnly={readOnly}
-            spellCheck={false}
-            onChange={event => { setDraft(event.target.value); setSaveState('') }}
-          />
+          {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
+          {sourceMode || readOnly ? (
+            <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} 正文`}
+              value={draft} readOnly={readOnly} spellCheck={false}
+              onChange={event => { setDraft(event.target.value); setSaveState('') }} />
+          ) : <div ref={editorHost} className="dsh-knowledge-repo-block-editor" />}
         </div>
       )}
       {saveError.length > 0 && (

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdtemp, open, readFile, writeFile } from 'node:fs/promises'
+import { atomicWriteFile } from './atomic-file.js'
+import { isRepositoryFile } from './repository-files.js'
+import { extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { renderOfficePdf } from './office-render.js'
 import { normalizeWritebackFrequency } from './service-settings.js'
@@ -76,6 +78,8 @@ export interface KnowledgeApiOptions {
   }
   univerOpen?: (input: { documentId: string; name: string; source: string }) => Promise<unknown>
   univerOpenPath?: (input: { name: string; source: string }) => Promise<unknown>
+  univerOfficeCopy?: (input: { sessionId: string; name: string; bytes: Uint8Array }) => Promise<{ url: string; handleId: string }>
+  univerOfficeExport?: (input: { handleId: string }) => Promise<{ bytes: Uint8Array; name: string }>
   univerExport?: (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => Promise<unknown>
   gitSync?: {
     status(): Promise<unknown>
@@ -380,13 +384,37 @@ async function dispatch(
       return sendOpaqueFile(res, `${segments[1] as string}.pdf`, 'application/pdf', await readFile(pdf), false)
     }
     if (method === 'POST' && segments.length === 3 && segments[2] === 'univer') {
-      if (options.univerOpenPath === undefined) throw httpError(501, 'Univer is not available')
+      requirePermission(actor.permissions, 'write')
+      if (options.univerOpenPath === undefined && options.univerOfficeCopy === undefined) throw httpError(501, 'Univer is not available')
       const result = await readArtifactBytes({ root: artifactsRoot }, segments[1] as string)
       if (result.status !== 200 || result.bytes === undefined) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'artifact read failed')
-      const fileName = result.fileName ?? `${segments[1] as string}.bin`
-      const source = join(tmpdir(), `dsh-knowledge-univer-${segments[1] as string}-${fileName}`)
-      await writeFile(source, Buffer.from(result.bytes))
+      const fileName = result.fileName ?? 'Office 文件'
+      const extension = extname(fileName).toLowerCase()
+      if (!['.docx', '.xlsx', '.pptx', '.csv', '.tsv'].includes(extension)) {
+        throw httpError(415, 'Univer 导入支持 DOCX、XLSX、PPTX、CSV 和 TSV')
+      }
+      const request = await readObject(req)
+      if (typeof request.sessionId === 'string' && options.authMode === 'same-origin' && options.univerOfficeCopy !== undefined) {
+        return sendJson(res, 200, await options.univerOfficeCopy({ sessionId: request.sessionId, name: fileName, bytes: result.bytes }))
+      }
+      if (options.univerOpenPath === undefined) throw httpError(400, '需要当前 DSH 会话')
+      const staging = await mkdtemp(join(tmpdir(), 'dsh-knowledge-univer-'))
+      const source = join(staging, `source${extension}`)
+      await writeFile(source, result.bytes, { flag: 'wx', mode: 0o600 })
       return sendJson(res, 200, await options.univerOpenPath({ name: fileName, source }))
+    }
+    if (method === 'POST' && segments.length === 3 && segments[2] === 'univer-export') {
+      requirePermission(actor.permissions, 'write')
+      if (options.univerOfficeExport === undefined) throw httpError(501, 'Univer Office 导出未启用')
+      const body = await readObject(req)
+      const exported = await options.univerOfficeExport({ handleId: requiredString(body.handleId, 'handleId') })
+      const replaced = await replaceArtifactBytes({ root: artifactsRoot }, segments[1] as string, exported.bytes)
+      if (replaced.status !== 200) {
+        throw httpError(replaced.status, typeof (replaced.body as { error?: string }).error === 'string'
+          ? (replaced.body as { error: string }).error
+          : 'Office 文件写回失败')
+      }
+      return sendJson(res, 200, { ...(replaced.body as Record<string, unknown>), name: exported.name })
     }
     throw httpError(404, 'artifact route not found')
   }
@@ -454,6 +482,11 @@ async function dispatch(
     const source = await provider.linkedSourcePath(id)
     if (source === undefined) throw httpError(404, 'this document has no linked local source')
     const body = await readObject(req)
+    if (typeof body.handleId === 'string' && body.handleId.length > 0 && options.univerOfficeExport !== undefined) {
+      const exported = await options.univerOfficeExport({ handleId: body.handleId })
+      await atomicWriteFile(source, exported.bytes)
+      return sendJson(res, 200, { exported: true, output: source, name: exported.name })
+    }
     const file = requiredString(body.file, 'file')
     const worktreeId = requiredString(body.worktreeId, 'worktreeId')
     const unitId = requiredString(body.unitId, 'unitId')
@@ -467,6 +500,23 @@ async function dispatch(
     if (source === undefined) throw httpError(404, 'this document has no linked local source')
     const name = source.split(/[\\/]/u).pop() ?? id
     try {
+      const request = await readObject(req)
+      if (typeof request.sessionId === 'string' && options.authMode === 'same-origin' && options.univerOfficeCopy !== undefined) {
+        const handle = await open(source, 'r')
+        let bytes: Buffer
+        try {
+          const info = await handle.stat()
+          if (!info.isFile()) throw httpError(415, 'Office 来源必须是文件')
+          if (info.size > 50 * 1024 * 1024) throw httpError(413, 'Office 文件超过 50 MB')
+          const buffer = Buffer.alloc(info.size + 1)
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+          if (bytesRead !== info.size) throw httpError(409, 'Office 文件正在变化，请重试')
+          bytes = buffer.subarray(0, bytesRead)
+        } finally {
+          await handle.close()
+        }
+        return sendJson(res, 200, await options.univerOfficeCopy({ sessionId: request.sessionId, name, bytes }))
+      }
       return sendJson(res, 200, await options.univerOpen({ documentId: id, name, source }))
     } catch (error) {
       throw httpError(422, error instanceof Error ? error.message : 'Univer 编辑启动失败')
@@ -537,15 +587,11 @@ async function dispatch(
     if (options.uploadDocument === undefined) throw httpError(501, 'document upload is not configured')
     const name = (url.searchParams.get('name') ?? '').trim().slice(0, 240)
     if (name.length === 0) throw httpError(400, 'name is required')
-    const extension = name.toLowerCase().split('.').pop() ?? ''
-    if (!new Set(['md', 'markdown', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp']).has(extension)) {
+    if (!isRepositoryFile(name)) {
       throw httpError(415, 'only markdown, PDF and Office files are accepted')
     }
-    const chunks: Buffer[] = []
-    for await (const chunk of req) chunks.push(Buffer.from(chunk))
-    const bytes = new Uint8Array(Buffer.concat(chunks))
+    const bytes = await readBinary(req, 64 * 1024 * 1024)
     if (bytes.byteLength === 0) throw httpError(400, 'empty file')
-    if (bytes.byteLength > 64 * 1024 * 1024) throw httpError(413, 'upload is limited to 64 MiB')
     return sendJson(res, 201, await options.uploadDocument({ name, bytes }))
   }
   if (segments[0] === 'docs') {

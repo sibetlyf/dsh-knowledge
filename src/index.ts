@@ -1,4 +1,4 @@
-import { exportUniverSource, openUniverEditor } from './univer-bridge.js'
+import { discardUniverCopy, exportUniverSource, exportUniverTrunk, openUniverEditor, openUniverOfficeCopy } from './univer-bridge.js'
 import { GitSyncService } from './git-sync.js'
 import { normalizeWritebackFrequency } from './service-settings.js'
 import { CloudSyncManager } from './cloud-sync.js'
@@ -6,8 +6,8 @@ import { NoteVault } from './notes/vault.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
@@ -120,7 +120,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         },
       })
   let boundUniver: Parameters<typeof openUniverEditor>[0] | undefined
-  ctx.inject(['univer'], scoped => {
+  ctx.inject?.(['univer'], scoped => {
     const service = (scoped as unknown as { univer?: Parameters<typeof openUniverEditor>[0] }).univer
     if (service === undefined) return
     boundUniver = service
@@ -137,6 +137,27 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       return undefined
     }
   }
+  // Office editing copies live inside the session workspace (the Univer Host only
+  // authorizes paths there) and are one-shot: exporting removes them again.
+  interface OfficeCopy { directory: string; file: string; unitId: string; extension: string; name: string; expiresAt: number }
+  const officeCopies = new Map<string, OfficeCopy>()
+  const forgetOfficeCopy = (id: string): void => {
+    const copy = officeCopies.get(id)
+    if (copy === undefined) return
+    officeCopies.delete(id)
+    void discardUniverCopy(copy.directory).catch(error => {
+      runtime.logger.warn(`dsh-knowledge: 清理 Office 编辑副本失败: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+  const pruneOfficeCopies = (): void => {
+    const now = Date.now()
+    for (const [id, copy] of officeCopies) {
+      if (copy.expiresAt <= now) forgetOfficeCopy(id)
+    }
+  }
+  runtime.effect(() => () => {
+    for (const id of [...officeCopies.keys()]) forgetOfficeCopy(id)
+  }, 'dsh-knowledge.office-copies')
   const gitSync = resolved.databasePath === undefined || resolved.databasePath === ':memory:' || resolved.gitSyncPath === undefined
     ? undefined
     : new GitSyncService({
@@ -623,6 +644,35 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(managementProvider === undefined ? {} : { documentCleanup: {
             preview: (input: { groups: string[]; olderThanDays: number }) => managementProvider.previewDocumentCleanup(input),
             archive: (input: { groups: string[]; olderThanDays: number; limit?: number }) => managementProvider.archiveDocuments(input),
+          } }),
+          ...(managementProvider === undefined ? {} : { univerOfficeCopy: async (input: { sessionId: string; name: string; bytes: Uint8Array }) => {
+            const service = resolveUniver()
+            if (service === undefined) throw Object.assign(new Error('dsh-univer-office 未加载'), { status: 501, code: 'HTTP_501' })
+            const sessions = runtime.get('sessions') as { get(id: string): { header: { cwd?: string } } | undefined } | undefined
+            const workspace = sessions?.get(input.sessionId)?.header.cwd
+            if (workspace === undefined) throw Object.assign(new Error('当前 DSH 会话没有可用工作区'), { status: 409 })
+            pruneOfficeCopies()
+            if (officeCopies.size >= 8) throw Object.assign(new Error('同时打开的 Office 编辑副本过多，请先保存或重新打开'), { status: 409 })
+            const copy = await openUniverOfficeCopy(service, { ...input, workspace })
+            const handleId = randomBytes(12).toString('hex')
+            officeCopies.set(handleId, {
+              directory: copy.directory,
+              file: copy.file,
+              unitId: copy.unitId,
+              extension: extname(input.name).toLowerCase(),
+              name: input.name,
+              expiresAt: Date.now() + 6 * 60 * 60_000,
+            })
+            return { url: copy.url, handleId }
+          } }),
+          ...(managementProvider === undefined ? {} : { univerOfficeExport: async (input: { handleId: string }) => {
+            const copy = officeCopies.get(input.handleId)
+            if (copy === undefined) throw Object.assign(new Error('编辑副本已过期或被保存，请重新打开文件'), { status: 409 })
+            const service = resolveUniver()
+            if (service === undefined) throw Object.assign(new Error('dsh-univer-office 未加载'), { status: 501 })
+            const bytes = await exportUniverTrunk(service, { file: copy.file, unitId: copy.unitId, extension: copy.extension })
+            forgetOfficeCopy(input.handleId)
+            return { bytes, name: copy.name }
           } }),
           ...(managementProvider === undefined ? {} : { univerOpen: async (input: { documentId: string; name: string; source: string }) => {
             const service = resolveUniver()

@@ -20,7 +20,7 @@ test('a completed turn archives presented deliverables into the knowledge base w
   await mkdir(workspace, { recursive: true })
   await writeFile(join(workspace, 'summary.md'), '# 交付摘要\n\n自动归档验收。\n', 'utf8')
   await writeFile(join(workspace, 'chart.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2, 3]))
-  await writeFile(join(workspace, 'changed.txt'), 'shell 生成的变更文件\n', 'utf8')
+  await writeFile(join(workspace, 'changed.md'), 'shell 生成的变更文件\n', 'utf8')
   const databasePath = join(root, 'knowledge.sqlite')
   const listeners = new Map()
   const preStepListeners = []
@@ -46,7 +46,7 @@ test('a completed turn archives presented deliverables into the knowledge base w
     effect(factory) { disposers.push(factory()) },
     get(name) {
       if (name === 'attachments') return uploaded
-      if (name === 'workspaceChanges') return { summary: () => ({ files: [{ path: 'changed.txt' }] }) }
+      if (name === 'workspaceChanges') return { summary: () => ({ files: [{ path: 'changed.md' }] }) }
       return undefined
     },
   }
@@ -76,7 +76,7 @@ test('a completed turn archives presented deliverables into the knowledge base w
           id: 'u1', role: 'user', source: { kind: 'user' },
           content: [
             { type: 'text', text: '请处理这些附件' },
-            { type: 'file', attachment: { attachmentId: `sha256:${'a'.repeat(64)}`, name: '销售.csv', bytes: 24 } },
+            { type: 'file', attachment: { attachmentId: `sha256:${'a'.repeat(64)}`, name: '销售.md', bytes: 24 } },
             { type: 'image', attachment: { attachmentId: `sha256:${'b'.repeat(64)}`, name: '趋势.png', mediaType: 'image/png', bytes: 4 } },
           ],
         },
@@ -115,19 +115,12 @@ test('a completed turn archives presented deliverables into the knowledge base w
   const candidates = await observer.listCandidates('pending', 10)
   assert.equal(candidates.length, 0, 'auto archival must not create review candidates')
 
-  const image = await waitFor(async () => {
-    const index = await observer.listDocumentIndex({ knowledgeBaseIds: [hit.base.id], query: 'chart', limit: 10 })
-    return index.items.find(item => item.title.includes('chart.png'))
-  }, 'archived image')
-  const imageEntry = await observer.get(image.id)
-  assert.match(imageEntry.body, /类型：image\/png/u)
-
   const upload = await waitFor(async () => {
     const index = await observer.listDocumentIndex({ knowledgeBaseIds: [hit.base.id], query: '销售', limit: 10 })
-    return index.items.find(item => item.title.includes('销售.csv'))
+    return index.items.find(item => item.title.includes('销售.md'))
   }, 'archived upload')
   const uploadEntry = await observer.get(upload.id)
-  assert.match(uploadEntry.title, /用户上传\/销售\.csv/u)
+  assert.match(uploadEntry.title, /用户上传\/销售\.md/u)
   assert.match(uploadEntry.body, /关键词：/u)
   assert.match(uploadEntry.body, /(华东|销量|区域)/u)
   assert.match(uploadEntry.body, /用户上传附件/u)
@@ -135,7 +128,7 @@ test('a completed turn archives presented deliverables into the knowledge base w
 
   const changed = await waitFor(async () => {
     const index = await observer.listDocumentIndex({ knowledgeBaseIds: [hit.base.id], query: 'changed', limit: 10 })
-    return index.items.find(item => item.title.includes('changed.txt'))
+    return index.items.find(item => item.title.includes('changed.md'))
   }, 'archived workspace change')
   const changedEntry = await observer.get(changed.id)
   assert.match(changedEntry.body, /关键词：/u)

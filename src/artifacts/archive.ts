@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteFile } from '../atomic-file.js'
+import { isRepositoryExtension } from '../repository-files.js'
 import type { KnowledgeDraft, KnowledgeEntry, KnowledgeScope } from '../domain.js'
 import type { KnowledgeProvider } from '../provider.js'
 import type { SessionLike } from '../runtime.js'
@@ -345,18 +346,20 @@ export class ArtifactArchiver {
       const display = uploadDisplay(upload.name)
       const key = `${UPLOAD_KEY}${upload.ref.attachmentId}`
       const skipped = (reason: string): CaptureOutcome => ({ action: 'skipped', item: { path: upload.name, display, action: 'skipped', reason }, key })
+      if (!isRepositoryExtension(normalizeExtension(upload.name) || extensionForMediaType(upload.mediaType))) return skipped('仅归档 Markdown、PDF 和 Office 文件')
       if (this.options.resolveUpload === undefined) return skipped('未提供附件读取服务')
       const resolved = await this.options.resolveUpload(upload)
       if (resolved === undefined) return skipped('无法读取附件')
       if (resolved.bytes.length > this.options.maxFileBytes) return skipped('超过单文件大小上限')
       if (this.patterns.some(pattern => pattern.test(display))) return skipped('命中排除规则')
+      const extension = normalizeExtension(resolved.name) || extensionForMediaType(resolved.mediaType)
+      if (!isRepositoryExtension(extension)) return skipped('仅归档 Markdown、PDF 和 Office 文件')
       return this.store({
         key,
         path: upload.name,
         display,
         bytes: resolved.bytes,
-        // Uploaded files are deliberate user input: capture every extension.
-        extension: normalizeExtension(resolved.name) || extensionForMediaType(resolved.mediaType),
+        extension,
         source: 'upload',
         ...resolved.mediaType === undefined ? {} : { mediaType: resolved.mediaType },
         ...candidate.description === undefined ? {} : { description: candidate.description },
@@ -373,7 +376,8 @@ export class ArtifactArchiver {
     const skipped = (reason: string): CaptureOutcome => ({ action: 'skipped', item: { path: absolute, display, action: 'skipped', reason }, key })
     if (this.isExcluded(absolute)) return skipped('命中默认排除目录')
     const extension = normalizeExtension(absolute)
-    // Presented deliverables are explicit artifacts: capture any format there.
+    if (!isRepositoryExtension(extension)) return skipped('仅归档 Markdown、PDF 和 Office 文件')
+    // Configuration may further narrow files discovered through file tools.
     if (candidate.source === 'file-tool' && this.extensions !== 'all' && !this.extensions.has(extension)) return skipped('扩展名不在归档白名单')
     if (this.patterns.some(pattern => pattern.test(display))) return skipped('命中排除规则')
     const info = await stat(absolute).catch(() => undefined)

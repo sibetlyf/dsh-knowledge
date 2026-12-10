@@ -2004,3 +2004,26 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-frame-bar strong{color:#111827;font-weight:600}
 .dsh-knowledge-repo-frame-bar i{font-style:normal;opacity:.45}
 .dsh-knowledge-repo-editor-frame{flex:1;width:100%;min-height:0;border:0;background:#fff}
+
+/* Markdown content mounted into the native repository pane. */
+.dsh-knowledge-repo-block-editor {
+  flex: 1;
+  min-width: 0;
+  padding: 16px 4px 30px;
+  color: var(--knowledge-text);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.dsh-knowledge-repo-block-editor .tiptap { min-height: 240px; outline: none; overflow-wrap: anywhere; }
+.dsh-knowledge-repo-block-editor .tiptap :where(h1,h2,h3) { line-height: 1.3; margin: 1.15em 0 .45em; }
+.dsh-knowledge-repo-block-editor .tiptap :where(p,ul,ol,blockquote,pre) { margin: .65em 0; }
+.dsh-knowledge-repo-block-editor .tiptap :where(ul,ol) { padding-inline-start: 1.6em; }
+.dsh-knowledge-repo-block-editor .tiptap blockquote { padding-inline-start: .9em; border-inline-start: 3px solid var(--knowledge-border); }
+.dsh-knowledge-repo-block-editor .tiptap pre { overflow: auto; padding: 10px; background: var(--knowledge-hover); border-radius: 6px; }
+.dsh-knowledge-repo-block-editor .tiptap img { max-width: 100%; height: auto; }
+.dsh-knowledge-repo-block-editor .tiptap table { border-collapse: collapse; max-width: 100%; }
+.dsh-knowledge-repo-block-editor .tiptap :where(th,td) { border: 1px solid var(--knowledge-border); padding: 4px 8px; }
+.dsh-knowledge-repo-block-editor .slash-menu { z-index: 20; display: grid; max-height: 280px; overflow: auto; padding: 5px; border: 1px solid var(--knowledge-border); border-radius: 8px; background: var(--dsw-alias-bg-base, white); }
+.dsh-knowledge-repo-block-editor .slash-item { display: flex; justify-content: space-between; gap: 14px; border: 0; border-radius: 4px; padding: 4px 8px; background: transparent; color: inherit; cursor: pointer; }
+.dsh-knowledge-repo-block-editor .slash-item.is-active { background: var(--knowledge-hover); }
+.dsh-knowledge-repo-format-bar span { align-self: center; color: var(--knowledge-text-tertiary); font-size: 11px; }

@@ -1,3 +1,4 @@
+import { REPOSITORY_FILE_EXTENSIONS } from '../lib/repository-files.js'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -202,8 +203,8 @@ test('extracts text from docx, pptx and xlsx containers', () => {
     'ppt/slides/slide1.xml': '<p:sld><a:p><a:r><a:t>First slide</a:t></a:r></a:p></p:sld>',
   })
   const slides = extractOfficeText('pptx', pptx, 1000)
-  assert.match(slides, /\[slide 1\][\s\S]*First slide/u)
-  assert.match(slides, /\[slide 2\][\s\S]*Second slide/u)
+  assert.match(slides, /\[Slide 1\][\s\S]*First slide/u)
+  assert.match(slides, /\[Slide 2\][\s\S]*Second slide/u)
   assert.equal(slides.indexOf('First slide') < slides.indexOf('Second slide'), true)
 
   const xlsx = makeZip({
@@ -279,15 +280,15 @@ function makeZip(entries) {
 test('artifact archiving is enabled by default and exposes bounded configuration defaults', () => {
   const validated = Config({ backend: 'local', databasePath: ':memory:' })
   assert.equal(validated.artifactArchiveEnabled, true)
-  assert.equal(validated.artifactArchiveBaseName, '制品归档')
+  assert.equal(validated.artifactArchiveBaseName, '资料库（上传与解析）')
   assert.equal(validated.artifactArchiveAutoMount, true)
   assert.equal(validated.artifactArchiveMaxFileBytes, 32 * 1024 * 1024)
   assert.equal(validated.artifactArchiveMaxChars, 46000)
-  assert.deepEqual(validated.artifactArchiveExtensions, ['*'])
+  assert.deepEqual(validated.artifactArchiveExtensions, [...REPOSITORY_FILE_EXTENSIONS])
   assert.equal(validated.artifactArchiveExclude.includes('**/.env'), true)
   const resolved = resolveConfig(validated)
   assert.equal(resolved.artifactArchiveEnabled, true)
-  assert.deepEqual(resolved.artifactArchiveExtensions, ['*'])
+  assert.deepEqual(resolved.artifactArchiveExtensions, [...REPOSITORY_FILE_EXTENSIONS])
   assert.equal(resolved.autoWritableMountEnabled, true)
   assert.equal(resolved.autoWritableMountWriteMode, 'direct')
   const disabled = resolveConfig(Config({ backend: 'local', databasePath: ':memory:', artifactArchiveEnabled: false }))
@@ -300,7 +301,7 @@ test('archives and indexes a user-uploaded attachment without review', async t =
   await mkdir(workspace, { recursive: true })
   const provider = new LocalKnowledgeProvider(join(root, 'knowledge.sqlite'))
   const uploads = new Map([
-    ['sha256:file', { name: '销售.csv', bytes: Buffer.from('区域,销量\n华东,10\n', 'utf8') }],
+    ['sha256:file', { name: '销售.md', bytes: Buffer.from('区域,销量\n华东,10\n', 'utf8') }],
     ['sha256:image', { name: '趋势.png', bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mediaType: 'image/png' }],
   ])
   const archiver = archiverFor(root, provider, {
@@ -312,34 +313,30 @@ test('archives and indexes a user-uploaded attachment without review', async t =
     await rm(root, { recursive: true, force: true })
   })
   const candidates = [
-    { upload: { kind: 'file', ref: { attachmentId: 'sha256:file' }, name: '销售.csv' }, source: 'upload' },
+    { upload: { kind: 'file', ref: { attachmentId: 'sha256:file' }, name: '销售.md' }, source: 'upload' },
     { upload: { kind: 'image', ref: { attachmentId: 'sha256:image' }, name: '趋势' }, source: 'upload' },
   ]
   const first = await archiver.ingest(candidates, { sessionId: 's-upload', cwd: workspace, turn: 1 })
-  assert.equal(first.captured, 2)
+  assert.equal(first.captured, 1)
+  assert.equal(first.skipped, 1)
   assert.equal(first.failed, 0)
 
   const records = await archiver.list()
-  assert.equal(records.length, 2)
-  const csv = records.find(record => record.display.includes('销售.csv'))
-  assert.equal(csv.path, '销售.csv')
+  assert.equal(records.length, 1)
+  const csv = records.find(record => record.display.includes('销售.md'))
+  assert.equal(csv.path, '销售.md')
   assert.equal(csv.source, 'upload')
   const csvBytes = await archiver.read(csv.id)
   assert.match(csvBytes.bytes.toString('utf8'), /华东,10/u)
   const csvEntry = await provider.get(csv.entryId)
-  assert.equal(csvEntry.title, '制品 · 用户上传/销售.csv')
+  assert.equal(csvEntry.title, '制品 · 用户上传/销售.md')
   assert.match(csvEntry.body, /用户上传附件/u)
   assert.match(csvEntry.body, /关键词：.*(华东|销量|区域)/u)
   assert.equal(csvEntry.tags.includes('upload'), true)
-  assert.equal(csvEntry.group, '制品 · 表格')
-
-  const image = records.find(record => record.display.includes('趋势'))
-  assert.equal(image.extension, 'png', 'unnamed uploads fall back to the media type extension')
-  assert.equal(image.mediaType, 'image/png')
-  assert.match((await provider.get(image.entryId)).body, /类型：image\/png/u)
+  assert.equal(csv.sessionId, 's-upload')
 
   const again = await archiver.ingest(candidates, { sessionId: 's-upload', cwd: workspace, turn: 2 })
-  assert.equal(again.unchanged, 2)
+  assert.equal(again.unchanged, 1)
   assert.equal((await provider.get(csv.entryId)).version, 1)
 
   const withoutService = archiverFor(root, provider)
@@ -348,7 +345,7 @@ test('archives and indexes a user-uploaded attachment without review', async t =
   assert.equal(skipped.skipped, 2)
 })
 
-test('presented deliverables bypass the extension allowlist and are grouped by category', async t => {
+test('presented deliverables and file-tool writes both reject unsupported formats', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-artifacts-format-'))
   const workspace = join(root, 'workspace')
   await mkdir(workspace, { recursive: true })
@@ -365,21 +362,16 @@ test('presented deliverables bypass the extension allowlist and are grouped by c
     { path: 'model.stl', source: 'file-tool' },
     { path: 'plan.bin', source: 'presented' },
   ], { sessionId: 's-format', cwd: workspace, turn: 1 })
-  assert.equal(summary.skipped, 1, 'file-tool writes still follow the extension allowlist')
-  assert.equal(summary.captured, 1)
-  const [record] = await archiver.list()
-  const entry = await provider.get(record.entryId)
-  assert.equal(record.display, 'plan.bin')
-  assert.equal(entry.group, '制品 · 其他')
-  assert.equal(record.mediaType, 'application/octet-stream')
-  assert.match(entry.body, /文件路径：`/u)
+  assert.equal(summary.skipped, 2)
+  assert.equal(summary.captured, 0)
+  assert.deepEqual(await archiver.list(), [])
 })
 
 test('archive copies remain readable after the source file is deleted', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-artifacts-copy-'))
   const workspace = join(root, 'workspace')
   await mkdir(workspace, { recursive: true })
-  const target = join(workspace, 'notes.txt')
+  const target = join(workspace, 'notes.md')
   await writeFile(target, 'kept bytes', 'utf8')
   const provider = new LocalKnowledgeProvider(join(root, 'knowledge.sqlite'))
   const archiver = archiverFor(root, provider)
@@ -388,10 +380,10 @@ test('archive copies remain readable after the source file is deleted', async t 
     await provider.close()
     await rm(root, { recursive: true, force: true })
   })
-  await archiver.ingest([{ path: 'notes.txt', source: 'file-tool' }], { sessionId: 's3', cwd: workspace, turn: 1 })
+  await archiver.ingest([{ path: 'notes.md', source: 'file-tool' }], { sessionId: 's3', cwd: workspace, turn: 1 })
   await rm(target)
   const [record] = await archiver.list()
   const found = await archiver.read(record.id)
   assert.equal(found.bytes.toString('utf8'), 'kept bytes')
-  assert.equal(found.record.extension, 'txt')
+  assert.equal(found.record.extension, 'md')
 })
