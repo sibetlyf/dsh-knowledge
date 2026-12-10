@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 interface UniverServiceLike {
   newFile(request: { workspace: string; file: string }): Promise<unknown>
   worktree(request: { workspace: string; file: string; action: 'create'; name?: string }): Promise<unknown>
-  importUnitContent(request: { workspace: string; file: string; source: string; worktreeId: string; name: string }): Promise<unknown>
+  importUnitContent(request: { workspace: string; file: string; source: string; sourceWorkspace: string; worktreeId: string; name: string }): Promise<unknown>
   fileState(request: { workspace: string; file: string }): Promise<{ viewerUrl?: string | null }>
   exportUnitContent(request: { workspace: string; file: string; output: string; unitId: string; worktreeId?: string }): Promise<unknown>
 }
@@ -46,6 +46,7 @@ export async function openUniverEditor(service: UniverServiceLike, sourcePath: s
     workspace,
     file: target,
     source: sourcePath,
+    sourceWorkspace: dirname(sourcePath),
     worktreeId,
     name: title,
   })
