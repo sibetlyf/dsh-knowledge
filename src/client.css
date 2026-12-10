@@ -1902,3 +1902,5 @@ body[data-ds-dark-theme] :is(
 
 
 .dsh-knowledge-repo-rich{flex:1;min-height:0;overflow:auto;padding:0 8px 24px}.dsh-knowledge-repo-rich .bn-container{background:transparent;color:var(--text)}.dsh-knowledge-repo-rich .bn-editor{padding-inline:12px;min-height:100%}
+
+.dsh-knowledge-repo-groups{display:flex;flex-direction:column;gap:16px}.dsh-knowledge-repo-group h4{margin:0 0 6px;padding:0 4px;font-size:11px;font-weight:650;color:var(--text-muted);letter-spacing:.04em}

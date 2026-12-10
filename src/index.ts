@@ -6,7 +6,7 @@ import { NoteVault } from './notes/vault.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { mkdir, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
@@ -640,15 +640,26 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             await exportUniverSource(service, { file: input.file, worktreeId: input.worktreeId, unitId: input.unitId, output: input.source })
             return { exported: true, output: input.source }
           } }),
-          ...(managementProvider === undefined ? {} : { docLink: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => {
-            const fuelRole = input.fuelRole === 'sop' || input.fuelRole === 'spec' || input.fuelRole === 'template' || input.fuelRole === 'postmortem' ? input.fuelRole : undefined
-            return managementProvider.linkSource({
-              path: input.path,
-              ...(input.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: input.knowledgeBaseId }),
-              ...(input.title === undefined ? {} : { title: input.title }),
-              ...(fuelRole === undefined ? {} : { fuelRole }),
-            })
-          }, docLinkScan: (knowledgeBaseId: string) => managementProvider.importNoteVaultSources(knowledgeBaseId) }),
+          ...(managementProvider === undefined ? {} : {
+            docLink: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => {
+              const fuelRole = input.fuelRole === 'sop' || input.fuelRole === 'spec' || input.fuelRole === 'template' || input.fuelRole === 'postmortem' ? input.fuelRole : undefined
+              return managementProvider.linkSource({
+                path: input.path,
+                ...(input.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: input.knowledgeBaseId }),
+                ...(input.title === undefined ? {} : { title: input.title }),
+                ...(fuelRole === undefined ? {} : { fuelRole }),
+              })
+            },
+            docLinkScan: (knowledgeBaseId: string) => managementProvider.importNoteVaultSources(knowledgeBaseId),
+            uploadDocument: async (input: { name: string; bytes: Uint8Array }) => {
+              const root = join(dirname(resolved.databasePath!), 'uploads')
+              await mkdir(root, { recursive: true })
+              const safe = input.name.replace(/[\\/:*?"<>|]/gu, '_')
+              const path = join(root, safe)
+              await writeFile(path, Buffer.from(input.bytes))
+              return managementProvider.linkSource({ path, group: '会话附件' })
+            },
+          }),
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           tencentDocs,

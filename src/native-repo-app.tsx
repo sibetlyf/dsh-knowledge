@@ -319,6 +319,8 @@ export function KnowledgeNativeRepo({
   const [newTitle, setNewTitle] = useState('')
   const [createError, setCreateError] = useState('')
   const [creatingBusy, setCreatingBusy] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const uploadInput = useRef<HTMLInputElement | null>(null)
   const appliedTarget = useRef<string>()
   const titleCallback = useRef(onDocumentTitle)
   titleCallback.current = onDocumentTitle
@@ -467,11 +469,66 @@ export function KnowledgeNativeRepo({
     }
   }, [apiBase, baseId, creatingBusy, newTitle, reloadListThen])
 
+  const uploadFiles = useCallback(async (files: FileList | null): Promise<void> => {
+    if (files === null || files.length === 0 || apiBase === undefined || uploading) return
+    setUploading(true)
+    setIndexError('')
+    try {
+      for (const file of Array.from(files)) {
+        const response = await fetch(`${apiBase}/documents/upload?name=${encodeURIComponent(file.name)}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { ...CLIENT_HEADERS, 'content-type': 'application/octet-stream' },
+          body: await file.arrayBuffer(),
+        })
+        if (!response.ok) {
+          const payload = await response.json().catch(() => ({})) as { error?: unknown }
+          throw new Error(typeof payload.error === 'string' ? payload.error : `上传失败（HTTP ${response.status}）`)
+        }
+      }
+      refresh()
+    } catch (failure) {
+      setIndexError(errorMessage(failure))
+      setIndexState('error')
+    } finally {
+      setUploading(false)
+      if (uploadInput.current !== null) uploadInput.current.value = ''
+    }
+  }, [apiBase, refresh, uploading])
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
     if (query.length === 0) return documents
     return documents.filter(document => `${document.title}\n${document.relPath}`.toLowerCase().includes(query))
   }, [documents, search])
+
+  const filteredArtifacts = filtered.filter(document => document.artifactUrl !== undefined)
+  const filteredAttachments = filtered.filter(document => document.artifactUrl === undefined)
+
+  const renderFileRows = (items: RepoDocument[]) => (
+    <ul className="dsh-knowledge-repo-file-list">
+      {items.map(document => (
+        <li key={document.id}>
+          <button
+            type="button"
+            className={`dsh-knowledge-repo-file${selection?.id === document.id ? ' is-active' : ''}`}
+            aria-current={selection?.id === document.id ? 'page' : undefined}
+            title={document.sourcePath ?? document.relPath}
+            onClick={() => selectDocument({
+              id: document.id,
+              title: document.title,
+              relPath: document.relPath,
+              ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
+              ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
+            })}
+          >
+            <span className="dsh-knowledge-repo-file-name">{document.title}</span>
+            <span className="dsh-knowledge-repo-file-meta">{document.sourcePath === undefined ? document.relPath : fileNameOf(document.sourcePath, document.relPath)}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
 
   const base = bases.find(entry => entry.id === baseId)
   const listDisabled = !enabled || apiBase === undefined
@@ -520,6 +577,20 @@ export function KnowledgeNativeRepo({
             title="新建 Markdown 文件"
             onClick={() => { setCreating(value => !value); setCreateError('') }}
           >＋ 新建</button>
+          <button
+            type="button"
+            className="dsh-knowledge-repo-new"
+            disabled={listDisabled || uploading}
+            title="上传文件到知识库"
+            onClick={() => uploadInput.current?.click()}
+          >{uploading ? '上传中…' : '上传'}</button>
+          <input
+            ref={uploadInput}
+            type="file"
+            multiple
+            hidden
+            onChange={event => { void uploadFiles(event.target.files) }}
+          />
         </header>
         {creating && (
           <form
@@ -558,28 +629,16 @@ export function KnowledgeNativeRepo({
             </div>
             : listHint !== undefined
               ? <p className="dsh-knowledge-repo-hint" role="status">{listHint}</p>
-              : <ul className="dsh-knowledge-repo-file-list">
-                {filtered.map(document => (
-                  <li key={document.id}>
-                    <button
-                      type="button"
-                      className={`dsh-knowledge-repo-file${selection?.id === document.id ? ' is-active' : ''}`}
-                      aria-current={selection?.id === document.id ? 'page' : undefined}
-                      title={document.sourcePath ?? document.relPath}
-                      onClick={() => selectDocument({
-                        id: document.id,
-                        title: document.title,
-                        relPath: document.relPath,
-                        ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
-                        ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
-                      })}
-                    >
-                      <span className="dsh-knowledge-repo-file-name">{document.title}</span>
-                      <span className="dsh-knowledge-repo-file-meta">{document.sourcePath === undefined ? document.relPath : fileNameOf(document.sourcePath, document.relPath)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>}
+              : <div className="dsh-knowledge-repo-groups">
+                <section className="dsh-knowledge-repo-group">
+                  <h4>制品文件</h4>
+                  {filteredArtifacts.length > 0 ? renderFileRows(filteredArtifacts) : <p className="dsh-knowledge-repo-hint">暂无制品文件。</p>}
+                </section>
+                <section className="dsh-knowledge-repo-group">
+                  <h4>会话附件</h4>
+                  {filteredAttachments.length > 0 ? renderFileRows(filteredAttachments) : <p className="dsh-knowledge-repo-hint">暂无会话附件。</p>}
+                </section>
+              </div>}
         </div>
         {documentTotal > documents.length && <p className="dsh-knowledge-repo-files-foot">仅显示前 {documents.length} 篇，共 {documentTotal} 篇</p>}
       </aside>

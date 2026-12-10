@@ -68,6 +68,7 @@ export interface KnowledgeApiOptions {
   /** 零拷贝外链文件登记（仅本地 Provider 支持）。 */
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
+  uploadDocument?: (input: { name: string; bytes: Uint8Array }) => Promise<unknown>
   officePreviewDir?: string
   documentCleanup?: {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
@@ -530,6 +531,18 @@ async function dispatch(
       ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
       ...(typeof body.fuelRole === 'string' ? { fuelRole: body.fuelRole } : {}),
     }))
+  }
+  if (segments[0] === 'documents' && segments[1] === 'upload' && segments.length === 2 && method === 'POST') {
+    requirePermission(actor.permissions, 'write')
+    if (options.uploadDocument === undefined) throw httpError(501, 'document upload is not configured')
+    const name = (url.searchParams.get('name') ?? '').trim().slice(0, 240)
+    if (name.length === 0) throw httpError(400, 'name is required')
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    const bytes = new Uint8Array(Buffer.concat(chunks))
+    if (bytes.byteLength === 0) throw httpError(400, 'empty file')
+    if (bytes.byteLength > 64 * 1024 * 1024) throw httpError(413, 'upload is limited to 64 MiB')
+    return sendJson(res, 201, await options.uploadDocument({ name, bytes }))
   }
   if (segments[0] === 'docs') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
