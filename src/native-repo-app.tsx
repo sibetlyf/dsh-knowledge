@@ -794,6 +794,29 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
       ? `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
       : `${apiBase}/${selection.artifactUrl}`
 
+  const [previewUrl, setPreviewUrl] = useState<string>()
+  useEffect(() => {
+    if (editable || office || fileUrl === undefined) return undefined
+    const controller = new AbortController()
+    let objectUrl: string | undefined
+    setPreviewUrl(undefined)
+    void fetch(fileUrl, {
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { ...CLIENT_HEADERS, accept: '*/*' },
+      signal: controller.signal,
+    }).then(async response => {
+      if (!response.ok) throw new Error(`预览读取失败（HTTP ${response.status}）`)
+      const blob = await response.blob()
+      objectUrl = URL.createObjectURL(blob)
+      setPreviewUrl(objectUrl)
+    }).catch(() => { if (!controller.signal.aborted) setPreviewUrl(undefined) })
+    return () => {
+      controller.abort()
+      if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
+    }
+  }, [editable, fileUrl, office])
+
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
@@ -803,7 +826,7 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
             <p>{sourceLabel}</p>
           </div>
           {office && fileUrl !== undefined && <a href={`${apiBase}/${selection.artifactUrl === undefined ? `docs/${encodeURIComponent(selection.id)}` : `artifacts/${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}`}/office-preview`} target="_blank" rel="noreferrer">PDF 预览</a>}
-          {!office && fileUrl !== undefined && <a href={fileUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
+          {!office && previewUrl !== undefined && <a href={previewUrl} target="_blank" rel="noreferrer">新窗口打开</a>}
         </header>
         {office
           ? univerUrl === undefined
@@ -811,9 +834,9 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
               ? <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>
               : <p className="dsh-knowledge-repo-hint" role="status">正在用 Univer 打开 Office 文件…</p>
             : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
-          : fileUrl === undefined
+          : previewUrl === undefined
             ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
-            : <iframe className="dsh-knowledge-repo-file-frame" src={fileUrl} title={`${title} 文件预览`} />}
+            : <iframe className="dsh-knowledge-repo-file-frame" src={previewUrl} title={`${title} 文件预览`} />}
       </div>
     )
   }

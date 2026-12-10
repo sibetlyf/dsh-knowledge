@@ -314,7 +314,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
     let cancelled = false
     void (async () => {
       try {
-        const response = await fetch(current.url, { credentials: 'include', cache: 'no-store' })
+        const response = await fetch(current.url, { credentials: 'include', cache: 'no-store', headers: { 'x-dsh-knowledge-client': 'management-web', accept: '*/*' } })
         if (!response.ok) throw new Error(`读取文件失败（HTTP ${response.status}）`)
         const blob = current.kind === 'text'
           ? new Blob([await response.text().then(raw => {
