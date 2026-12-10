@@ -28,7 +28,7 @@ import {
 import { HeroMorningCard } from './morning-card.js'
 import { KnowledgeNativeShell } from './native-shell.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
-import { NativeSessionPane, type NativeSessionsService } from './native-session-pane.js'
+import { NativeSessionPane, type NativeFileUploadService, type NativeSessionsService } from './native-session-pane.js'
 import { knowledgeDesignCss } from './design-tokens.js'
 import { availableActivitySession, deriveCurrentSession } from './knowledge-activity-state.js'
 import { supportsDockedPanels } from './docked-panel-compat.js'
@@ -75,7 +75,7 @@ const connectionClient = createConnectionClient()
 const requestConnection = connectionClient.request
 
 /** Cordis services needed by the browser half. */
-export const inject = ['slots', 'theme', 'layout', 'sessions']
+export const inject = ['slots', 'theme', 'layout', 'sessions', 'fileUpload']
 
 /** Register the knowledge launcher in the sidebar's official extension slot. */
 export function apply(ctx: ClientContext): void {
@@ -695,6 +695,7 @@ function KnowledgeWorkspace({
   const sessionId = scopedSessionId ?? selectedSessionId
   // The right column mirrors the real DSH session; no plugin-owned model call.
   const sessions = client.get('sessions') as NativeSessionsService | undefined
+  const fileUpload = client.get('fileUpload') as NativeFileUploadService | undefined
   // Entry documents render natively; notes / writeback / citation views still
   // need the management page, so they keep the embedded iframe below.
   const legacyView = target !== undefined && target.view !== undefined && target.view !== 'entries'
@@ -923,7 +924,7 @@ function KnowledgeWorkspace({
                 enabled={panelState === 'ready'}
                 targetDocumentId={targetDocumentId}
                 onDocumentTitle={setDocumentTitle}
-                sessionPane={<NativeSessionPane sessions={sessions} sessionId={sessionId} />}
+                sessionPane={file => <NativeSessionPane sessions={sessions} sessionId={sessionId} fileUpload={fileUpload} file={file} />}
               />
             : <div className="dsh-knowledge-native-stage">
               {panelState === 'ready' && knowledgeUrl !== undefined

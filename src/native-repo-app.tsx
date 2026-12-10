@@ -43,6 +43,15 @@ interface RepoDocument {
   group: string
   updatedAt: string
   sourcePath?: string
+  artifactUrl?: string
+}
+
+interface RepoArtifact {
+  id: string
+  display: string
+  extension: string
+  size: number
+  updatedAt?: string
 }
 
 interface DocumentPage {
@@ -67,6 +76,7 @@ interface Selection {
   title: string
   relPath: string
   sourcePath?: string
+  artifactUrl?: string
 }
 
 class RepoRequestError extends Error {
@@ -148,6 +158,30 @@ function normalizeStats(value: unknown): Map<string, number> {
     counts.set(id, (counts.get(id) ?? 0) + asCount(record.count))
   }
   return counts
+}
+
+function normalizeArtifacts(value: unknown): RepoArtifact[] {
+  const items: RepoArtifact[] = []
+  for (const item of asArray(value, ['artifacts'])) {
+    if (item === null || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const id = asText(record.id).trim()
+    if (id.length === 0) continue
+    const display = asText(record.display).trim()
+    items.push({
+      id,
+      display: display.length > 0 ? display : id,
+      extension: asText(record.extension).trim(),
+      size: asCount(record.size),
+      ...(asText(record.updatedAt).trim() === '' ? {} : { updatedAt: asText(record.updatedAt).trim() }),
+    })
+  }
+  return items
+}
+
+function fileNameOfPath(path: string): string {
+  const parts = path.split(/[\\/]/u)
+  return parts[parts.length - 1] ?? path
 }
 
 function normalizeDocumentPage(value: unknown): DocumentPage {
@@ -245,8 +279,8 @@ export interface KnowledgeNativeRepoProps {
   targetDocumentId?: string | undefined
   /** Reports the open document title so the native strip can show it. */
   onDocumentTitle?: ((title: string | undefined) => void) | undefined
-  /** Right column: the DSH session mirror, injected by the workspace. */
-  sessionPane?: ReactNode
+  /** Right column: receives the file currently previewed, or undefined. */
+  sessionPane?: (file: { id: string; name: string; url: string } | undefined) => ReactNode
 }
 
 export function KnowledgeNativeRepo({
@@ -309,10 +343,21 @@ export function KnowledgeNativeRepo({
         const documentsValue = await requestJson(apiBase, query, controller.signal)
         if (controller.signal.aborted) return
         const page = normalizeDocumentPage(documentsValue)
+        const artifactsValue = await requestJson(apiBase, 'artifacts?limit=200', controller.signal).catch(() => undefined)
+        if (controller.signal.aborted) return
+        const artifactDocs: RepoDocument[] = normalizeArtifacts(artifactsValue).map(artifact => ({
+          id: `artifact:${artifact.id}`,
+          title: fileNameOfPath(artifact.display),
+          knowledgeBaseId: '',
+          relPath: artifact.extension,
+          group: '',
+          updatedAt: artifact.updatedAt ?? '',
+          artifactUrl: `artifacts/${encodeURIComponent(artifact.id)}/raw`,
+        }))
         setBases(withCounts)
         setBaseId(chosen?.id)
-        setDocuments(page.items)
-        setDocumentTotal(page.total)
+        setDocuments([...page.items, ...artifactDocs])
+        setDocumentTotal(page.total + artifactDocs.length)
         setIndexState('ready')
       } catch (failure) {
         if (controller.signal.aborted) return
@@ -339,6 +384,7 @@ export function KnowledgeNativeRepo({
       title: first.title,
       relPath: first.relPath,
       ...(first.sourcePath === undefined ? {} : { sourcePath: first.sourcePath }),
+      ...(first.artifactUrl === undefined ? {} : { artifactUrl: first.artifactUrl }),
     })
   }, [documents, selection])
 
@@ -426,6 +472,18 @@ export function KnowledgeNativeRepo({
             ? '没有匹配的文件。'
             : undefined
 
+  const sessionFile = selection === undefined || apiBase === undefined
+    ? undefined
+    : {
+        id: selection.id,
+        name: selection.title.trim() || fileNameOf(selection.sourcePath, selection.id),
+        ...(selection.artifactUrl !== undefined
+          ? { url: `${apiBase}/${selection.artifactUrl}`, kind: 'binary' as const }
+          : isEditableTextDocument(selection.sourcePath)
+            ? { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/text`, kind: 'text' as const }
+            : { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`, kind: 'binary' as const }),
+      }
+
   return (
     <div className="dsh-knowledge-repo" data-native-repo="true">
       <aside className="dsh-knowledge-repo-files" aria-label="知识文件">
@@ -498,6 +556,7 @@ export function KnowledgeNativeRepo({
                         title: document.title,
                         relPath: document.relPath,
                         ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
+                        ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
                       })}
                     >
                       <span className="dsh-knowledge-repo-file-name">{document.title}</span>
@@ -519,7 +578,7 @@ export function KnowledgeNativeRepo({
             enabled={enabled && apiBase !== undefined}
           />}
       </section>
-      {sessionPane}
+      {sessionPane?.(sessionFile)}
     </div>
   )
 }
@@ -545,7 +604,7 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   const [saveError, setSaveError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
 
-  const editable = isEditableTextDocument(selection.sourcePath)
+  const editable = selection.artifactUrl === undefined && isEditableTextDocument(selection.sourcePath)
 
   useEffect(() => {
     if (!enabled || apiBase === undefined || !editable) {
@@ -603,8 +662,12 @@ function NativeDocumentPane({ apiBase, selection, enabled }: NativeDocumentPaneP
   }, [apiBase, dirty, draft, readOnly, saveState, selection.id, version])
 
   const title = meta?.title.trim() || selection.title || fileNameOf(selection.sourcePath, selection.id)
-  const sourceLabel = selection.sourcePath ?? selection.relPath
-  const fileUrl = apiBase === undefined ? undefined : `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
+  const sourceLabel = selection.artifactUrl === undefined ? (selection.sourcePath ?? selection.relPath) : selection.relPath
+  const fileUrl = apiBase === undefined
+    ? undefined
+    : selection.artifactUrl === undefined
+      ? `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
+      : `${apiBase}/${selection.artifactUrl}`
 
   if (!editable) {
     return (

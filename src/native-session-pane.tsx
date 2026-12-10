@@ -47,7 +47,7 @@ export interface NativeSessionSnapshot {
 export interface NativeSessionFace {
   getSnapshot?(): NativeSessionSnapshot
   subscribe?(listener: () => void): () => void
-  prompt(content: readonly { type: 'text'; text: string }[], mode: 'queue'): Promise<unknown>
+  prompt(content: readonly ({ type: 'text'; text: string } | { type: 'file'; receiptId: string })[], mode: 'queue'): Promise<unknown>
 }
 
 /** The subset of `SessionBinding` the mirror reads after `ready` settles. */
@@ -66,6 +66,21 @@ export interface NativeSessionReference {
 /** The subset of the host `sessions` service the mirror needs. */
 export interface NativeSessionsService {
   retain?(target: string, options: { source: string }): NativeSessionReference
+  create?(opts?: { workspaceId?: string; cwd?: string }): Promise<string>
+}
+
+/** Browser file-upload service used to attach the previewed repository file. */
+export interface NativeFileUploadService {
+  upload(sessionId: string, data: Blob, name?: string): Promise<{ ok?: boolean; value?: { receiptId?: string }; error?: { message?: string } }>
+}
+
+/** The previewed file that should be attached to the right-hand session. */
+export interface NativeSessionFile {
+  id: string
+  name: string
+  url: string
+  /** Text documents return JSON from docs/:id/text; binaries return raw bytes. */
+  kind?: 'text' | 'binary'
 }
 
 /** One flattened conversation row. */
@@ -164,19 +179,54 @@ function promptFailure(result: unknown): string | undefined {
 export interface NativeSessionPaneProps {
   /** Host `sessions` service, or undefined when the host does not expose it. */
   sessions: NativeSessionsService | undefined
-  /** Session to mirror; undefined renders an explicit empty state. */
+  /** Base session used only when the host cannot create a fresh session. */
   sessionId: string | undefined
+  /** Upload service used to put the previewed file into the fresh session. */
+  fileUpload?: NativeFileUploadService | undefined
+  /** File currently previewed in the center column. */
+  file?: NativeSessionFile | undefined
   /** Optional heading override. */
   title?: string | undefined
 }
 
-export function NativeSessionPane({ sessions, sessionId, title }: NativeSessionPaneProps) {
+export function NativeSessionPane({ sessions, sessionId, fileUpload, file, title }: NativeSessionPaneProps) {
   const [binding, setBinding] = useState<NativeSessionBinding | undefined>()
   const [entries, setEntries] = useState<readonly SessionEntryLike[]>(EMPTY_ENTRIES)
+  const [activeSessionId, setActiveSessionId] = useState<string | undefined>()
+  const [creating, setCreating] = useState(false)
+  const attemptedFileRef = useRef<string | undefined>(undefined)
   const [error, setError] = useState('')
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const scroller = useRef<HTMLDivElement | null>(null)
+  const fileRef = useRef<NativeSessionFile | undefined>(file)
+  fileRef.current = file
+
+  // The right column is a fresh DSH session, not the host conversation.
+  useEffect(() => {
+    if (sessions === undefined) return undefined
+    if (typeof sessions.create !== 'function') {
+      setActiveSessionId(sessionId)
+      return undefined
+    }
+    let cancelled = false
+    setCreating(true)
+    setBinding(undefined)
+    setEntries(EMPTY_ENTRIES)
+    setError('')
+    void sessions.create().then(id => {
+      if (!cancelled) {
+        setActiveSessionId(id)
+        setCreating(false)
+      }
+    }).catch(failure => {
+      if (cancelled) return
+      setError(errorMessage(failure))
+      setCreating(false)
+      setActiveSessionId(sessionId)
+    })
+    return () => { cancelled = true }
+  }, [sessions, sessionId])
 
   useEffect(() => {
     setBinding(undefined)
@@ -187,12 +237,12 @@ export function NativeSessionPane({ sessions, sessionId, title }: NativeSessionP
       setError(sessionId === undefined ? '' : '当前宿主没有会话服务，无法镜像 DSH 会话。')
       return undefined
     }
-    if (sessionId === undefined || sessionId.length === 0) return undefined
+    if (activeSessionId === undefined || activeSessionId.length === 0) return undefined
     let cancelled = false
     let off: (() => void) | undefined
     let reference: NativeSessionReference | undefined
     try {
-      reference = sessions.retain(sessionId, { source: SOURCE })
+      reference = sessions.retain(activeSessionId, { source: SOURCE })
     } catch (failure) {
       setError(errorMessage(failure))
       return undefined
@@ -213,7 +263,7 @@ export function NativeSessionPane({ sessions, sessionId, title }: NativeSessionP
       if (off !== undefined) off()
       try { reference?.release?.() } catch { /* a released reference must not break unmount */ }
     }
-  }, [sessions, sessionId])
+  }, [sessions, activeSessionId])
 
   const subscribeSnapshot = useCallback(
     (listener: () => void) => binding?.session?.subscribe?.(listener) ?? (() => {}),
@@ -250,24 +300,64 @@ export function NativeSessionPane({ sessions, sessionId, title }: NativeSessionP
     }
   }
 
-  const disabled = binding?.session === undefined || sending
-  const shortId = sessionId === undefined ? '' : sessionId.length > 12 ? `${sessionId.slice(0, 12)}…` : sessionId
+  useEffect(() => {
+    const current = file
+    const face = binding?.session
+    if (current === undefined || face === undefined || fileUpload === undefined || activeSessionId === undefined) return undefined
+    if (attemptedFileRef.current === current.id) return undefined
+    attemptedFileRef.current = current.id
+    let cancelled = false
+    void (async () => {
+      try {
+        const response = await fetch(current.url, { credentials: 'include', cache: 'no-store' })
+        if (!response.ok) throw new Error(`读取文件失败（HTTP ${response.status}）`)
+        const blob = current.kind === 'text'
+          ? new Blob([await response.text().then(raw => {
+              try {
+                const parsed = JSON.parse(raw) as { body?: unknown }
+                return typeof parsed.body === 'string' ? parsed.body : raw
+              } catch { return raw }
+            })], { type: 'text/markdown;charset=utf-8' })
+          : await response.blob()
+        if (cancelled) return
+        const name = current.kind === 'text' && !/\.[a-z0-9]+$/iu.test(current.name) ? `${current.name}.md` : current.name
+        const uploaded = await fileUpload.upload(activeSessionId, blob, name)
+        if (uploaded.ok === false) throw new Error(uploaded.error?.message ?? '上传附件失败')
+        const receiptId = uploaded.value?.receiptId
+        if (receiptId === undefined) throw new Error('上传成功但没有拿到附件回执')
+        if (cancelled) return
+        const result = await face.prompt([
+          { type: 'file', receiptId },
+          { type: 'text', text: `已附加当前预览文件：${current.name}` },
+        ], 'queue')
+        const failure = promptFailure(result)
+        if (failure !== undefined) throw new Error(failure)
+      } catch (failure) {
+        attemptedFileRef.current = undefined
+        if (!cancelled) setError(errorMessage(failure))
+      }
+    })()
+    return () => { cancelled = true }
+  }, [activeSessionId, binding, file, fileUpload])
+
+  const disabled = binding?.session === undefined || sending || creating
+  const shortId = activeSessionId === undefined ? '' : activeSessionId.length > 12 ? `${activeSessionId.slice(0, 12)}…` : activeSessionId
 
   return (
-    <aside className="dsh-knowledge-repo-session" aria-label="DSH 会话镜像" data-native-session-pane="true" data-session-id={sessionId ?? ''}>
+    <aside className="dsh-knowledge-repo-session" aria-label="DSH 新会话" data-native-session-pane="true" data-session-id={activeSessionId ?? ''}>
       <header className="dsh-knowledge-repo-session-head">
-        <strong className="dsh-knowledge-repo-session-title">{title ?? 'DSH 会话'}</strong>
+        <strong className="dsh-knowledge-repo-session-title">{title ?? '新会话'}</strong>
         <span className="dsh-knowledge-repo-session-engine" data-running={running ? 'true' : 'false'} title={running ? '这条会话正在运行' : '这条就是 DSH 的会话，不是插件自己的模型调用'}>
           <i aria-hidden="true" />
           {running ? '运行中' : binding === undefined ? '未连接' : '已连接'}
         </span>
-        {shortId.length > 0 && <span className="dsh-knowledge-repo-session-id" title={sessionId}>{shortId}</span>}
+        {shortId.length > 0 && <span className="dsh-knowledge-repo-session-id" title={activeSessionId}>{shortId}</span>}
       </header>
       <div className="dsh-knowledge-repo-session-body" ref={scroller} aria-live="polite">
         {error.length > 0 && <p className="dsh-knowledge-repo-session-error" role="alert">{error}</p>}
         {binding === undefined && error.length === 0 && (
           <p className="dsh-knowledge-repo-session-hint" role="status">
-            {sessions !== undefined && typeof sessions.retain === 'function' && sessionId !== undefined
+            {sessions !== undefined && typeof sessions.retain === 'function' && activeSessionId !== undefined
               ? '正在接上会话…'
               : sessions === undefined
                 ? '这个宿主没有会话服务，会话镜像不可用。'
