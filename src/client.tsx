@@ -699,7 +699,11 @@ function KnowledgeWorkspace({
   const sidebarRight = client.get('sidebarRight') as { openResourceIn?: (sessionId: string, address: string) => void } | undefined
   // Entry documents render natively; notes / writeback / citation views still
   // need the management page, so they keep the embedded iframe below.
-  const legacyView = target !== undefined && target.view !== undefined && target.view !== 'entries'
+  // The experimental native repo is opt-in; the management iframe remains the
+  // default because its BlockNote editor and Univer/Office previews are richer.
+  const nativeRepoEnabled = typeof window !== 'undefined'
+    && new URLSearchParams(window.location.search).get('nativeRepo') === '1'
+  const legacyView = !nativeRepoEnabled || (target !== undefined && target.view !== undefined && target.view !== 'entries')
   const targetDocumentId = target !== undefined && (target.view === undefined || target.view === 'entries')
     ? target.documentId
     : undefined
