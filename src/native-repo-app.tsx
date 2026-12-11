@@ -1142,6 +1142,18 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
 
   // Selecting an Office file opens the editable copy immediately; the button
   // stays as a manual retry after a failure.
+  // Every file switch starts a fresh Office session: the previous viewer URL
+  // belongs to another document, so it must not survive the switch.
+  useEffect(() => {
+    setUniverUrl(undefined)
+    setUniverError('')
+    setOfficePdfUrl(undefined)
+    setOfficeNotice('')
+    setOpeningOffice(false)
+    setReviewOpen(false)
+    setPendingChanges([])
+  }, [selection.id])
+
   const autoOpenedOffice = useRef<string>()
   useEffect(() => {
     if (!office || !enabled || apiBase === undefined || sessionId === undefined) return
