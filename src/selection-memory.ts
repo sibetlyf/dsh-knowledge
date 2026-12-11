@@ -54,20 +54,42 @@ export function installSelectionMemory(): () => void {
   const persist = async (text: string): Promise<void> => {
     hide()
     try {
+      const baseId = await ensureBase()
       const response = await fetch(`${API}/entries`, {
         method: 'POST',
         credentials: 'include',
         headers: HEADERS,
-        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, group: '对话记忆', type: 'fact', scope: { kind: 'global' }, confidence: 0.8 } }),
+        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, group: '经验之谈', knowledgeBaseId: baseId, type: 'fact', scope: { kind: 'global' }, confidence: 0.8, tags: ['经验之谈', `trace:${new Date().toISOString()}`], source: { evidence: 'explicit' } } }),
       })
       if (!response.ok) {
         const payload = await response.json().catch(() => ({})) as { error?: unknown }
         throw new Error(typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`)
       }
-      toast('已存入知识库')
+      toast('已存入「经验之谈」')
     } catch (error) {
       toast(`存入失败：${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  /** Reuse the dedicated base, creating it on first use. */
+  const ensureBase = async (): Promise<string> => {
+    const listed = await fetch(`${API}/knowledge-bases`, { credentials: 'include', headers: HEADERS })
+    const bases = listed.ok ? (await listed.json().catch(() => [])) as Array<{ id?: string; name?: string }> : []
+    const existing = Array.isArray(bases) ? bases.find(base => base.name === '经验之谈') : undefined
+    if (existing?.id !== undefined) return existing.id
+    const created = await fetch(`${API}/knowledge-bases`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: HEADERS,
+      body: JSON.stringify({ draft: { name: '经验之谈', description: '用户在对话中主动选定并保存的经验与结论。', defaultTags: ['经验之谈'], extractionInstructions: '只收录用户显式选择保存的内容，不自动改写。', writebackPolicy: 'conservative' } }),
+    })
+    if (!created.ok) {
+      const payload = await created.json().catch(() => ({})) as { error?: unknown }
+      throw new Error(typeof payload.error === 'string' ? payload.error : `创建「经验之谈」失败（HTTP ${created.status}）`)
+    }
+    const base = await created.json().catch(() => ({})) as { id?: string }
+    if (typeof base.id !== 'string' || base.id.length === 0) throw new Error('创建「经验之谈」后未返回标识')
+    return base.id
   }
 
   const toast = (message: string): void => {
