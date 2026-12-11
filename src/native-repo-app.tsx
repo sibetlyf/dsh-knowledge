@@ -569,7 +569,7 @@ export function KnowledgeNativeRepo({
         const artifactRows = normalizeArtifacts(artifactsValue)
           .filter(artifact => isAllowedRepoFile(artifact.display))
           .map(artifact => ({
-            id: `artifact:${artifact.id}`,
+            id: artifact.entryId ?? `artifact:${artifact.id}`,
             title: fileNameOfPath(artifact.display),
             knowledgeBaseId: artifact.knowledgeBaseId ?? '',
             relPath: artifact.extension,
