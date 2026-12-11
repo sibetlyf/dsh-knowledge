@@ -11,6 +11,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
 import { recognizeDocument, recognizePdf } from './artifacts/ocr.js'
+import { createOcrSettingsStore } from './ocr-settings.js'
 import { scanFolder } from './artifacts/folder-import.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
@@ -254,6 +255,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     readImage?: (ref: Record<string, unknown>) => Promise<{ data: Uint8Array; ref?: { mediaType?: string } }>
   } | undefined
   const artifactsRoot = resolved.artifactArchivePath ?? (resolved.databasePath === undefined ? undefined : join(dirname(resolved.databasePath), 'artifacts'))
+  const ocrSettings = createOcrSettingsStore(resolved.databasePath, {
+    enabled: resolved.ocrEnabled,
+    baseUrl: resolved.ocrBaseUrl,
+    model: resolved.ocrModel,
+    ...(resolved.ocrApiKey === undefined ? {} : { apiKey: resolved.ocrApiKey }),
+    timeoutMs: resolved.ocrTimeoutMs,
+    maxPages: 20,
+  })
   const artifactArchiver = resolved.artifactArchiveEnabled && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
     ? new ArtifactArchiver({        root: resolved.artifactArchivePath ?? join(dirname(resolved.databasePath), 'artifacts'),
         provider,
@@ -286,21 +295,20 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             return undefined
           },
         }),
-        ...(resolved.ocrEnabled && resolved.ocrApiKey !== undefined
-          ? {
-            ocrImage: async (bytes: Buffer, mediaType: string) => {
-              const options = {
-                baseUrl: resolved.ocrBaseUrl,
-                apiKey: resolved.ocrApiKey as string,
-                model: resolved.ocrModel,
-                timeoutMs: resolved.ocrTimeoutMs,
-              }
-              return mediaType === 'application/pdf'
-                ? recognizePdf(bytes, options)
-                : recognizeDocument(bytes, mediaType, options)
-            },
+        ocrImage: async (bytes: Buffer, mediaType: string) => {
+          const settings = ocrSettings.read()
+          if (!settings.enabled || settings.apiKey === undefined) return undefined
+          const options = {
+            baseUrl: settings.baseUrl,
+            apiKey: settings.apiKey,
+            model: settings.model,
+            timeoutMs: settings.timeoutMs,
+            maxPages: settings.maxPages,
           }
-          : {}),
+          return mediaType === 'application/pdf'
+            ? recognizePdf(bytes, options)
+            : recognizeDocument(bytes, mediaType, options)
+        },
         logger: runtime.logger,
       })
     : undefined
@@ -779,6 +787,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(localNoteVault?{noteWorkspace:{vault:localNoteVault}}:{}),
           service: { current: publicApiView, update: updateClientSettings },
           config: { current: configView, update: updateConfigOverrides },
+          ocrSettings: { read: () => ocrSettings.read() as unknown as Record<string, unknown>, write: patch => ocrSettings.write(patch as never) as unknown as Promise<Record<string, unknown>> },
           ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
           ...(gitSync === undefined ? {} : { gitSync: {
             status: () => gitSync.status(),

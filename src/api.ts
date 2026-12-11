@@ -59,6 +59,7 @@ export interface KnowledgeApiOptions {
   wikiLlm?: RuntimeContextLike['llm']
   /** 制品根目录（预览用，只读） */
   artifactsRoot?: string
+  ocrSettings?: { read(): Record<string, unknown>; write(patch: Record<string, unknown>): Promise<Record<string, unknown>> }
   folderAsBase?: (input: { path: string }) => Promise<{ baseId: string; name: string; imported: number; skipped: number; truncated: boolean }>
   service?: {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
@@ -1287,6 +1288,29 @@ async function dispatch(
     const path = requiredString(body.path, 'path').trim()
     if (path.length === 0) throw httpError(400, '文件夹路径不能为空')
     return sendJson(res, 201, await options.folderAsBase({ path }))
+  }
+  if (segments[0] === 'ocr-settings') {
+    if (options.ocrSettings === undefined) throw httpError(501, 'OCR 设置未启用')
+    if (method === 'GET' && segments.length === 1) {
+      requirePermission(actor.permissions, 'read')
+      const current = options.ocrSettings.read()
+      const { apiKey, ...rest } = current as { apiKey?: unknown }
+      return sendJson(res, 200, { ...rest, apiKeySet: typeof apiKey === 'string' && apiKey.length > 0 })
+    }
+    if (method === 'PUT' && segments.length === 1) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      const patch: Record<string, unknown> = {}
+      if (typeof body.enabled === 'boolean') patch.enabled = body.enabled
+      if (typeof body.baseUrl === 'string') patch.baseUrl = body.baseUrl
+      if (typeof body.model === 'string') patch.model = body.model
+      if (typeof body.apiKey === 'string') patch.apiKey = body.apiKey
+      if (typeof body.timeoutMs === 'number' && body.timeoutMs > 0) patch.timeoutMs = body.timeoutMs
+      if (typeof body.maxPages === 'number' && body.maxPages > 0) patch.maxPages = body.maxPages
+      const saved = await options.ocrSettings.write(patch)
+      const { apiKey, ...rest } = saved as { apiKey?: unknown }
+      return sendJson(res, 200, { ...rest, apiKeySet: typeof apiKey === 'string' && apiKey.length > 0 })
+    }
   }
   if (segments[0] === 'entries') {
     if (method === 'GET' && segments.length === 1) {

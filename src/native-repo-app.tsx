@@ -624,6 +624,43 @@ export function KnowledgeNativeRepo({
   const [creating, setCreating] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [createError, setCreateError] = useState('')
+  const [ocrPanel, setOcrPanel] = useState(false)
+  const [ocrBusy, setOcrBusy] = useState(false)
+  const [ocrNotice, setOcrNotice] = useState('')
+  const [ocrForm, setOcrForm] = useState<{ enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number }>()
+  const loadOcr = async (): Promise<void> => {
+    if (apiBase === undefined) return
+    try {
+      const value = await requestJson(apiBase, 'ocr-settings', undefined)
+      const record = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
+      setOcrForm({
+        enabled: record.enabled === true,
+        baseUrl: asText(record.baseUrl),
+        model: asText(record.model),
+        apiKey: '',
+        apiKeySet: record.apiKeySet === true,
+        timeoutMs: asCount(record.timeoutMs) || 120000,
+        maxPages: asCount(record.maxPages) || 20,
+      })
+    } catch (failure) { setOcrNotice(errorMessage(failure)) }
+  }
+  const saveOcr = async (): Promise<void> => {
+    if (apiBase === undefined || ocrForm === undefined || ocrBusy) return
+    setOcrBusy(true)
+    setOcrNotice('')
+    try {
+      const patch: Record<string, unknown> = { enabled: ocrForm.enabled, baseUrl: ocrForm.baseUrl, model: ocrForm.model, timeoutMs: ocrForm.timeoutMs, maxPages: ocrForm.maxPages }
+      if (ocrForm.apiKey.trim().length > 0) patch.apiKey = ocrForm.apiKey.trim()
+      const saved = await requestJson(apiBase, 'ocr-settings', undefined, { method: 'PUT', body: patch })
+      const record = saved !== null && typeof saved === 'object' ? saved as Record<string, unknown> : {}
+      setOcrForm(current => current === undefined ? current : { ...current, apiKey: '', apiKeySet: record.apiKeySet === true })
+      setOcrNotice('已保存')
+    } catch (failure) {
+      setOcrNotice(errorMessage(failure))
+    } finally {
+      setOcrBusy(false)
+    }
+  }
   const [folderForm, setFolderForm] = useState(false)
   const [folderPath, setFolderPath] = useState('')
   const [importingFolder, setImportingFolder] = useState(false)
@@ -1001,6 +1038,7 @@ export function KnowledgeNativeRepo({
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
           <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
+          <button type="button" className={ocrPanel ? 'is-active' : ''} onClick={() => { const next = !ocrPanel; setOcrPanel(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>◍ OCR</button>
           <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
           <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
         </nav>
@@ -1069,6 +1107,21 @@ export function KnowledgeNativeRepo({
           </form>
         )}
         {folderNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{folderNotice}</p>}
+        {ocrPanel && (
+          <form className="dsh-knowledge-repo-new-form" onSubmit={event => { event.preventDefault(); void saveOcr() }}>
+            <label className="dsh-knowledge-repo-ocr-row"><input type="checkbox" checked={ocrForm?.enabled ?? false} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, enabled: event.target.checked })} />启用 OCR（仅图片与扫描版 PDF；Office 始终走解析）</label>
+            <label className="dsh-knowledge-repo-ocr-row"><span>模型</span><input type="text" value={ocrForm?.model ?? ''} placeholder="deepseek-ai/DeepSeek-OCR" onChange={event => setOcrForm(current => current === undefined ? current : { ...current, model: event.target.value })} /></label>
+            <label className="dsh-knowledge-repo-ocr-row"><span>服务地址</span><input type="text" value={ocrForm?.baseUrl ?? ''} placeholder="https://api.siliconflow.cn/v1" onChange={event => setOcrForm(current => current === undefined ? current : { ...current, baseUrl: event.target.value })} /></label>
+            <label className="dsh-knowledge-repo-ocr-row"><span>API Key</span><input type="password" value={ocrForm?.apiKey ?? ''} placeholder={ocrForm?.apiKeySet ? '已保存，留空则不修改' : 'sk-...'} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, apiKey: event.target.value })} /></label>
+            <label className="dsh-knowledge-repo-ocr-row"><span>超时(ms)</span><input type="number" value={ocrForm?.timeoutMs ?? 120000} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, timeoutMs: Number(event.target.value) || 120000 })} /></label>
+            <label className="dsh-knowledge-repo-ocr-row"><span>单次最大页数</span><input type="number" value={ocrForm?.maxPages ?? 20} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, maxPages: Number(event.target.value) || 20 })} /></label>
+            <div className="dsh-knowledge-repo-create-actions">
+              <button type="submit" disabled={ocrBusy || ocrForm === undefined}>{ocrBusy ? '保存中…' : '保存'}</button>
+              <button type="button" onClick={() => { setOcrPanel(false); setOcrNotice('') }}>关闭</button>
+            </div>
+            {ocrNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{ocrNotice}</p>}
+          </form>
+        )}
         <div className="dsh-knowledge-repo-search">
           <input
             ref={searchInput}

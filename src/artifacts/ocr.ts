@@ -14,6 +14,8 @@ export interface OcrOptions {
   apiKey: string
   model: string
   timeoutMs: number
+  /** Pages recognised per document; undefined or 0 means every page. */
+  maxPages?: number
 }
 
 const INSTRUCTION = '提取图片中的全部文字。保持原有阅读顺序与换行，公式用纯文本表示；不要解释、不要总结，只输出识别到的文字。'
@@ -65,7 +67,8 @@ export async function recognizePdf(bytes: Buffer, options: OcrOptions): Promise<
       execFile('pdftoppm', ['-r', String(RENDER_DPI), '-png', source, prefix], { windowsHide: true, timeout: 3_600_000 }, error => resolve(error === null))
     })
     if (!rendered) return undefined
-    const pages = (await readdir(directory)).filter(name => name.startsWith('page') && name.endsWith('.png')).sort()
+    const allPages = (await readdir(directory)).filter(name => name.startsWith('page') && name.endsWith('.png')).sort()
+    const pages = options.maxPages !== undefined && options.maxPages > 0 ? allPages.slice(0, options.maxPages) : allPages
     if (pages.length === 0) return undefined
     const results: Array<string | undefined> = new Array(pages.length)
     let cursor = 0
