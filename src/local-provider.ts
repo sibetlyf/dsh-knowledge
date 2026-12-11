@@ -1800,8 +1800,13 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     let entryId: string
     let refreshed = false
     if (existing !== undefined) {
-      const entry = await this.get(String(existing.entry_id))
+      let entry = await this.get(String(existing.entry_id))
       if (entry === undefined) throw new Error(`外链文档 ${existing.entry_id} 已不存在`)
+      // A path already captured by the artifact archiver lives in the artifact base.
+      // An explicit target base must win so web clips land where the caller asked.
+      if (entry.knowledgeBaseId !== knowledgeBaseId) {
+        entry = await this.moveDocument(entry.id, knowledgeBaseId)
+      }
       await this.update(entry.id, {
         knowledgeBaseId: entry.knowledgeBaseId,
         group: entry.group ?? '外链文档',
