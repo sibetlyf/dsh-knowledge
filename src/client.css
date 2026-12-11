@@ -2068,4 +2068,30 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-message-main p{margin:0;line-height:1.55;overflow-wrap:anywhere}
 .dsh-knowledge-repo-message-tools{display:flex;flex-wrap:wrap;gap:4px}
 .dsh-knowledge-repo-message-tools span{font:11px/1.4 ui-monospace,"SFMono-Regular",Consolas,monospace;background:var(--surface-2);color:var(--text-muted);border-radius:5px;padding:1px 6px}
-.dsh-knowledge-repo-message.is-streaming .dsh-knowledge-repo-message-main p{color:var(--text-muted)}
+.dsh-knowledge-repo-message.is-streaming .dsh-knowledge-repo-message-main p{color:var(--text-muted)}/* 三栏可拖动：文件栏 / 文档 / 会话栏之间各有一条分隔条 */
+.dsh-knowledge-repo{grid-template-columns:var(--kn-files,248px) 6px minmax(320px,1fr) 6px var(--kn-rail,340px)}
+.dsh-knowledge-repo.is-sidebar-collapsed{grid-template-columns:0 0 minmax(320px,1fr) 6px var(--kn-rail,340px)}
+.dsh-knowledge-repo.is-sidebar-collapsed .dsh-knowledge-repo-files{display:none}
+.dsh-knowledge-repo.is-sidebar-collapsed .dsh-knowledge-repo-splitter:first-of-type{display:none}
+.dsh-knowledge-repo-splitter{border-radius:3px;cursor:col-resize;background:transparent;transition:background-color .12s ease-out}
+.dsh-knowledge-repo-splitter:hover{background:var(--knowledge-border)}
+body.dsh-knowledge-column-dragging{cursor:col-resize;user-select:none}
+body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
+@media (max-width: 1180px){
+  .dsh-knowledge-repo{grid-template-columns:var(--kn-files,200px) 6px minmax(280px,1fr) 6px var(--kn-rail,300px)}
+}
+@media (max-width: 980px){
+  .dsh-knowledge-repo{grid-template-columns:var(--kn-files,190px) 6px minmax(240px,1fr);grid-template-rows:minmax(0,1fr) 6px minmax(0,34%)}
+  .dsh-knowledge-repo-splitter{display:none}
+}/* 待确认的文档修改：默认不写入，需人工通过 */
+.dsh-knowledge-repo-review{border:1px solid rgba(214,158,46,.45);background:rgba(214,158,46,.1);color:#8a6410;border-radius:6px;cursor:pointer;font-size:11.5px;padding:3px 9px}
+.dsh-knowledge-repo-review:hover{background:rgba(214,158,46,.18)}
+.dsh-knowledge-repo-review-panel{display:flex;flex-direction:column;gap:10px;margin:8px 0 4px;padding:10px 12px;border:1px solid rgba(214,158,46,.35);border-radius:9px;background:rgba(214,158,46,.06)}
+.dsh-knowledge-repo-review-item{display:flex;flex-direction:column;gap:6px}
+.dsh-knowledge-repo-review-item header{display:flex;align-items:baseline;gap:8px;font-size:12px}
+.dsh-knowledge-repo-review-item header span{color:var(--text-muted);font-size:11px}
+.dsh-knowledge-repo-review-item pre{margin:0;max-height:180px;overflow:auto;white-space:pre-wrap;font:12px/1.55 ui-monospace,Consolas,monospace;background:var(--knowledge-surface,var(--surface));border-radius:6px;padding:8px 10px}
+.dsh-knowledge-repo-review-actions{display:flex;gap:8px}
+.dsh-knowledge-repo-review-actions button{border:1px solid var(--knowledge-border);background:transparent;border-radius:6px;cursor:pointer;font-size:11.5px;padding:3px 10px}
+.dsh-knowledge-repo-review-actions button:first-child{border-color:rgba(31,157,106,.5);color:#1f9d6a}
+.dsh-knowledge-repo-review-actions button:disabled{opacity:.5;cursor:default}

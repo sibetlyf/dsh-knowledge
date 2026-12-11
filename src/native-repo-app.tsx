@@ -194,6 +194,37 @@ function normalizeArtifacts(value: unknown): RepoArtifact[] {
   return items
 }
 
+function readStoredWidth(key: string, fallback: number): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(key)
+    const value = raw === null || raw === undefined ? Number.NaN : Number(raw)
+    return Number.isFinite(value) && value >= 160 && value <= 640 ? value : fallback
+  } catch { return fallback }
+}
+
+function storeWidth(key: string, value: number): void {
+  try { globalThis.localStorage?.setItem(key, String(Math.round(value))) } catch { /* private mode */ }
+}
+
+/** Drag a column boundary; the document column keeps the remaining space. */
+function startColumnDrag(event: { clientX: number; preventDefault(): void }, start: number, apply: (width: number) => void, side: 'files' | 'rail'): void {
+  event.preventDefault()
+  const origin = event.clientX
+  const move = (moveEvent: PointerEvent): void => {
+    const delta = moveEvent.clientX - origin
+    const next = side === 'files' ? start + delta : start - delta
+    apply(Math.max(170, Math.min(620, next)))
+  }
+  const up = (): void => {
+    globalThis.removeEventListener('pointermove', move)
+    globalThis.removeEventListener('pointerup', up)
+    document.body.classList.remove('dsh-knowledge-column-dragging')
+  }
+  document.body.classList.add('dsh-knowledge-column-dragging')
+  globalThis.addEventListener('pointermove', move)
+  globalThis.addEventListener('pointerup', up)
+}
+
 function fileNameOfPath(path: string): string {
   const parts = path.split(/[\\/]/u)
   return parts[parts.length - 1] ?? path
@@ -469,6 +500,8 @@ export function KnowledgeNativeRepo({
   const [search, setSearch] = useState('')
   const [navScope, setNavScope] = useState<'all' | 'recent' | 'artifacts'>('all')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [filesWidth, setFilesWidth] = useState<number>(() => readStoredWidth('dsh-knowledge.col-files', 248))
+  const [railWidth, setRailWidth] = useState<number>(() => readStoredWidth('dsh-knowledge.col-rail', 340))
   const searchInput = useRef<HTMLInputElement | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
   const [selection, setSelection] = useState<Selection>()
@@ -728,7 +761,11 @@ export function KnowledgeNativeRepo({
       }, [apiBase, selection])
 
   return (
-    <div className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-native-repo="true">
+    <div
+      className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}
+      data-native-repo="true"
+      style={{ ['--kn-files' as string]: `${filesWidth}px`, ['--kn-rail' as string]: `${railWidth}px` }}
+    >
       <aside className={`dsh-knowledge-repo-files${sidebarCollapsed ? ' is-collapsed' : ''}`} aria-label="知识文件">
         <header className="dsh-knowledge-repo-files-head">
           <strong className="dsh-knowledge-repo-files-title">资料库</strong>
@@ -844,6 +881,13 @@ export function KnowledgeNativeRepo({
               </div>}
         </div>
       </aside>
+      <div
+        className="dsh-knowledge-repo-splitter"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整文件栏宽度"
+        onPointerDown={event => startColumnDrag(event, filesWidth, width => { setFilesWidth(width); storeWidth('dsh-knowledge.col-files', width) }, 'files')}
+      />
       <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
         {selection === undefined
           ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
@@ -851,6 +895,13 @@ export function KnowledgeNativeRepo({
               enabled={enabled && apiBase !== undefined} baseName={base?.name} sessionId={sessionId}
               onToggleSidebar={() => setSidebarCollapsed(value => !value)} />}
       </section>
+      <div
+        className="dsh-knowledge-repo-splitter"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整会话栏宽度"
+        onPointerDown={event => startColumnDrag(event, railWidth, width => { setRailWidth(width); storeWidth('dsh-knowledge.col-rail', width) }, 'rail')}
+      />
       {sessionPane?.(sessionFile)}
     </div>
   )
@@ -885,6 +936,38 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const [univerUrl, setUniverUrl] = useState<string>()
   const [univerError, setUniverError] = useState('')
   const [officePdfUrl, setOfficePdfUrl] = useState<string>()
+  const [pendingChanges, setPendingChanges] = useState<Array<{ id: string; title: string; body: string; reason?: string }>>([])
+  const [reviewBusy, setReviewBusy] = useState(false)
+  const [reviewError, setReviewError] = useState('')
+  const [reviewOpen, setReviewOpen] = useState(false)
+  useEffect(() => {
+    if (apiBase === undefined || !enabled) return undefined
+    const controller = new AbortController()
+    void requestJson(apiBase, 'candidates?status=pending&limit=50', controller.signal).then(value => {
+      if (controller.signal.aborted) return
+      const items = asArray(value).filter(item => item !== null && typeof item === 'object') as Array<Record<string, unknown>>
+      setPendingChanges(items.map(item => ({
+        id: asText(item.id),
+        title: asText((item.proposal as Record<string, unknown> | undefined)?.title) || asText(item.title) || '待确认修改',
+        body: asText((item.proposal as Record<string, unknown> | undefined)?.body) || asText(item.summary) || '',
+        ...(asText(item.reason).length === 0 ? {} : { reason: asText(item.reason) }),
+      })).filter(item => item.id.length > 0))
+    }).catch(() => { if (!controller.signal.aborted) setPendingChanges([]) })
+    return () => { controller.abort() }
+  }, [apiBase, enabled, reviewBusy, selection.id])
+  const reviewCandidate = async (id: string, decision: 'approve' | 'reject'): Promise<void> => {
+    if (apiBase === undefined || reviewBusy) return
+    setReviewBusy(true)
+    setReviewError('')
+    try {
+      await requestJson(apiBase, `candidates/${encodeURIComponent(id)}/review`, undefined, { method: 'POST', body: { decision } })
+      setPendingChanges(current => current.filter(item => item.id !== id))
+    } catch (failure) {
+      setReviewError(errorMessage(failure))
+    } finally {
+      setReviewBusy(false)
+    }
+  }
 
   const editable = selection.artifactUrl === undefined && isTextSelection(selection)
   const office = !editable && officeExtensionOf(selection) !== undefined
@@ -1202,6 +1285,11 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         <span className="dsh-knowledge-repo-save-state" data-save-state={saveState} role="status" aria-live="polite">
           {saveState === 'saving' ? '保存中…' : saveState === 'saved' && !dirty ? '已保存' : dirty ? '未保存' : state === 'ready' ? '已保存' : ''}
         </span>
+        {pendingChanges.length > 0 && (
+          <button type="button" className="dsh-knowledge-repo-review" aria-expanded={reviewOpen} onClick={() => setReviewOpen(value => !value)}>
+            待确认修改 {pendingChanges.length}
+          </button>
+        )}
         <button
           type="button"
           className="dsh-knowledge-repo-save"
@@ -1210,6 +1298,24 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
           onClick={() => { void save() }}
         >保存</button>
       </header>
+      {reviewOpen && pendingChanges.length > 0 && (
+        <section className="dsh-knowledge-repo-review-panel" aria-label="待确认的文档修改">
+          {pendingChanges.map(change => (
+            <article key={change.id} className="dsh-knowledge-repo-review-item">
+              <header>
+                <strong>{change.title}</strong>
+                {change.reason !== undefined && <span>{change.reason}</span>}
+              </header>
+              {change.body.length > 0 && <pre>{change.body.slice(0, 1200)}</pre>}
+              <div className="dsh-knowledge-repo-review-actions">
+                <button type="button" disabled={reviewBusy} onClick={() => { void reviewCandidate(change.id, 'approve') }}>通过并写入</button>
+                <button type="button" disabled={reviewBusy} onClick={() => { void reviewCandidate(change.id, 'reject') }}>驳回</button>
+              </div>
+            </article>
+          ))}
+          {reviewError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{reviewError}</p>}
+        </section>
+      )}
       {state === 'loading' && <p className="dsh-knowledge-repo-hint" role="status">正在读取文档…</p>}
       {state === 'error' && (
         <div className="dsh-knowledge-repo-error-block" role="alert">
