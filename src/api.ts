@@ -59,6 +59,7 @@ export interface KnowledgeApiOptions {
   wikiLlm?: RuntimeContextLike['llm']
   /** 制品根目录（预览用，只读） */
   artifactsRoot?: string
+  folderAsBase?: (input: { path: string }) => Promise<{ baseId: string; name: string; imported: number; skipped: number; truncated: boolean }>
   service?: {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
     update(patch: { publicApiEnabled?: boolean; writebackProvider?: string | null; writebackModel?: string | null; extractionEveryTurns?:number; extractionIdleSeconds?:number }): Promise<{ publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }>
@@ -1279,6 +1280,14 @@ async function dispatch(
     }
   }
 
+  if (segments[0] === 'folders' && segments[1] === 'import-as-base' && method === 'POST') {
+    requirePermission(actor.permissions, 'write')
+    if (options.folderAsBase === undefined) throw httpError(501, '文件夹导入未启用')
+    const body = await readObject(req)
+    const path = requiredString(body.path, 'path').trim()
+    if (path.length === 0) throw httpError(400, '文件夹路径不能为空')
+    return sendJson(res, 201, await options.folderAsBase({ path }))
+  }
   if (segments[0] === 'entries') {
     if (method === 'GET' && segments.length === 1) {
       requirePermission(actor.permissions, 'read')

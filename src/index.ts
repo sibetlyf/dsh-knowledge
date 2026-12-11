@@ -6,10 +6,11 @@ import { NoteVault } from './notes/vault.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
-import { dirname, extname, join } from 'node:path'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
+import { scanFolder } from './artifacts/folder-import.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
@@ -775,6 +776,39 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(managementProvider === undefined ? {} : { documentCleanup: {
             preview: (input: { groups: string[]; olderThanDays: number }) => managementProvider.previewDocumentCleanup(input),
             archive: (input: { groups: string[]; olderThanDays: number; limit?: number }) => managementProvider.archiveDocuments(input),
+          } }),
+          ...(managementProvider === undefined ? {} : { folderAsBase: async (input: { path: string }) => {
+            const scan = await scanFolder(input.path, { maxFiles: 300 })
+            const base = await managementProvider.createKnowledgeBase({
+              name: basename(input.path) || '文件夹知识库',
+              description: `从本地文件夹导入：${input.path}`,
+              defaultTags: ['文件夹导入'],
+              extractionInstructions: '',
+              writebackPolicy: 'conservative',
+            })
+            let imported = 0
+            let skipped = 0
+            for (const file of scan.files) {
+              const extension = extname(file).toLowerCase()
+              if (!['.md', '.markdown', '.txt'].includes(extension)) { skipped += 1; continue }
+              try {
+                const body = await readFile(file, 'utf8')
+                await managementProvider.create({
+                  knowledgeBaseId: base.id,
+                  group: '文件夹导入',
+                  title: basename(file),
+                  body,
+                  type: 'fact',
+                  tags: [],
+                  scope: { kind: 'global' },
+                  confidence: 0.8,
+                })
+                imported += 1
+              } catch {
+                skipped += 1
+              }
+            }
+            return { baseId: base.id, name: base.name, imported, skipped, truncated: scan.truncated }
           } }),
           ...(managementProvider === undefined ? {} : { univerOfficeCopy: async (input: { sessionId: string; name: string; bytes: Uint8Array }) => {
             const service = resolveUniver()

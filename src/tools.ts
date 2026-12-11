@@ -697,6 +697,20 @@ function artifactArchiveTool(archive: ArtifactArchiveLike): ToolDefinitionLike {
   }
 }
 
+async function ensureKnowledgeBase(provider: KnowledgeProvider, name: string, signal?: AbortSignal): Promise<string> {
+  const bases = await provider.listKnowledgeBases(signal)
+  const found = bases.find(base => base.name === name)
+  if (found !== undefined) return found.id
+  const created = await provider.createKnowledgeBase({
+    name,
+    description: '由插件按名称自动创建的目标知识库。',
+    defaultTags: [],
+    extractionInstructions: '',
+    writebackPolicy: 'conservative',
+  }, signal)
+  return created.id
+}
+
 function docLinkTool(provider: KnowledgeProvider): ToolDefinitionLike {
   return {
     name: 'knowledge_doc_link',
@@ -707,6 +721,7 @@ function docLinkTool(provider: KnowledgeProvider): ToolDefinitionLike {
       properties: {
         path: { type: 'string', description: 'Absolute local file path.' },
         knowledgeBaseId: { type: 'string', description: 'Target knowledge base id; defaults to the built-in default base.' },
+        knowledgeBaseName: { type: 'string', description: 'Target knowledge base by name; created automatically when it does not exist. Ignored when knowledgeBaseId is set.' },
         title: { type: 'string', description: 'Optional document title.' },
         fuelRole: { type: 'string', enum: ['none', 'sop', 'spec', 'template', 'postmortem'], description: 'Mark this document as Skill fuel.' },
       },
@@ -719,9 +734,13 @@ function docLinkTool(provider: KnowledgeProvider): ToolDefinitionLike {
       const args = asRecord(raw)
       const path = requireNonEmptyString(args.path, 'path', 4000)
       if (provider.linkSource === undefined) return 'This knowledge provider does not support linked local files.'
+      let knowledgeBaseId = typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? args.knowledgeBaseId.trim() : undefined
+      if (knowledgeBaseId === undefined && typeof args.knowledgeBaseName === 'string' && args.knowledgeBaseName.trim()) {
+        knowledgeBaseId = await ensureKnowledgeBase(provider, args.knowledgeBaseName.trim(), exec.signal)
+      }
       const result = await provider.linkSource({
         path,
-        ...(typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? { knowledgeBaseId: args.knowledgeBaseId.trim() } : {}),
+        ...(knowledgeBaseId === undefined ? {} : { knowledgeBaseId }),
         ...(typeof args.title === 'string' && args.title.trim() ? { title: args.title.trim() } : {}),
         ...(typeof args.fuelRole === 'string' ? { fuelRole: args.fuelRole as 'none' | 'sop' | 'spec' | 'template' | 'postmortem' } : {}),
       })
