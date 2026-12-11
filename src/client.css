@@ -2182,4 +2182,11 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-target select{flex:1 1 auto;min-width:0;border:1px solid var(--knowledge-border);border-radius:6px;padding:4px 6px;font-size:12px;background:var(--surface)}
 .dsh-knowledge-repo-create-preview{font-size:11.5px;color:var(--text-muted);margin:2px 0 6px;overflow-wrap:anywhere}
 .dsh-knowledge-repo-create-preview b{color:var(--text)}
-.dsh-knowledge-repo-create-actions{display:flex;gap:8px}
+.dsh-knowledge-repo-create-actions{display:flex;gap:8px}/* 新建文档面板：竖向卡片布局，避免与下方列表重叠、失去底色 */
+.dsh-knowledge-repo-new-form{display:flex;flex-direction:column;gap:8px;padding:10px;margin:6px 8px;border:1px solid var(--knowledge-border);border-radius:10px;background:var(--knowledge-surface,#fff);box-shadow:0 6px 18px rgba(0,0,0,.10);position:relative;z-index:3;border-bottom:1px solid var(--knowledge-border)}
+.dsh-knowledge-repo-new-form>input{width:100%;box-sizing:border-box;border:1px solid var(--knowledge-border);border-radius:7px;padding:6px 8px;font-size:12.5px;background:var(--surface)}
+.dsh-knowledge-repo-new-form .dsh-knowledge-repo-target{margin:0}
+.dsh-knowledge-repo-new-form .dsh-knowledge-repo-create-actions{justify-content:flex-end}
+.dsh-knowledge-repo-new-form .dsh-knowledge-repo-create-actions button{border:1px solid var(--knowledge-border);background:var(--knowledge-control);border-radius:7px;cursor:pointer;font-size:12px;padding:5px 14px}
+.dsh-knowledge-repo-new-form .dsh-knowledge-repo-create-actions button[type="submit"]{background:var(--accent,#2f6fd0);border-color:var(--accent,#2f6fd0);color:#fff}
+.dsh-knowledge-repo-new-form .dsh-knowledge-repo-create-actions button:disabled{opacity:.5;cursor:default}
