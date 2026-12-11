@@ -297,6 +297,7 @@ function FileRows({ items, selectedId, onOpen, onMenu }: {
   selectedId: string | undefined
   onOpen: (document: RepoDocument) => void
   onMenu?: (document: RepoDocument, event: React.MouseEvent) => void
+  onMenuBase?: (event: React.MouseEvent) => void
 }) {
   return (
     <ul className="dsh-knowledge-repo-file-list">
@@ -342,7 +343,7 @@ interface TeamBaseGroupProps {
  * One collapsible team folder. Documents load the first time it expands and stay
  * cached while it stays mounted, so collapsing never costs another request.
  */
-function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken, artifacts, onToggle, onOpen, onLoaded, onMenu }: TeamBaseGroupProps) {
+function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken, artifacts, onToggle, onOpen, onLoaded, onMenu, onMenuBase }: TeamBaseGroupProps) {
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [rows, setRows] = useState<readonly RepoDocument[]>([])
   const [error, setError] = useState('')
@@ -383,6 +384,7 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
         className={`dsh-knowledge-repo-base${expanded ? ' is-open' : ''}`}
         aria-expanded={expanded}
         onClick={onToggle}
+        onContextMenu={event => { if (onMenuBase !== undefined) onMenuBase(event) }}
       >
         <span className="dsh-knowledge-repo-base-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
         <span className="dsh-knowledge-repo-base-name">{base.name}</span>
@@ -551,9 +553,14 @@ export function KnowledgeNativeRepo({
       return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [])
     } catch { return new Set() }
   })
-  const [rowMenu, setRowMenu] = useState<{ row: RepoDocument; x: number; y: number }>()
+  type RepoMenu = { kind: 'row'; row: RepoDocument; x: number; y: number } | { kind: 'base'; baseId: string; baseName: string; x: number; y: number }
+  const [rowMenu, setRowMenu] = useState<RepoMenu>()
   const openRowMenu = (row: RepoDocument, event: React.MouseEvent): void => {
-    setRowMenu({ row, x: event.clientX, y: event.clientY })
+    setRowMenu({ kind: 'row', row, x: event.clientX, y: event.clientY })
+  }
+  const openBaseMenu = (baseId: string, baseName: string, event: React.MouseEvent): void => {
+    event.preventDefault()
+    setRowMenu({ kind: 'base', baseId, baseName, x: event.clientX, y: event.clientY })
   }
   const trashRow = async (row: RepoDocument): Promise<void> => {
     setRowMenu(undefined)
@@ -1015,6 +1022,7 @@ export function KnowledgeNativeRepo({
                     onOpen={row => selectDocument(toSelection(row))}
                     onLoaded={rememberDocuments}
                     onMenu={openRowMenu}
+                    onMenuBase={event => openBaseMenu(entry.id, entry.name, event)}
                   />
                 ))}
                 {query.length > 0 && (
@@ -1063,7 +1071,26 @@ export function KnowledgeNativeRepo({
       {rowMenu !== undefined && (
         <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setRowMenu(undefined)} onContextMenu={event => { event.preventDefault(); setRowMenu(undefined) }}>
           <div className="dsh-knowledge-repo-menu" role="menu" style={{ left: rowMenu.x, top: rowMenu.y }} onMouseDown={event => event.stopPropagation()}>
-            <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
+            {rowMenu.kind === 'row'
+              ? <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
+              : <>
+                <button type="button" role="menuitem" onClick={() => {
+                  setRowMenu(undefined)
+                  setNavScope('all')
+                  setOpenBaseId(rowMenu.baseId)
+                  setCreateBaseId(rowMenu.baseId)
+                  setCreating(true)
+                  setCreateError('')
+                  setNewTitle('')
+                }}>在此新建 Markdown</button>
+                <button type="button" role="menuitem" onClick={() => {
+                  setRowMenu(undefined)
+                  setNavScope('all')
+                  setOpenBaseId(rowMenu.baseId)
+                  setCreateBaseId(rowMenu.baseId)
+                  uploadInput.current?.click()
+                }}>上传文件到此知识库</button>
+              </>}
           </div>
         </div>
       )}

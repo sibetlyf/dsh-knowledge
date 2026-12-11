@@ -175,6 +175,12 @@ test('same-origin management API controls public access and deletes revoked toke
   assert.equal(documentIndex.total, 1)
   assert.equal(documentIndex.items[0].id, entry.id)
   assert.equal(Object.hasOwn(documentIndex.items[0], 'content'), false)
+  const matchingIndex = await (await fetch(`${base}/documents?index=1&q=${encodeURIComponent('笔记引用')}`, { headers })).json()
+  assert.deepEqual(matchingIndex.items.map(item => item.id), [entry.id])
+  const aliasIndex = await (await fetch(`${base}/documents?index=1&query=${encodeURIComponent('笔记引用')}`, { headers })).json()
+  assert.deepEqual(aliasIndex.items.map(item => item.id), [entry.id])
+  const missingIndex = await (await fetch(`${base}/documents?index=1&q=${encodeURIComponent('pptx')}`, { headers })).json()
+  assert.equal(missingIndex.items.length, 0)
   const candidate = await provider.propose({
     action: 'update', targetId: entry.id,
     draft: { ...entry, body: '候选更新内容。' },

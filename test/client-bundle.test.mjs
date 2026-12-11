@@ -55,4 +55,8 @@ test('browser bundle supports legacy conversation and new keyed main workspaces'
   assert.doesNotMatch(source, /accent-color:/)
   assert.match(source, /\.dsh-knowledge-source-picker input:checked/)
   assert.doesNotMatch(source, /rgba\(51,\s*92,\s*255/)
+  // File search must send the documented `q` parameter; with `query` the server sees no filter
+  // and answers the first 50 files, which look like unrelated matches.
+  assert.match(source, /documents\?index=1&q=\$\{encodeURIComponent\(/)
+  assert.doesNotMatch(source, /documents\?index=1&query=/)
 })
