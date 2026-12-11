@@ -90,6 +90,11 @@ export async function openUniverOfficeCopy(
     throw new Error('Univer 编辑服务地址无效')
   }
   const workspace = await realpath(input.workspace)
+  // Office documents are ZIP containers. A blob without the ZIP magic means the
+  // archive stored different content under an Office name.
+  if (input.bytes.byteLength < 4 || input.bytes[0] !== 0x50 || input.bytes[1] !== 0x4b) {
+    throw new Error('该制品保存的内容不是有效的 Office 文件（归档内容与扩展名不符，需要重新导入原文件）')
+  }
   const target = await realpath(await mkdtemp(join(workspace, '.knowledge-office-')))
   const directory = target
   const file = join(target, 'office.univer')
