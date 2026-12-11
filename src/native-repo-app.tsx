@@ -980,7 +980,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     }
   }
 
-  const editable = selection.artifactUrl === undefined && isTextSelection(selection)
+  const editable = isTextSelection(selection)
   const office = !editable && officeExtensionOf(selection) !== undefined
 
   const [openingOffice, setOpeningOffice] = useState(false)
