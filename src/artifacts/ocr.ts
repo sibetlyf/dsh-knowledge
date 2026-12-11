@@ -18,6 +18,8 @@ export interface OcrOptions {
 
 const INSTRUCTION = '提取图片中的全部文字。保持原有阅读顺序与换行，公式用纯文本表示；不要解释、不要总结，只输出识别到的文字。'
 const RENDER_DPI = 180
+/** Pages recognised at the same time; output order stays the page order. */
+const PDF_OCR_CONCURRENCY = 4
 
 export async function recognizeDocument(bytes: Buffer, mediaType: string, options: OcrOptions): Promise<string | undefined> {
   const dataUrl = 'data:' + mediaType + ';base64,' + bytes.toString('base64')
@@ -65,11 +67,24 @@ export async function recognizePdf(bytes: Buffer, options: OcrOptions): Promise<
     if (!rendered) return undefined
     const pages = (await readdir(directory)).filter(name => name.startsWith('page') && name.endsWith('.png')).sort()
     if (pages.length === 0) return undefined
+    const results: Array<string | undefined> = new Array(pages.length)
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      while (cursor < pages.length) {
+        const index = cursor
+        cursor += 1
+        const page = pages[index]
+        if (page === undefined) continue
+        const pageBytes = await readFile(join(directory, page)).catch(() => undefined)
+        if (pageBytes === undefined) continue
+        results[index] = await recognizeDocument(pageBytes, 'image/png', options).catch(() => undefined)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(PDF_OCR_CONCURRENCY, pages.length) }, worker))
     const parts: string[] = []
-    for (const [index, page] of pages.entries()) {
-      const pageBytes = await readFile(join(directory, page))
-      const text = await recognizeDocument(pageBytes, 'image/png', options).catch(() => undefined)
-      if (text !== undefined && text.trim().length > 0) parts.push('--- 第 ' + (index + 1) + ' 页 ---\n' + text.trim())
+    for (const [index, page] of results.entries()) {
+      if (page === undefined || page.trim().length === 0) continue
+      parts.push('--- 第 ' + (index + 1) + ' 页 ---\n' + page.trim())
     }
     return parts.length === 0 ? undefined : parts.join('\n\n')
   } catch {
