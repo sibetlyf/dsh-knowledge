@@ -135,7 +135,8 @@ export async function openUniverOfficeCopy(
         return { url: `${viewer.pathname}${viewer.search}`, file, unitId: result.unitID, directory }
       }
       if (task.status !== 'pending' && task.status !== 'running' && task.status !== 'processing') {
-        throw new Error('Univer 未能完成 Office 转换')
+        const detail = JSON.stringify(task).replace(/\s+/gu, ' ').slice(0, 300)
+        throw new Error(`Univer 未能完成 Office 转换：${detail}`)
       }
       await delay(250, undefined, { signal })
     }
