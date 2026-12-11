@@ -2164,4 +2164,7 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-message.has-changes .dsh-knowledge-repo-message-main{min-width:0}
 .dsh-knowledge-repo-message-tools{margin-bottom:4px}
 .dsh-knowledge-repo-message-tools span{font-size:10.5px;background:var(--accent-soft,var(--surface-2));color:var(--accent,#2f6fd0);border-radius:5px;padding:1px 7px;font-weight:600}
-.dsh-knowledge-repo-message.has-changes .dsh-knowledge-repo-markdown{font-size:12.5px}
+.dsh-knowledge-repo-message.has-changes .dsh-knowledge-repo-markdown{font-size:12.5px}/* Univer 内嵌视图：让查看器与容器同底色，避免两侧出现突兀白边 */
+.dsh-knowledge-repo-file-frame{background:#fff;border-radius:8px}
+.dsh-knowledge-repo-preview[data-repo-preview="univer"]{gap:6px}
+.dsh-knowledge-repo-preview[data-repo-preview="univer"] .dsh-knowledge-repo-file-frame{flex:1 1 auto;height:100%;min-height:0}
