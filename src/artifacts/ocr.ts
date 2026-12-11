@@ -17,7 +17,6 @@ export interface OcrOptions {
 }
 
 const INSTRUCTION = '提取图片中的全部文字。保持原有阅读顺序与换行，公式用纯文本表示；不要解释、不要总结，只输出识别到的文字。'
-const MAX_PDF_PAGES = 8
 const RENDER_DPI = 180
 
 export async function recognizeDocument(bytes: Buffer, mediaType: string, options: OcrOptions): Promise<string | undefined> {
@@ -61,7 +60,7 @@ export async function recognizePdf(bytes: Buffer, options: OcrOptions): Promise<
     await writeFile(source, bytes)
     const prefix = join(directory, 'page')
     const rendered = await new Promise<boolean>(resolve => {
-      execFile('pdftoppm', ['-r', String(RENDER_DPI), '-f', '1', '-l', String(MAX_PDF_PAGES), '-png', source, prefix], { windowsHide: true, timeout: 120_000 }, error => resolve(error === null))
+      execFile('pdftoppm', ['-r', String(RENDER_DPI), '-png', source, prefix], { windowsHide: true, timeout: 3_600_000 }, error => resolve(error === null))
     })
     if (!rendered) return undefined
     const pages = (await readdir(directory)).filter(name => name.startsWith('page') && name.endsWith('.png')).sort()
