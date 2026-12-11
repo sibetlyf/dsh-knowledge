@@ -112,6 +112,7 @@ export function registerKnowledgeTools(
   register(wikiSearchTool(provider, 'knowledge_wiki_search'))
   register(wikiReadTool(provider, 'knowledge_wiki_read'))
   register(docLinkTool(provider))
+  register(saveMarkdownTool(provider))
   if (archive !== undefined) register(artifactArchiveTool(archive))
   register(docRefreshTool(provider))
   register(officeQueryTool(provider))
@@ -760,6 +761,80 @@ function docLinkTool(provider: KnowledgeProvider): ToolDefinitionLike {
         `源文件：${result.sourcePath}`,
         `sha256：${result.sha256}`,
         `文本：${result.chars} 字符${result.truncated ? '（已截断）' : ''}`,
+      ].join('\n')
+    },
+  }
+}
+
+
+function saveMarkdownTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'knowledge_save_markdown',
+    description: 'Save Markdown into a named knowledge base in one call. Creates the knowledge base when it does not exist, so another plugin can persist extracted web content without knowing ids. Provide either markdown text or an absolute local path (the file is linked and parsed instead of copied).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        title: { type: 'string', description: 'Document title.' },
+        markdown: { type: 'string', description: 'Markdown body to store. Ignored when path is given.' },
+        path: { type: 'string', description: 'Absolute local file to link as the document source.' },
+        knowledgeBaseId: { type: 'string', description: 'Target knowledge base id.' },
+        knowledgeBaseName: { type: 'string', description: 'Target knowledge base by name; created automatically when missing. Ignored when knowledgeBaseId is set.' },
+        group: { type: 'string', description: 'Document group inside the base. Defaults to 网页剪藏.' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
+        sourceUrl: { type: 'string', description: 'Original URL, stored with the document for traceability.' },
+      },
+      required: ['title'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => false,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const args = asRecord(raw)
+      const title = requireNonEmptyString(args.title, 'title', 400)
+      let knowledgeBaseId = typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? args.knowledgeBaseId.trim() : undefined
+      if (knowledgeBaseId === undefined && typeof args.knowledgeBaseName === 'string' && args.knowledgeBaseName.trim()) {
+        knowledgeBaseId = await ensureKnowledgeBase(provider, args.knowledgeBaseName.trim(), exec.signal)
+      }
+      const group = typeof args.group === 'string' && args.group.trim() ? args.group.trim() : '网页剪藏'
+      const path = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : undefined
+      if (path !== undefined && provider.linkSource !== undefined) {
+        const linked = await provider.linkSource({
+          path,
+          ...(knowledgeBaseId === undefined ? {} : { knowledgeBaseId }),
+          title,
+        })
+        return [
+          '已保存到知识库',
+          '标题：' + linked.title,
+          'entryId：' + linked.entryId,
+          '知识库：' + linked.knowledgeBaseId,
+          '来源文件：' + linked.sourcePath,
+        ].join('\n')
+      }
+      const markdown = typeof args.markdown === 'string' ? args.markdown : ''
+      if (markdown.trim().length === 0) return '要么给 markdown，要么给 path。'
+      const tags = Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : []
+      const baseId = knowledgeBaseId ?? (await ensureKnowledgeBase(provider, '资料库', exec.signal))
+      const created = await provider.create({
+        knowledgeBaseId: baseId,
+        group,
+        title,
+        body: markdown,
+        type: 'fact',
+        tags,
+        scope: { kind: 'global' },
+        confidence: 0.8,
+        ...(typeof args.sourceUrl === 'string' && args.sourceUrl.trim().length > 0
+          ? { source: { evidence: 'explicit' as const } }
+          : {}),
+      }, exec.signal)
+      return [
+        '已保存到知识库',
+        '标题：' + created.title,
+        'entryId：' + created.id,
+        '知识库：' + created.knowledgeBaseId,
+        '分组：' + (created.group ?? group),
       ].join('\n')
     },
   }
