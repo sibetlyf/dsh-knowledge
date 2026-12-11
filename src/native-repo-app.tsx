@@ -102,7 +102,7 @@ async function requestJson(
   apiBase: string,
   path: string,
   signal: AbortSignal | undefined,
-  init: { method?: 'GET' | 'POST' | 'PUT'; body?: unknown } = {},
+  init: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown } = {},
 ): Promise<unknown> {
   const headers: Record<string, string> = { ...CLIENT_HEADERS }
   if (init.body !== undefined) headers['content-type'] = 'application/json'
@@ -1067,6 +1067,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     const docId = encodeURIComponent(selection.id)
     const artifactId = encodeURIComponent(selection.artifactId ?? selection.id.replace(/^artifact:/u, ''))
     const path = selection.artifactUrl === undefined ? `docs/${docId}/univer` : `artifacts/${artifactId}/univer`
+    let handleId = ''
     try {
       const value = await requestJson(apiBase, path, undefined, { method: 'POST', body: { sessionId } })
       const url = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).url) : ''
@@ -1075,21 +1076,28 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       if (target.searchParams.get('scope') !== 'trunk' || target.searchParams.get('sessionId') !== sessionId) {
         throw new Error('当前知识库服务未返回可编辑的 Office 副本')
       }
-      const viewer = await fetch(url, { credentials: 'include', cache: 'no-store', redirect: 'error' })
-      if (!viewer.ok) throw new Error(`无法打开 Univer 编辑器（HTTP ${viewer.status}）`)
-      await viewer.body?.cancel()
-      const handleId = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).handleId) : ''
+      handleId = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).handleId) : ''
       if (!/^[a-f0-9]{16,}$/u.test(handleId)) {
         const legacy = value !== null && typeof value === 'object' && asText((value as Record<string, unknown>).worktreeId).length > 0
         throw new Error(legacy
           ? 'DSH 还运行着旧版知识库插件，重启后即可用可编辑副本。'
           : '当前知识库服务未返回可保存的编辑副本')
       }
+      const viewer = await fetch(url, { credentials: 'include', cache: 'no-store' })
+      if (!viewer.ok) throw new Error(`无法打开 Univer 编辑器（HTTP ${viewer.status}）`)
+      await viewer.body?.cancel()
       setOfficeHandle(handleId)
       setOfficeNotice('')
       setUniverUrl(url)
     } catch (failure) {
-      setUniverError(errorMessage(failure))
+      // 服务端已经建了副本、但 viewer 打不开时立刻释放，避免反复重试把副本配额占满。
+      if (handleId.length > 0) {
+        void requestJson(apiBase, path, undefined, { method: 'DELETE', body: { handleId } }).catch(() => {})
+        handleId = ''
+      }
+      setUniverError(failure instanceof TypeError
+        ? '无法连接本地 Univer 编辑服务（请求被中断或服务未响应），请确认 DSH 仍在运行后重试'
+        : errorMessage(failure))
     } finally {
       setOpeningOffice(false)
     }
@@ -1105,6 +1113,18 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     autoOpenedOffice.current = selection.id
     void openOffice()
   }, [apiBase, enabled, office, openingOffice, selection.id, sessionId, univerUrl])
+
+  // 切换文件或关闭面板时释放编辑副本，不让内存 Map 长期堆积。
+  useEffect(() => {
+    if (officeHandle === undefined || apiBase === undefined) return undefined
+    const artifactId = encodeURIComponent(selection.artifactId ?? selection.id.replace(/^artifact:/u, ''))
+    const path = selection.artifactUrl === undefined
+      ? `docs/${encodeURIComponent(selection.id)}/univer`
+      : `artifacts/${artifactId}/univer`
+    return () => {
+      void requestJson(apiBase, path, undefined, { method: 'DELETE', body: { handleId: officeHandle } }).catch(() => {})
+    }
+  }, [apiBase, officeHandle, selection.artifactId, selection.artifactUrl, selection.id])
 
   useEffect(() => {
     if (!office || univerUrl !== undefined || apiBase === undefined) return undefined

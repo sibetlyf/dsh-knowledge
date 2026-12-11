@@ -80,6 +80,7 @@ export interface KnowledgeApiOptions {
   univerOpenPath?: (input: { name: string; source: string }) => Promise<unknown>
   univerOfficeCopy?: (input: { sessionId: string; name: string; bytes: Uint8Array }) => Promise<{ url: string; handleId: string }>
   univerOfficeExport?: (input: { handleId: string }) => Promise<{ bytes: Uint8Array; name: string }>
+  univerOfficeDiscard?: (input: { handleId: string }) => Promise<{ discarded: boolean }>
   univerExport?: (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => Promise<unknown>
   gitSync?: {
     status(): Promise<unknown>
@@ -383,6 +384,12 @@ async function dispatch(
       const pdf = await renderOfficePdf(source, { cacheDir: options.officePreviewDir })
       return sendOpaqueFile(res, `${segments[1] as string}.pdf`, 'application/pdf', await readFile(pdf), false)
     }
+    if (method === 'DELETE' && segments.length === 3 && segments[2] === 'univer') {
+      requirePermission(actor.permissions, 'write')
+      if (options.univerOfficeDiscard === undefined) throw httpError(501, 'Univer Office 释放未启用')
+      const body = await readObject(req)
+      return sendJson(res, 200, await options.univerOfficeDiscard({ handleId: requiredString(body.handleId, 'handleId') }))
+    }
     if (method === 'POST' && segments.length === 3 && segments[2] === 'univer') {
       requirePermission(actor.permissions, 'write')
       if (options.univerOpenPath === undefined && options.univerOfficeCopy === undefined) throw httpError(501, 'Univer is not available')
@@ -491,6 +498,12 @@ async function dispatch(
     const worktreeId = requiredString(body.worktreeId, 'worktreeId')
     const unitId = requiredString(body.unitId, 'unitId')
     return sendJson(res, 200, await options.univerExport({ documentId: id, source, file, worktreeId, unitId }))
+  }
+  if (segments[0] === 'docs' && segments[2] === 'univer' && segments.length === 3 && method === 'DELETE') {
+    requirePermission(actor.permissions, 'write')
+    if (options.univerOfficeDiscard === undefined) throw httpError(501, 'Univer Office 释放未启用')
+    const body = await readObject(req)
+    return sendJson(res, 200, await options.univerOfficeDiscard({ handleId: requiredString(body.handleId, 'handleId') }))
   }
   if (segments[0] === 'docs' && segments[2] === 'univer' && segments.length === 3 && method === 'POST' && options.univerOpen !== undefined) {
     requirePermission(actor.permissions, 'write')

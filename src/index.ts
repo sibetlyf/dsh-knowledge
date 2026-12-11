@@ -140,12 +140,15 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   }
   // Office editing copies live inside the session workspace (the Univer Host only
   // authorizes paths there) and are one-shot: exporting removes them again.
-  interface OfficeCopy { directory: string; file: string; unitId: string; extension: string; name: string; expiresAt: number }
+  interface OfficeCopy { directory: string; file: string; unitId: string; extension: string; name: string; url: string; sourceKey: string; expiresAt: number }
   const officeCopies = new Map<string, OfficeCopy>()
+  // 同一个文件重复点「重试」时复用已有副本，避免每失败一次就泄漏一个句柄。
+  const officeCopyBySource = new Map<string, string>()
   const forgetOfficeCopy = (id: string): void => {
     const copy = officeCopies.get(id)
     if (copy === undefined) return
     officeCopies.delete(id)
+    if (officeCopyBySource.get(copy.sourceKey) === id) officeCopyBySource.delete(copy.sourceKey)
     void discardUniverCopy(copy.directory).catch(error => {
       runtime.logger.warn(`dsh-knowledge: 清理 Office 编辑副本失败: ${error instanceof Error ? error.message : String(error)}`)
     })
@@ -780,7 +783,15 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             const workspace = sessions?.get(input.sessionId)?.header.cwd
             if (workspace === undefined) throw Object.assign(new Error('当前 DSH 会话没有可用工作区'), { status: 409 })
             pruneOfficeCopies()
-            if (officeCopies.size >= 8) throw Object.assign(new Error('同时打开的 Office 编辑副本过多，请先保存或重新打开'), { status: 409 })
+            const sourceKey = createHash('sha256').update(Buffer.from(input.bytes)).digest('hex').slice(0, 24)
+            const existingId = officeCopyBySource.get(sourceKey)
+            const existing = existingId === undefined ? undefined : officeCopies.get(existingId)
+            if (existingId !== undefined && existing !== undefined) {
+              // 同一个文件再次打开（包括失败后点重试）：复用副本，不再创建新目录。
+              existing.expiresAt = Date.now() + 2 * 60 * 60_000
+              return { url: existing.url, handleId: existingId }
+            }
+            if (officeCopies.size >= 32) throw Object.assign(new Error('同时打开的 Office 编辑副本过多，请先保存或重新打开'), { status: 409 })
             let copy: Awaited<ReturnType<typeof openUniverOfficeCopy>>
             try {
               copy = await openUniverOfficeCopy(service, { ...input, workspace })
@@ -795,9 +806,16 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               unitId: copy.unitId,
               extension: extname(input.name).toLowerCase(),
               name: input.name,
-              expiresAt: Date.now() + 6 * 60 * 60_000,
+              url: copy.url,
+              sourceKey,
+              expiresAt: Date.now() + 2 * 60 * 60_000,
             })
+            officeCopyBySource.set(sourceKey, handleId)
             return { url: copy.url, handleId }
+          } }),
+          ...(managementProvider === undefined ? {} : { univerOfficeDiscard: async (input: { handleId: string }) => {
+            if (officeCopies.has(input.handleId)) forgetOfficeCopy(input.handleId)
+            return { discarded: true }
           } }),
           ...(managementProvider === undefined ? {} : { univerOfficeExport: async (input: { handleId: string }) => {
             const copy = officeCopies.get(input.handleId)
