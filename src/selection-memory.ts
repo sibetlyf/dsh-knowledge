@@ -8,6 +8,13 @@
 const API = '/knowledge-local/v1'
 const HEADERS = { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json', accept: 'application/json' }
 
+/** Current conversation identity, refreshed by an always-mounted conversation component. */
+let memorySession: { sessionId?: string; turn?: number } = {}
+
+export function setMemorySession(sessionId: string | undefined, turn?: number): void {
+  memorySession = { ...(sessionId === undefined ? {} : { sessionId }), ...(turn === undefined ? {} : { turn }) }
+}
+
 function firstTitle(text: string): string {
   const line = text.split('\n').find(item => item.trim().length > 0)?.trim() ?? '对话片段'
   return line.length > 48 ? `${line.slice(0, 48)}…` : line
@@ -55,11 +62,14 @@ export function installSelectionMemory(): () => void {
     hide()
     try {
       const baseId = await ensureBase()
+      const trace = memorySession.sessionId === undefined
+        ? `trace:${new Date().toISOString()}`
+        : `trace:session:${memorySession.sessionId}`
       const response = await fetch(`${API}/entries`, {
         method: 'POST',
         credentials: 'include',
         headers: HEADERS,
-        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, group: '经验之谈', knowledgeBaseId: baseId, type: 'fact', scope: { kind: 'global' }, confidence: 0.8, tags: ['经验之谈', `trace:${new Date().toISOString()}`], source: { evidence: 'explicit' } } }),
+        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, group: '经验之谈', knowledgeBaseId: baseId, type: 'fact', scope: { kind: 'global' }, confidence: 0.8, tags: ['经验之谈', trace], source: { ...(memorySession.sessionId === undefined ? {} : { sessionId: memorySession.sessionId }), ...(memorySession.turn === undefined ? {} : { turn: memorySession.turn }), evidence: 'explicit' } } }),
       })
       if (!response.ok) {
         const payload = await response.json().catch(() => ({})) as { error?: unknown }

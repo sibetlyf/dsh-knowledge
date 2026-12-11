@@ -27,7 +27,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { HeroMorningCard } from './morning-card.js'
 import { KnowledgeNativeShell } from './native-shell.js'
-import { installSelectionMemory } from './selection-memory.js'
+import { installSelectionMemory, setMemorySession } from './selection-memory.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
 import { NativeSessionPane, type NativeFileUploadService, type NativeSessionsService } from './native-session-pane.js'
 import { knowledgeDesignCss } from './design-tokens.js'
@@ -156,6 +156,10 @@ function KnowledgeWritebackStatus({
   const [readError, setReadError] = useState<string>()
   const client = useRef<WritebackStatusClient>()
   const container = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    setMemorySession(sessionId, turn)
+    return () => setMemorySession(undefined)
+  }, [sessionId, turn])
   useEffect(() => {
     setState(undefined)
     setRetrying(false)
