@@ -2192,4 +2192,5 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-new-form .dsh-knowledge-repo-create-actions button:disabled{opacity:.5;cursor:default}/* HTML 文档：沙箱内渲染 + 预览/源码切换 */
 .dsh-knowledge-repo-html-bar{display:flex;align-items:center;gap:8px;flex:none;font-size:11.5px;color:var(--text-muted);padding:2px 0 6px}
 .dsh-knowledge-repo-html-bar button{border:1px solid var(--knowledge-border);background:transparent;border-radius:6px;cursor:pointer;font-size:11px;padding:1px 8px}
-.dsh-knowledge-repo-html-frame{flex:1 1 auto;width:100%;min-height:0;border:1px solid var(--knowledge-border);border-radius:10px;background:#fff}
+.dsh-knowledge-repo-html-frame{flex:1 1 auto;width:100%;min-height:0;border:1px solid var(--knowledge-border);border-radius:10px;background:#fff}.dsh-knowledge-repo-html-saved{font-style:normal;color:#137a4e;font-size:11px}
+.dsh-knowledge-repo-html-error{font-style:normal;color:#b53434;font-size:11px}

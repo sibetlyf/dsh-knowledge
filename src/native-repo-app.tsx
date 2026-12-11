@@ -504,6 +504,29 @@ export function isTextSelection(selection: { sourcePath?: string | undefined; ti
   return titleExtension.length === 0 || TEXT_EXTENSIONS.has(titleExtension)
 }
 
+
+/** Inject the click-to-edit bridge into an HTML document rendered in the frame. */
+function htmlEditableDocument(html: string, token: string): string {
+  const bridge = [
+    '<style data-html-visual-editor>[contenteditable="true"]{cursor:text;outline:1px dashed transparent;outline-offset:3px}[contenteditable="true"]:hover{outline-color:rgba(47,111,208,.6)}[contenteditable="true"]:focus{outline:2px solid #2f6fd0;background:rgba(47,111,208,.06)}</style>',
+    '<script data-html-visual-editor>',
+    `(() => {
+      const token = ${JSON.stringify(token)};
+      const hasDirectText = (el) => { for (const node of el.childNodes) { if (node.nodeType === 3 && node.nodeValue.trim() !== "") return true } return false };
+      const enable = () => { document.querySelectorAll("body *").forEach((el) => { if (el.closest("script,style,svg,[data-html-visual-editor]")) return; if (el.isContentEditable) return; if (hasDirectText(el) || el.tagName === "BUTTON" || el.tagName === "A") { el.setAttribute("contenteditable", "true"); el.setAttribute("spellcheck", "true") } }) };
+      const serialize = () => { const clone = document.documentElement.cloneNode(true); clone.querySelectorAll("[data-html-visual-editor]").forEach((el) => el.remove()); clone.querySelectorAll("[contenteditable]").forEach((el) => el.removeAttribute("contenteditable")); clone.querySelectorAll("[spellcheck]").forEach((el) => el.removeAttribute("spellcheck")); return "<!doctype html>\\n" + clone.outerHTML };
+      const send = () => parent.postMessage({ type: "dsh-knowledge-html-edit", token, html: serialize() }, "*");
+      document.addEventListener("DOMContentLoaded", enable); enable();
+      new MutationObserver(enable).observe(document.documentElement, { childList: true, subtree: true });
+      document.addEventListener("input", send, true);
+      document.addEventListener("click", (event) => { const interactive = event.target.closest && event.target.closest("a,button"); if (interactive) event.preventDefault() }, true);
+      document.addEventListener("submit", (event) => event.preventDefault(), true);
+    })();`,
+    '<\/script>',
+  ].join('')
+  const end = html.toLowerCase().lastIndexOf('</body>')
+  return end >= 0 ? html.slice(0, end) + bridge + html.slice(end) : html + bridge
+}
 function isHtmlSelection(selection: { sourcePath?: string | undefined; title?: string | undefined }): boolean {
   for (const candidate of [selection.sourcePath, selection.title]) {
     if (candidate === undefined) continue
@@ -1328,19 +1351,63 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const [htmlSource, setHtmlSource] = useState<string>()
   const [htmlError, setHtmlError] = useState('')
   const [htmlSourceMode, setHtmlSourceMode] = useState(false)
+  const [htmlVersion, setHtmlVersion] = useState(0)
+  const [htmlToken, setHtmlToken] = useState(() => 'html-' + Math.random().toString(36).slice(2))
+  const [htmlDraft, setHtmlDraft] = useState<string>()
+  const [htmlSaveState, setHtmlSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('')
+  const [htmlSaveError, setHtmlSaveError] = useState('')
+  const htmlFrame = useRef<HTMLIFrameElement>(null)
+  const htmlSaveTimer = useRef<ReturnType<typeof globalThis.setTimeout>>()
+  const htmlDirty = htmlDraft !== undefined && htmlDraft !== htmlSource
+  const saveHtml = async (): Promise<void> => {
+    if (apiBase === undefined || htmlDraft === undefined || saveHtmlBusy()) return
+    if (htmlDraft === htmlSource) return
+    setHtmlSaveState('saving')
+    setHtmlSaveError('')
+    try {
+      if (selection.artifactId !== undefined) {
+        const response = await fetch(`${apiBase}/artifacts/${encodeURIComponent(selection.artifactId)}/raw`, {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { ...CLIENT_HEADERS, 'content-type': 'text/html;charset=utf-8' },
+          body: htmlDraft,
+        })
+        if (!response.ok) throw new Error(`保存失败（HTTP ${response.status}）`)
+      } else {
+        const saved = normalizeDocumentText(await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, undefined, {
+          method: 'PUT',
+          body: { body: htmlDraft, expectedVersion: htmlVersion },
+        }))
+        if (saved !== undefined) setHtmlVersion(saved.version)
+      }
+      setHtmlSource(htmlDraft)
+      setHtmlSaveState('saved')
+    } catch (failure) {
+      setHtmlSaveState('error')
+      setHtmlSaveError(errorMessage(failure))
+    }
+  }
+  const saveHtmlBusy = (): boolean => htmlSaveState === 'saving'
   useEffect(() => {
     setHtmlSource(undefined)
+    setHtmlDraft(undefined)
+    setHtmlSaveState('')
     setHtmlError('')
     setHtmlSourceMode(false)
     if (!htmlDocument || !enabled || apiBase === undefined) return undefined
     const controller = new AbortController()
     void (async () => {
       try {
-        const markup = selection.artifactId !== undefined
-          ? (await fetchArtifactText(apiBase, selection.artifactId, controller.signal)).body
-          : normalizeDocumentText(await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, controller.signal))?.body ?? ''
+        if (selection.artifactId !== undefined) {
+          setHtmlSource((await fetchArtifactText(apiBase, selection.artifactId, controller.signal)).body)
+          setHtmlVersion(0)
+        } else {
+          const loaded = normalizeDocumentText(await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, controller.signal))
+          if (controller.signal.aborted) return
+          setHtmlSource(loaded?.body ?? '')
+          setHtmlVersion(loaded?.version ?? 0)
+        }
         if (controller.signal.aborted) return
-        setHtmlSource(markup)
       } catch (failure) {
         if (controller.signal.aborted) return
         setHtmlError(errorMessage(failure))
@@ -1348,6 +1415,23 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     })()
     return () => { controller.abort() }
   }, [apiBase, enabled, htmlDocument, selection.artifactId, selection.id])
+
+  useEffect(() => {
+    if (!htmlDocument) return undefined
+    const receive = (event: MessageEvent): void => {
+      const frame = htmlFrame.current
+      if (frame === null || event.source !== frame.contentWindow) return
+      const data = event.data as { type?: unknown; token?: unknown; html?: unknown } | null
+      if (data === null || data === undefined) return
+      if (data.type !== 'dsh-knowledge-html-edit' || data.token !== htmlToken || typeof data.html !== 'string') return
+      setHtmlDraft(data.html)
+      setHtmlSaveState('')
+      globalThis.clearTimeout(htmlSaveTimer.current)
+      htmlSaveTimer.current = globalThis.setTimeout(() => { void saveHtml() }, 1200)
+    }
+    globalThis.addEventListener('message', receive)
+    return () => globalThis.removeEventListener('message', receive)
+  }, [htmlDocument, htmlToken, htmlSource, htmlVersion])
 
   const autoOpenedOffice = useRef<string>()
   useEffect(() => {
@@ -1739,18 +1823,22 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             ? <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} HTML`} value={htmlSource ?? ''} readOnly spellCheck={false} />
             : <>
               <div className="dsh-knowledge-repo-html-bar">
-                <span>HTML 预览</span>
-                <button type="button" onClick={() => setHtmlSourceMode(value => !value)}>{htmlSourceMode ? '预览' : '查看源码'}</button>
+                <span>HTML 画布 · 点击文字即可修改</span>
+                <button type="button" onClick={() => setHtmlSourceMode(value => !value)}>查看源码</button>
+                {htmlDirty && <button type="button" onClick={() => { void saveHtml() }} disabled={htmlSaveState === 'saving'}>{htmlSaveState === 'saving' ? '保存中…' : '立即保存'}</button>}
+                {htmlSaveState === 'saved' && <em className="dsh-knowledge-repo-html-saved">已保存</em>}
+                {htmlSaveState === 'error' && <em className="dsh-knowledge-repo-html-error" role="alert">{htmlSaveError}</em>}
               </div>
               {htmlError.length > 0
                 ? <p className="dsh-knowledge-repo-error" role="alert">{htmlError}</p>
                 : htmlSource === undefined
                   ? <p className="dsh-knowledge-repo-hint" role="status">正在读取页面…</p>
                   : <iframe
+                    ref={htmlFrame}
                     className="dsh-knowledge-repo-html-frame"
                     title={title}
                     sandbox="allow-scripts allow-popups allow-forms"
-                    srcDoc={htmlSource}
+                    srcDoc={htmlEditableDocument(htmlSource, htmlToken)}
                   />}
             </>
         ) : editorUnavailable && !sourceMode ? (
