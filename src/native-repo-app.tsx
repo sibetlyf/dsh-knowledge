@@ -58,6 +58,7 @@ interface RepoArtifact {
   path?: string
   sessionId?: string
   knowledgeBaseId?: string
+  entryId?: string
 }
 
 interface DocumentPage {
