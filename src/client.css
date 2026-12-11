@@ -2222,4 +2222,10 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-ocr-progress-head em{margin-left:auto;font-style:normal;font-variant-numeric:tabular-nums}
 .dsh-knowledge-repo-ocr-bar{height:5px;border-radius:999px;background:var(--knowledge-border);overflow:hidden}
 .dsh-knowledge-repo-ocr-bar i{display:block;height:100%;background:var(--accent,#2f6fd0);transition:width .3s ease}
-.dsh-knowledge-repo-ocr-progress small{font-size:11px;color:#b53434}
+.dsh-knowledge-repo-ocr-progress small{font-size:11px;color:#b53434}/* 可关闭的结果/错误提示 */
+.dsh-knowledge-repo-toast{display:flex;align-items:flex-start;gap:8px;margin:6px 8px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.5;border:1px solid var(--knowledge-border);background:var(--knowledge-surface,var(--surface))}
+.dsh-knowledge-repo-toast.is-error{border-color:rgba(181,52,52,.45);background:rgba(181,52,52,.08);color:#9a2d2d}
+.dsh-knowledge-repo-toast.is-info{border-color:rgba(47,111,208,.35);background:rgba(47,111,208,.07);color:var(--text)}
+.dsh-knowledge-repo-toast>span{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.dsh-knowledge-repo-toast>button{flex:none;border:0;background:transparent;cursor:pointer;font-size:15px;line-height:1;color:inherit;opacity:.7;padding:0 2px}
+.dsh-knowledge-repo-toast>button:hover{opacity:1}

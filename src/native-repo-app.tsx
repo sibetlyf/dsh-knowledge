@@ -631,23 +631,30 @@ export function KnowledgeNativeRepo({
     setReloadToken(value => value + 1)
   }
   const [rowNotice, setRowNotice] = useState('')
+  const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' }>()
+  const toastTimer = useRef<ReturnType<typeof globalThis.setTimeout>>()
+  const showToast = (value: string, tone: 'info' | 'error' = 'info'): void => {
+    setToast({ text: value, tone })
+    globalThis.clearTimeout(toastTimer.current)
+    if (tone === 'info') toastTimer.current = globalThis.setTimeout(() => setToast(undefined), 5000)
+  }
   /** Manual recognition for one archived file (images and scanned PDFs). */
   const ocrRow = async (row: RepoDocument): Promise<void> => {
     setRowMenu(undefined)
     if (apiBase === undefined) return
     const artifactId = row.artifactId
     if (artifactId === undefined) {
-      setRowNotice('只有归档的图片或 PDF 才能手动识别')
+      showToast('只有归档的图片或 PDF 才能手动识别', 'error')
       return
     }
-    setRowNotice('正在识别…')
+    showToast('正在识别，请稍候…')
     try {
       const result = await requestJson(apiBase, `artifacts/${encodeURIComponent(artifactId)}/ocr`, undefined, { method: 'POST', body: { entryId: row.id } })
       const chars = result !== null && typeof result === 'object' ? asCount((result as Record<string, unknown>).chars) : 0
-      setRowNotice(`识别完成，写入 ${chars} 字`)
+      showToast(`识别完成，已写入 ${chars} 字`)
       setReloadToken(value => value + 1)
     } catch (failure) {
-      setRowNotice(`识别失败：${errorMessage(failure)}`)
+      showToast(`识别失败：${errorMessage(failure)}`, 'error')
     }
   }
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
@@ -1008,6 +1015,7 @@ export function KnowledgeNativeRepo({
     } catch (failure) {
       setIndexError(errorMessage(failure))
       setIndexState('error')
+      showToast(errorMessage(failure), 'error')
     } finally {
       setUploading(false)
       if (uploadInput.current !== null) uploadInput.current.value = ''
@@ -1196,6 +1204,12 @@ export function KnowledgeNativeRepo({
             onChange={event => setSearch(event.target.value)}
           />
         </div>
+        {toast !== undefined && (
+          <div className={`dsh-knowledge-repo-toast is-${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
+            <span>{toast.text}</span>
+            <button type="button" aria-label="关闭提示" onClick={() => setToast(undefined)}>×</button>
+          </div>
+        )}
         <div className="dsh-knowledge-repo-files-body">
           {indexState === 'loading' && <p className="dsh-knowledge-repo-hint" role="status">正在加载文档列表…</p>}
           {rowNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{rowNotice}</p>}
