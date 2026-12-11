@@ -2094,4 +2094,15 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-review-actions{display:flex;gap:8px}
 .dsh-knowledge-repo-review-actions button{border:1px solid var(--knowledge-border);background:transparent;border-radius:6px;cursor:pointer;font-size:11.5px;padding:3px 10px}
 .dsh-knowledge-repo-review-actions button:first-child{border-color:rgba(31,157,106,.5);color:#1f9d6a}
-.dsh-knowledge-repo-review-actions button:disabled{opacity:.5;cursor:default}
+.dsh-knowledge-repo-review-actions button:disabled{opacity:.5;cursor:default}/* 右侧会话：知识库检索与插入 */
+.dsh-knowledge-repo-session-knowledge{border:1px solid var(--knowledge-border);background:transparent;color:var(--text-muted);border-radius:6px;cursor:pointer;font-size:11px;padding:2px 7px}
+.dsh-knowledge-repo-session-knowledge:hover{background:var(--surface-2);color:var(--text)}
+.dsh-knowledge-repo-knowledge{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-top:1px solid var(--knowledge-border);background:var(--surface-2)}
+.dsh-knowledge-repo-knowledge-search{display:flex;gap:6px}
+.dsh-knowledge-repo-knowledge-search input{flex:1 1 auto;min-width:0;border:1px solid var(--knowledge-border);border-radius:6px;padding:4px 8px;font-size:12px;background:var(--surface)}
+.dsh-knowledge-repo-knowledge-search button{border:1px solid var(--knowledge-border);background:transparent;border-radius:6px;cursor:pointer;font-size:11.5px;padding:3px 9px}
+.dsh-knowledge-repo-knowledge ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;max-height:180px;overflow:auto}
+.dsh-knowledge-repo-knowledge li button{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:6px;padding:5px 7px;cursor:pointer}
+.dsh-knowledge-repo-knowledge li button:hover{border-color:var(--knowledge-border);background:var(--surface)}
+.dsh-knowledge-repo-knowledge strong{font-size:12px;font-weight:600}
+.dsh-knowledge-repo-knowledge span{font-size:11px;color:var(--text-muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}

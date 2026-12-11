@@ -930,12 +930,13 @@ function KnowledgeWorkspace({
                 enabled={panelState === 'ready'}
                 targetDocumentId={targetDocumentId}
                 onDocumentTitle={setDocumentTitle}
-                sessionPane={file => <NativeSessionPane
+                sessionPane={({ file: previewedFile, apiBase }) => <NativeSessionPane
                   sessions={sessions}
                   sessionId={sessionId}
                   cwd={projectId}
                   fileUpload={fileUpload}
-                  file={file}
+                  file={previewedFile}
+                  apiBase={apiBase}
                 />}
               />
             : <div className="dsh-knowledge-native-stage">

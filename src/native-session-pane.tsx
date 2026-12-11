@@ -186,13 +186,15 @@ export interface NativeSessionPaneProps {
   cwd?: string | undefined
   /** Upload service used to put the previewed file into the fresh session. */
   fileUpload?: NativeFileUploadService | undefined
+  /** Management API prefix, used for knowledge search from the rail. */
+  apiBase?: string | undefined
   /** File currently previewed in the center column. */
   file?: NativeSessionFile | undefined
   /** Optional heading override. */
   title?: string | undefined
 }
 
-export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, title }: NativeSessionPaneProps) {
+export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, title, apiBase }: NativeSessionPaneProps) {
   const [binding, setBinding] = useState<NativeSessionBinding | undefined>()
   const [entries, setEntries] = useState<readonly SessionEntryLike[]>(EMPTY_ENTRIES)
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>()
@@ -202,6 +204,47 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [pendingAttachment, setPendingAttachment] = useState<{ id: string; sessionId: string; name: string; receiptId: string }>()
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false)
+  const [knowledgeQuery, setKnowledgeQuery] = useState('')
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false)
+  const [knowledgeHits, setKnowledgeHits] = useState<Array<{ id: string; title: string; passage: string }>>([])
+  const [knowledgeError, setKnowledgeError] = useState('')
+
+  const searchKnowledge = async (): Promise<void> => {
+    const query = knowledgeQuery.trim()
+    if (apiBase === undefined || query.length === 0 || knowledgeBusy) return
+    setKnowledgeBusy(true)
+    setKnowledgeError('')
+    try {
+      const response = await fetch(`${apiBase}/search`, {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' },
+        body: JSON.stringify({ text: query, includePassage: true, limit: 6 }),
+      })
+      if (!response.ok) throw new Error(`检索失败（HTTP ${response.status}）`)
+      const payload = await response.json() as { items?: Array<Record<string, unknown>> }
+      const items = Array.isArray(payload.items) ? payload.items : []
+      setKnowledgeHits(items.map(item => ({
+        id: String(item.id ?? ''),
+        title: String(item.title ?? '未命名'),
+        passage: String(item.passage ?? item.excerpt ?? '').slice(0, 600),
+      })).filter(item => item.id.length > 0))
+    } catch (failure) {
+      setKnowledgeError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      setKnowledgeBusy(false)
+    }
+  }
+
+  const insertHit = (hit: { title: string; passage: string }): void => {
+    const quoted = hit.passage.trim().length > 0 ? hit.passage.trim() : '（无摘要）'
+    setText(current => (`${current}${current.trim().length > 0 ? '\n\n' : ''}参考资料《${hit.title}》：\n${quoted}`).trim())
+    setKnowledgeOpen(false)
+    setKnowledgeHits([])
+    setKnowledgeQuery('')
+  }
   const currentAttachment = pendingAttachment?.id === file?.id && pendingAttachment?.sessionId === activeSessionId ? pendingAttachment : undefined
   const scroller = useRef<HTMLDivElement | null>(null)
   const fileRef = useRef<NativeSessionFile | undefined>(file)
@@ -399,6 +442,13 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
         {shortId.length > 0 && <span className="dsh-knowledge-repo-session-id" title={activeSessionId}>{shortId}</span>}
         <button
           type="button"
+          className="dsh-knowledge-repo-session-knowledge"
+          aria-expanded={knowledgeOpen}
+          title="检索知识库并把内容带进这条会话"
+          onClick={() => setKnowledgeOpen(value => !value)}
+        >知识库</button>
+        <button
+          type="button"
           className="dsh-knowledge-repo-session-new"
           title="开始一条新的会话"
           disabled={creating || sessions === undefined || typeof sessions.create !== 'function'}
@@ -440,6 +490,35 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
         )}
         {running && liveText.length === 0 && <p className="dsh-knowledge-repo-session-hint">正在处理……</p>}
       </div>
+      {knowledgeOpen && (
+        <div className="dsh-knowledge-repo-knowledge">
+          <div className="dsh-knowledge-repo-knowledge-search">
+            <input
+              type="search"
+              aria-label="检索知识库"
+              placeholder="检索知识库，回车搜索"
+              value={knowledgeQuery}
+              disabled={knowledgeBusy}
+              onChange={event => setKnowledgeQuery(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void searchKnowledge() } }}
+            />
+            <button type="button" disabled={knowledgeBusy || knowledgeQuery.trim().length === 0} onClick={() => { void searchKnowledge() }}>{knowledgeBusy ? '检索中…' : '搜索'}</button>
+          </div>
+          {knowledgeError.length > 0 && <p className="dsh-knowledge-repo-session-error" role="alert">{knowledgeError}</p>}
+          {knowledgeHits.length > 0 && (
+            <ul>
+              {knowledgeHits.map(hit => (
+                <li key={hit.id}>
+                  <button type="button" onClick={() => insertHit(hit)} title="插入到输入框">
+                    <strong>{hit.title}</strong>
+                    <span>{hit.passage.slice(0, 90)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {currentAttachment !== undefined && (
         <div className="dsh-knowledge-repo-attachment">
           <span>附件：{currentAttachment.name}</span>

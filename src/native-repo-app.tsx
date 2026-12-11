@@ -479,7 +479,7 @@ export interface KnowledgeNativeRepoProps {
   /** Reports the open document title so the native strip can show it. */
   onDocumentTitle?: ((title: string | undefined) => void) | undefined
   /** Right column: receives the file currently previewed, or undefined. */
-  sessionPane?: (file: { id: string; name: string; url: string } | undefined) => ReactNode
+  sessionPane?: (input: { file: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined; apiBase: string | undefined }) => ReactNode
 }
 
 export function KnowledgeNativeRepo({
@@ -902,7 +902,7 @@ export function KnowledgeNativeRepo({
         aria-label="调整会话栏宽度"
         onPointerDown={event => startColumnDrag(event, railWidth, width => { setRailWidth(width); storeWidth('dsh-knowledge.col-rail', width) }, 'rail')}
       />
-      {sessionPane?.(sessionFile)}
+      {sessionPane?.({ file: sessionFile, apiBase })}
     </div>
   )
 }
