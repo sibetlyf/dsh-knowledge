@@ -264,6 +264,7 @@ function toSelection(document: RepoDocument): Selection {
     ...(document.knowledgeBaseId.length === 0 ? {} : { knowledgeBaseId: document.knowledgeBaseId }),
     ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
     ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
+    ...(document.artifactId === undefined ? {} : { artifactId: document.artifactId }),
   }
 }
 
