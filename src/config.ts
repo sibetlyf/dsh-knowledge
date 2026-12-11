@@ -120,7 +120,7 @@ export const Config: Schema<Config> = Schema.object({
   artifactArchiveAutoMount: Schema.boolean().default(true),
   artifactArchiveMaxFileBytes: Schema.number().min(1024).max(1024 * 1024 * 1024).default(32 * 1024 * 1024),
   artifactArchiveMaxChars: Schema.number().min(1000).max(2_000_000).default(46_000),
-  artifactArchiveExtensions: Schema.array(Schema.string()).default(['md', 'markdown', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp']),
+  artifactArchiveExtensions: Schema.array(Schema.string()).default(['md', 'markdown', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp', 'html', 'htm']),
   artifactArchiveExclude: Schema.array(Schema.string()).default(['**/.env', '**/.git/**']),
   autoWritableMountEnabled: Schema.boolean().default(true),
   autoWritableMountWriteMode: Schema.union(['direct', 'audit']).default('direct'),

@@ -86,6 +86,8 @@ export interface ArtifactArchiverOptions {
   autoMount: boolean
   /** Recognize PDF papers and file them in the paper base with metadata. */
   paperEnabled?: boolean
+  /** OCR fallback for images and text-less PDFs; Office is always parsed. */
+  ocrImage?: (bytes: Buffer, mediaType: string) => Promise<string | undefined>
   /** Knowledge base that receives papers; created once on first paper. */
   paperBaseName?: string
   /** Reads uploaded attachment bytes; absent when the Host has no attachment service. */
@@ -423,7 +425,20 @@ export class ArtifactArchiver {
 
     const blob = this.blobPath(sha256, input.extension)
     await this.writeBlob(blob, input.bytes)
-    const content = extractArtifactContent(input.extension, input.bytes, this.options.maxContentChars)
+    let content = extractArtifactContent(input.extension, input.bytes, this.options.maxContentChars)
+    const ocrMedia = input.extension === 'png' ? 'image/png'
+      : input.extension === 'jpg' || input.extension === 'jpeg' ? 'image/jpeg'
+        : input.extension === 'webp' ? 'image/webp'
+          : input.extension === 'gif' ? 'image/gif'
+            : undefined
+    // Parse first; OCR only when parsing produced nothing useful.
+    if (this.options.ocrImage !== undefined && content.text.trim().length === 0) {
+      const media = ocrMedia ?? (input.extension === 'pdf' ? 'application/pdf' : undefined)
+      if (media !== undefined) {
+        const recognised = await this.options.ocrImage(input.bytes, media).catch(() => undefined)
+        if (recognised !== undefined && recognised.trim().length > 0) content = { ...content, text: recognised.trim().slice(0, this.options.maxContentChars), note: 'OCR 识别' }
+      }
+    }
     const paper = this.options.paperEnabled !== false && input.extension === 'pdf'
       ? extractPaperMetadata(content.text, input.display)
       : undefined
