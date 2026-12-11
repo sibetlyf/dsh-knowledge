@@ -25,6 +25,8 @@ export interface BlockNoteLocalOptions {
 export interface BlockNoteLocalHandle {
   getMarkdown(): string | undefined
   focus(): void
+  /** Replace the document without remounting the editor. */
+  setMarkdown(markdown: string): Promise<void>
   /** True when the mounted canvas accepts keyboard input. */
   probeEditable(): boolean
   destroy(): void
@@ -54,6 +56,7 @@ export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promi
   ensureStyles()
   let latest: string | undefined
   let serializing = false
+  let pendingLoad: ((markdown: string) => Promise<void>) | undefined
   let openError: ((message: string) => void) | undefined
 
   function Island(): ReturnType<typeof createElement> {
@@ -88,6 +91,11 @@ export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promi
       })
       return () => { cancelled = true; off?.() }
     }, [editor])
+    pendingLoad = async (markdown: string) => {
+      const blocks = markdown.trim().length === 0 ? [] : await editor.tryParseMarkdownToBlocks(markdown)
+      editor.replaceBlocks(editor.document, blocks)
+      latest = markdown
+    }
     const View = BlockNoteView as unknown as (props: Record<string, unknown>) => ReturnType<typeof createElement>
     return (createElement as (type: unknown, props: Record<string, unknown>) => ReturnType<typeof createElement>)(View, {
       editor,
@@ -109,6 +117,10 @@ export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promi
     getMarkdown: () => latest,
     focus: () => { container.querySelector<HTMLElement>('[contenteditable="true"]')?.focus() },
     probeEditable: () => probeEditable(container),
+    async setMarkdown(markdown: string) {
+      latest = markdown
+      await pendingLoad?.(markdown)
+    },
     destroy: () => {
       try { root.unmount() } catch { /* already unmounted */ }
       container.remove()

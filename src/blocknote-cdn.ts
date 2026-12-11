@@ -20,6 +20,8 @@ export interface BlockNoteCdnHandle {
   /** Serialized Markdown of the current document, or undefined while loading. */
   getMarkdown(): string | undefined
   focus(): void
+  /** Replace the document without remounting the editor. */
+  setMarkdown(markdown: string): Promise<void>
   /** True when the mounted canvas accepts keyboard input. */
   probeEditable(): boolean
   destroy(): void
@@ -109,6 +111,7 @@ export async function mountBlockNoteCdn(options: BlockNoteCdnOptions): Promise<B
   const h = React.createElement
   let latest: string | undefined
   let serializing = false
+  let pendingLoad: ((markdown: string) => Promise<void>) | undefined
 
   function Island(): React.ReactElement {
     const editor = modules.useCreateBlockNote()
@@ -157,6 +160,10 @@ export async function mountBlockNoteCdn(options: BlockNoteCdnOptions): Promise<B
     getMarkdown: () => latest,
     focus: () => { options.host.querySelector<HTMLElement>('[contenteditable="true"]')?.focus() },
     probeEditable: () => probeEditable(options.host),
+    async setMarkdown(markdown: string) {
+      latest = markdown
+      await pendingLoad?.(markdown)
+    },
     destroy: () => {
       try { root.unmount() } catch { /* already unmounted */ }
       options.host.replaceChildren()

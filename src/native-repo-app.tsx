@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createMarkdownEditor } from './web-note-editor.js'
-import { mountRichText } from './rich-text.js'
+import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 
 /**
@@ -485,6 +485,9 @@ export function KnowledgeNativeRepo({
   const titleCallback = useRef(onDocumentTitle)
   titleCallback.current = onDocumentTitle
 
+  // Start fetching the CDN editor while the library list is still loading.
+  useEffect(() => { if (enabled) prewarmRichText() }, [enabled])
+
   // Resolve the API prefix from the management page before any data request.
   useEffect(() => {
     if (!enabled || pagePath.length === 0) {
@@ -844,7 +847,7 @@ export function KnowledgeNativeRepo({
       <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
         {selection === undefined
           ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
-          : <NativeDocumentPane key={selection.id} apiBase={apiBase} selection={selection}
+          : <NativeDocumentPane apiBase={apiBase} selection={selection}
               enabled={enabled && apiBase !== undefined} baseName={base?.name} sessionId={sessionId}
               onToggleSidebar={() => setSidebarCollapsed(value => !value)} />}
       </section>
@@ -997,6 +1000,10 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         setDraft(text.body)
         setSavedBody(text.body)
         setState('ready')
+        if (loadedDocument.current !== undefined && loadedDocument.current !== selection.id) {
+          loadedDocument.current = selection.id
+          void loadIntoEditor.current?.(text.body)
+        }
       } catch (failure) {
         if (controller.signal.aborted) return
         setLoadError(errorMessage(failure))
@@ -1080,7 +1087,9 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     return () => { globalThis.clearTimeout(autosaveTimer.current) }
   }, [draft, readOnly, savedBody, state, selection.id])
   const [editorEngine, setEditorEngine] = useState<'blocknote-cdn' | 'blocknote' | 'tiptap'>('blocknote-cdn')
-  const [preferBundled, setPreferBundled] = useState(true)
+  const [preferBundled, setPreferBundled] = useState(false)
+  const loadIntoEditor = useRef<((markdown: string) => Promise<void>) | undefined>()
+  const loadedDocument = useRef<string>()
   const saveRef = useRef(save)
   saveRef.current = save
   const draftRef = useRef(draft)
@@ -1111,6 +1120,8 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     }).then(current => {
       if (disposed) { current.destroy(); return }
       handle = current
+      loadIntoEditor.current = markdown => current.setMarkdown(markdown)
+      loadedDocument.current = selection.id
     }).catch(error => {
       if (disposed) return
       try {
@@ -1134,8 +1145,10 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     return () => {
       disposed = true
       handle?.destroy()
+      loadIntoEditor.current = undefined
+      loadedDocument.current = undefined
     }
-  }, [state, sourceMode, readOnly, reloadToken, selection.id, preferBundled])
+  }, [state, sourceMode, readOnly, reloadToken, preferBundled])
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
@@ -1223,7 +1236,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} 正文`}
               value={draft} readOnly={readOnly} spellCheck={false}
               onChange={event => { setDraft(event.target.value); setSaveState('') }} />
-          ) : <div key={`editor-${reloadToken}-${selection.id}`} ref={editorHost} className="dsh-knowledge-repo-block-editor" />}
+          ) : <div ref={editorHost} className="dsh-knowledge-repo-block-editor" />}
         </div>
       )}
       {saveError.length > 0 && (

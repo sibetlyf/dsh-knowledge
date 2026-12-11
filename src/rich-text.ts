@@ -26,6 +26,8 @@ export interface RichTextMountOptions {
 }
 
 export interface RichTextHandle {
+  /** Swap the visible document without remounting the editor; no-op when unsupported. */
+  setMarkdown(markdown: string): Promise<void>
   destroy(): void
 }
 
@@ -44,7 +46,46 @@ async function readyForInput(
   return false
 }
 
+function hintCdn(): void {
+  if (document.getElementById('dsh-knowledge-esm-preconnect') !== null) return
+  const base = 'https://esm.sh'
+  const pin = 'pin=v1'
+  const deps = 'deps=react@18.3.1,react-dom@18.3.1'
+  const urls = [
+    `${base}/react@18.3.1?${pin}`,
+    `${base}/react-dom@18.3.1?${pin}&${deps}`,
+    `${base}/@blocknote/mantine@0.31.3?${pin}&${deps}`,
+    `${base}/@blocknote/react@0.31.3?${pin}&${deps}`,
+    `${base}/react-dom@18.3.1/client?${pin}&${deps}`,
+  ]
+  const preconnect = document.createElement('link')
+  preconnect.id = 'dsh-knowledge-esm-preconnect'
+  preconnect.rel = 'preconnect'
+  preconnect.href = base
+  preconnect.crossOrigin = 'anonymous'
+  document.head.append(preconnect)
+  for (const [index, href] of urls.entries()) {
+    const preload = document.createElement('link')
+    preload.id = `dsh-knowledge-esm-preload-${index}`
+    preload.rel = 'modulepreload'
+    preload.href = href
+    preload.crossOrigin = 'anonymous'
+    document.head.append(preload)
+  }
+  const style = document.createElement('link')
+  style.id = 'dsh-knowledge-esm-style'
+  style.rel = 'stylesheet'
+  style.href = `${base}/@blocknote/mantine@0.31.3/style.css`
+  document.head.append(style)
+}
+
+/** Warm the CDN cache before the user opens a document. */
+export function prewarmRichText(): void {
+  hintCdn()
+}
+
 export async function mountRichText(options: RichTextMountOptions): Promise<RichTextHandle> {
+  hintCdn()
   const signal = { cancelled: false }
   let handle: { destroy(): void } | undefined
 
@@ -60,9 +101,12 @@ export async function mountRichText(options: RichTextMountOptions): Promise<Rich
     try {
       const mounted = await cdn
       handle = mounted
-      if (await readyForInput(options.host, () => mounted.probeEditable(), signal, 6000)) {
+      if (await readyForInput(options.host, () => mounted.probeEditable(), signal, 3500)) {
         options.onReady('blocknote-cdn')
-        return { destroy: () => { signal.cancelled = true; handle?.destroy() } }
+        return {
+          setMarkdown: markdown => mounted.setMarkdown(markdown),
+          destroy: () => { signal.cancelled = true; handle?.destroy() },
+        }
       }
       mounted.destroy()
       handle = undefined
@@ -74,7 +118,7 @@ export async function mountRichText(options: RichTextMountOptions): Promise<Rich
     }
   }
 
-  if (signal.cancelled) return { destroy: () => {} }
+  if (signal.cancelled) return { setMarkdown: async () => {}, destroy: () => {} }
   options.host.replaceChildren()
 
   const local = await mountBlockNoteLocal({
@@ -87,5 +131,8 @@ export async function mountRichText(options: RichTextMountOptions): Promise<Rich
     onError(message) { options.onNotice(`BlockNote：${message}`) },
   })
   handle = local
-  return { destroy: () => { signal.cancelled = true; handle?.destroy() } }
+  return {
+    setMarkdown: markdown => local.setMarkdown(markdown),
+    destroy: () => { signal.cancelled = true; handle?.destroy() },
+  }
 }
