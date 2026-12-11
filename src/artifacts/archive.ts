@@ -88,6 +88,8 @@ export interface ArtifactArchiverOptions {
   paperEnabled?: boolean
   /** OCR fallback for images and text-less PDFs; Office is always parsed. */
   ocrImage?: (bytes: Buffer, mediaType: string) => Promise<string | undefined>
+  /** Wall-clock budget for the whole OCR step; the upload never waits longer. */
+  ocrBudgetMs?: number
   /** Knowledge base that receives papers; created once on first paper. */
   paperBaseName?: string
   /** Reads uploaded attachment bytes; absent when the Host has no attachment service. */
@@ -435,7 +437,10 @@ export class ArtifactArchiver {
     if (this.options.ocrImage !== undefined && content.text.trim().length === 0) {
       const media = ocrMedia ?? (input.extension === 'pdf' ? 'application/pdf' : undefined)
       if (media !== undefined) {
-        const recognised = await this.options.ocrImage(input.bytes, media).catch(() => undefined)
+        const recognised = await Promise.race([
+          this.options.ocrImage(input.bytes, media).catch(() => undefined),
+          new Promise<undefined>(resolve => { globalThis.setTimeout(() => resolve(undefined), this.options.ocrBudgetMs ?? 45_000) }),
+        ])
         if (recognised !== undefined && recognised.trim().length > 0) content = { ...content, text: recognised.trim().slice(0, this.options.maxContentChars), note: 'OCR 识别' }
       }
     }
