@@ -1046,9 +1046,10 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     setUniverError('')
     setOfficeNotice('')
     try {
+      const artifactId = selection.artifactId ?? selection.id.replace(/^artifact:/u, '')
       const path = selection.artifactUrl === undefined
         ? `docs/${encodeURIComponent(selection.id)}/univer-export`
-        : `artifacts/${encodeURIComponent(selection.id.replace(/^artifact:/u, ''))}/univer-export`
+        : `artifacts/${encodeURIComponent(artifactId)}/univer-export`
       await requestJson(apiBase, path, undefined, { method: 'POST', body: { handleId: officeHandle } })
       setUniverUrl(undefined)
       setOfficeHandle(undefined)
@@ -1063,8 +1064,9 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     if (!enabled || apiBase === undefined || sessionId === undefined || openingOffice) return
     setOpeningOffice(true)
     setUniverError('')
-    const id = encodeURIComponent(selection.id.replace(/^artifact:/u, ''))
-    const path = selection.artifactUrl === undefined ? `docs/${id}/univer` : `artifacts/${id}/univer`
+    const docId = encodeURIComponent(selection.id)
+    const artifactId = encodeURIComponent(selection.artifactId ?? selection.id.replace(/^artifact:/u, ''))
+    const path = selection.artifactUrl === undefined ? `docs/${docId}/univer` : `artifacts/${artifactId}/univer`
     try {
       const value = await requestJson(apiBase, path, undefined, { method: 'POST', body: { sessionId } })
       const url = value !== null && typeof value === 'object' ? asText((value as Record<string, unknown>).url) : ''
