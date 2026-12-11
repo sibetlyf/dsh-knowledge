@@ -47,6 +47,7 @@ interface RepoDocument {
   updatedAt: string
   sourcePath?: string
   artifactUrl?: string
+  artifactId?: string
 }
 
 interface RepoArtifact {
@@ -85,6 +86,7 @@ interface Selection {
   knowledgeBaseId?: string
   sourcePath?: string
   artifactUrl?: string
+  artifactId?: string
 }
 
 class RepoRequestError extends Error {
@@ -237,6 +239,18 @@ function startColumnDrag(event: { clientX: number; preventDefault(): void }, sta
   globalThis.addEventListener('pointerup', up)
 }
 
+
+/** Read an archived text artifact's real content for in-place editing. */
+async function fetchArtifactText(apiBase: string, artifactId: string, signal: AbortSignal): Promise<DocumentTextState> {
+  const response = await fetch(`${apiBase}/artifacts/${encodeURIComponent(artifactId)}/raw`, {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: { ...CLIENT_HEADERS, accept: 'text/*, */*' },
+    signal,
+  })
+  if (!response.ok) throw new RepoRequestError(`读取失败（HTTP ${response.status}）`, response.status)
+  return { id: artifactId, title: '', version: 0, body: await response.text(), editable: true }
+}
 function fileNameOfPath(path: string): string {
   const parts = path.split(/[\\/]/u)
   return parts[parts.length - 1] ?? path
@@ -579,6 +593,7 @@ export function KnowledgeNativeRepo({
             group: '',
             updatedAt: artifact.updatedAt ?? '',
             artifactUrl: `artifacts/${encodeURIComponent(artifact.id)}/raw`,
+            artifactId: artifact.id,
           }))
         rememberDocuments(artifactRows)
         setBases(withCounts)
@@ -1098,7 +1113,9 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     setSaveError('')
     void (async () => {
       try {
-        const value = await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, controller.signal)
+        const value = selection.artifactId !== undefined
+          ? await fetchArtifactText(apiBase, selection.artifactId, controller.signal)
+          : await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, controller.signal)
         if (controller.signal.aborted) return
         const text = normalizeDocumentText(value)
         if (text === undefined) throw new Error('文档内容无法识别')
@@ -1128,12 +1145,25 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     setSaveState('saving')
     setSaveError('')
     try {
-      const value = await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, undefined, {
-        method: 'PUT',
-        body: { body: draft, expectedVersion: version },
-      })
-      const saved = normalizeDocumentText(value)
-      if (saved === undefined) throw new Error('保存结果无法识别')
+      let saved: DocumentText
+      if (selection.artifactId !== undefined) {
+        const response = await fetch(`${apiBase}/artifacts/${encodeURIComponent(selection.artifactId)}/raw`, {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { ...CLIENT_HEADERS, 'content-type': 'text/markdown;charset=utf-8' },
+          body: draft,
+        })
+        if (!response.ok) throw new RepoRequestError(`保存失败（HTTP ${response.status}）`, response.status)
+        saved = { id: selection.id, title: selection.title, version: (version ?? 0) + 1, body: draft }
+      } else {
+        const value = await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, undefined, {
+          method: 'PUT',
+          body: { body: draft, expectedVersion: version },
+        })
+        const normalized = normalizeDocumentText(value)
+        if (normalized === undefined) throw new Error('保存结果无法识别')
+        saved = normalized
+      }
       setVersion(saved.version)
       setSavedBody(draft)
       setSaveState('saved')
