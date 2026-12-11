@@ -292,10 +292,11 @@ function matchesQuery(document: RepoDocument, query: string): boolean {
 }
 
 /** File rows shared by every folder, so a row looks the same wherever it appears. */
-function FileRows({ items, selectedId, onOpen }: {
+function FileRows({ items, selectedId, onOpen, onMenu }: {
   items: readonly RepoDocument[]
   selectedId: string | undefined
   onOpen: (document: RepoDocument) => void
+  onMenu?: (document: RepoDocument, event: React.MouseEvent) => void
 }) {
   return (
     <ul className="dsh-knowledge-repo-file-list">
@@ -307,6 +308,7 @@ function FileRows({ items, selectedId, onOpen }: {
             aria-current={selectedId === document.id ? 'page' : undefined}
             title={document.sourcePath ?? document.relPath}
             onClick={() => onOpen(document)}
+            onContextMenu={event => { if (onMenu !== undefined) { event.preventDefault(); onMenu(document, event) } }}
           >
             <span className="dsh-knowledge-repo-file-icon" data-ext={(document.relPath || document.title).split('.').pop()?.toLowerCase()}>
               {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
@@ -330,6 +332,7 @@ interface TeamBaseGroupProps {
   reloadToken: number
   /** Present when the base archives bytes: its manifest replaces the document page. */
   artifacts?: readonly RepoDocument[]
+  onMenu?: (document: RepoDocument, event: React.MouseEvent) => void
   onToggle: () => void
   onOpen: (document: RepoDocument) => void
   onLoaded: (rows: readonly RepoDocument[]) => void
@@ -339,7 +342,7 @@ interface TeamBaseGroupProps {
  * One collapsible team folder. Documents load the first time it expands and stay
  * cached while it stays mounted, so collapsing never costs another request.
  */
-function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken, artifacts, onToggle, onOpen, onLoaded }: TeamBaseGroupProps) {
+function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken, artifacts, onToggle, onOpen, onLoaded, onMenu }: TeamBaseGroupProps) {
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [rows, setRows] = useState<readonly RepoDocument[]>([])
   const [error, setError] = useState('')
@@ -395,7 +398,7 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
             </div>
           )}
           {visible.length > 0
-            ? <FileRows items={visible} selectedId={selectedId} onOpen={onOpen} />
+            ? <FileRows items={visible} selectedId={selectedId} onOpen={onOpen} {...onMenu === undefined ? {} : { onMenu }} />
             : state === 'ready' || artifacts !== undefined
               ? <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '这个知识库还没有可显示的文件。'}</p>
               : null}
@@ -541,6 +544,30 @@ export function KnowledgeNativeRepo({
   const [artifacts, setArtifacts] = useState<RepoDocument[]>([])
   const [recent, setRecent] = useState<RepoDocument[]>([])
   const [openBaseId, setOpenBaseId] = useState<string>()
+  const [trashIds, setTrashIds] = useState<ReadonlySet<string>>(() => {
+    try {
+      const stored = globalThis.localStorage?.getItem('dsh-knowledge.trash')
+      const parsed: unknown = stored === null || stored === undefined ? [] : JSON.parse(stored)
+      return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [])
+    } catch { return new Set() }
+  })
+  const [rowMenu, setRowMenu] = useState<{ row: RepoDocument; x: number; y: number }>()
+  const openRowMenu = (row: RepoDocument, event: React.MouseEvent): void => {
+    setRowMenu({ row, x: event.clientX, y: event.clientY })
+  }
+  const trashRow = async (row: RepoDocument): Promise<void> => {
+    setRowMenu(undefined)
+    if (apiBase === undefined) return
+    try {
+      await requestJson(apiBase, `entries/${encodeURIComponent(row.id)}/archive`, undefined, { method: 'POST' })
+    } catch { /* archived entries may already be gone; still hide it locally */ }
+    const next = new Set(trashIds)
+    next.add(row.id)
+    setTrashIds(next)
+    try { globalThis.localStorage?.setItem('dsh-knowledge.trash', JSON.stringify([...next])) } catch { /* ignore */ }
+    if (selection?.id === row.id) setSelection(undefined)
+    setReloadToken(value => value + 1)
+  }
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [indexError, setIndexError] = useState('')
   const [search, setSearch] = useState('')
@@ -904,10 +931,10 @@ export function KnowledgeNativeRepo({
                     </div>
                   </div>
                   {navScope === 'recent' && (recentRows.length > 0
-                    ? <FileRows items={recentRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} />
+                    ? <FileRows items={recentRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} />
                     : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '还没有最近更新的文件。'}</p>)}
                   {navScope === 'artifacts' && (artifactRows.length > 0
-                    ? <FileRows items={artifactRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} />
+                    ? <FileRows items={artifactRows.filter(row => !trashIds.has(row.id))} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} />
                     : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '暂无本地制品文件。'}</p>)}
                 </section>
                 {navScope === 'all' && bases.map(entry => (
@@ -919,17 +946,18 @@ export function KnowledgeNativeRepo({
                     selectedId={selection?.id}
                     query={query}
                     reloadToken={reloadToken}
-                    {...artifactsByBase.has(entry.id) ? { artifacts: artifactsByBase.get(entry.id) as RepoDocument[] } : {}}
+                    {...artifactsByBase.has(entry.id) ? { artifacts: (artifactsByBase.get(entry.id) as RepoDocument[]).filter(row => !trashIds.has(row.id)) } : {}}
                     onToggle={() => setOpenBaseId(current => current === entry.id ? undefined : entry.id)}
                     onOpen={row => selectDocument(toSelection(row))}
                     onLoaded={rememberDocuments}
+                    onMenu={openRowMenu}
                   />
                 ))}
                 {navScope === 'all' && orphanArtifacts.length > 0 && (
                   <section className="dsh-knowledge-repo-group">
                     <h4>其他文件</h4>
                     <FileRows
-                      items={orphanArtifacts.filter(row => matchesQuery(row, query))}
+                      items={orphanArtifacts.filter(row => matchesQuery(row, query) && !trashIds.has(row.id))}
                       selectedId={selection?.id}
                       onOpen={row => selectDocument(toSelection(row))}
                     />
@@ -960,6 +988,13 @@ export function KnowledgeNativeRepo({
         aria-label="调整会话栏宽度"
         onPointerDown={event => startColumnDrag(event, railWidth, width => { setRailWidth(width); storeWidth('dsh-knowledge.col-rail', width) }, 'rail')}
       />
+      {rowMenu !== undefined && (
+        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setRowMenu(undefined)} onContextMenu={event => { event.preventDefault(); setRowMenu(undefined) }}>
+          <div className="dsh-knowledge-repo-menu" role="menu" style={{ left: rowMenu.x, top: rowMenu.y }} onMouseDown={event => event.stopPropagation()}>
+            <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
+          </div>
+        </div>
+      )}
       {sessionPane?.({ file: sessionFile, apiBase })}
     </div>
   )
