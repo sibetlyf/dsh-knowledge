@@ -1080,6 +1080,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     return () => { globalThis.clearTimeout(autosaveTimer.current) }
   }, [draft, readOnly, savedBody, state, selection.id])
   const [editorEngine, setEditorEngine] = useState<'blocknote-cdn' | 'blocknote' | 'tiptap'>('blocknote-cdn')
+  const [preferBundled, setPreferBundled] = useState(true)
   const saveRef = useRef(save)
   saveRef.current = save
   const draftRef = useRef(draft)
@@ -1094,6 +1095,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       markdown: draftRef.current,
       label: '正文',
       dark: document.body.hasAttribute('data-ds-dark-theme'),
+      prefer: preferBundled ? 'bundled' : 'cdn',
       onChange(markdown) {
         setDraft(markdown)
         setSaveState('')
@@ -1133,7 +1135,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       disposed = true
       handle?.destroy()
     }
-  }, [state, sourceMode, readOnly, reloadToken, selection.id])
+  }, [state, sourceMode, readOnly, reloadToken, selection.id, preferBundled])
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
@@ -1213,7 +1215,8 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             <button type="button" disabled={readOnly} onClick={() => setSourceMode(value => !value)}>
               {sourceMode ? '可视化编辑' : 'Markdown 源码'}
             </button>
-            {!sourceMode && !readOnly && <span>{editorEngine === 'blocknote-cdn' ? 'BlockNote (CDN) · 输入 / 插入内容块' : editorEngine === 'blocknote' ? 'BlockNote · 输入 / 插入内容块' : '输入 / 插入内容块'}</span>}
+            {!sourceMode && !readOnly && <span data-editor-engine={editorEngine}>{editorEngine === 'blocknote-cdn' ? 'BlockNote (CDN)' : editorEngine === 'blocknote' ? 'BlockNote' : '内置编辑器'} · 可编辑</span>}
+            {!sourceMode && !readOnly && editorEngine !== 'tiptap' && <button type="button" className="dsh-knowledge-repo-engine" onClick={() => setPreferBundled(value => !value)}>{preferBundled ? '改用 CDN 版' : '改用内置版'}</button>}
           </div>
           {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
           {sourceMode || readOnly ? (

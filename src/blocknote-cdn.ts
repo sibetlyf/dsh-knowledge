@@ -20,6 +20,8 @@ export interface BlockNoteCdnHandle {
   /** Serialized Markdown of the current document, or undefined while loading. */
   getMarkdown(): string | undefined
   focus(): void
+  /** True when the mounted canvas accepts keyboard input. */
+  probeEditable(): boolean
   destroy(): void
 }
 
@@ -43,6 +45,15 @@ interface BlockNoteEditorLike {
   blocksToMarkdownLossy: (blocks?: unknown[]) => Promise<string>
   onChange: (callback: () => void) => () => void
   focus: () => void
+}
+
+/** Focus the canvas and report whether the browser put the caret inside it. */
+function probeEditable(host: HTMLElement): boolean {
+  const surface = host.querySelector<HTMLElement>('[contenteditable="true"]')
+  if (surface === null) return false
+  surface.focus()
+  const active = document.activeElement
+  return active !== null && (active === surface || surface.contains(active))
 }
 
 let modulesPromise: Promise<BlockNoteModules> | undefined
@@ -145,6 +156,7 @@ export async function mountBlockNoteCdn(options: BlockNoteCdnOptions): Promise<B
   return {
     getMarkdown: () => latest,
     focus: () => { options.host.querySelector<HTMLElement>('[contenteditable="true"]')?.focus() },
+    probeEditable: () => probeEditable(options.host),
     destroy: () => {
       try { root.unmount() } catch { /* already unmounted */ }
       options.host.replaceChildren()

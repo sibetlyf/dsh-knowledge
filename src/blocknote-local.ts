@@ -25,7 +25,18 @@ export interface BlockNoteLocalOptions {
 export interface BlockNoteLocalHandle {
   getMarkdown(): string | undefined
   focus(): void
+  /** True when the mounted canvas accepts keyboard input. */
+  probeEditable(): boolean
   destroy(): void
+}
+
+/** Focus the canvas and report whether the browser put the caret inside it. */
+function probeEditable(host: HTMLElement): boolean {
+  const surface = host.querySelector<HTMLElement>('[contenteditable="true"]')
+  if (surface === null) return false
+  surface.focus()
+  const active = document.activeElement
+  return active !== null && (active === surface || surface.contains(active))
 }
 
 const STYLE_ID = 'dsh-knowledge-blocknote-local-style'
@@ -97,6 +108,7 @@ export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promi
   return {
     getMarkdown: () => latest,
     focus: () => { container.querySelector<HTMLElement>('[contenteditable="true"]')?.focus() },
+    probeEditable: () => probeEditable(container),
     destroy: () => {
       try { root.unmount() } catch { /* already unmounted */ }
       container.remove()

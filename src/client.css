@@ -2051,4 +2051,8 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-blocknote-surface .bn-editor{padding-inline:0;background:transparent;color:var(--text);font:16px/1.6 var(--font-reading)}
 .dsh-knowledge-blocknote-surface .bn-container{background:transparent;color:var(--text)}
 .dsh-knowledge-blocknote-surface [contenteditable="true"]{min-height:100%;outline:none}
-.dsh-knowledge-repo-rich .drag-handle,.dsh-knowledge-blocknote-surface .bn-side-menu,.dsh-knowledge-blocknote-surface .bn-formatting-toolbar{z-index:30}
+.dsh-knowledge-repo-rich .drag-handle,.dsh-knowledge-blocknote-surface .bn-side-menu,.dsh-knowledge-blocknote-surface .bn-formatting-toolbar{z-index:30}/* 编辑器引擎状态与切换（CDN 版在个别网络下只能渲染不能输入时，可一键换内置版） */
+.dsh-knowledge-repo-format-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dsh-knowledge-repo-format-bar [data-editor-engine]{color:var(--text-muted);font-size:11.5px}
+.dsh-knowledge-repo-engine{border:1px solid var(--knowledge-border);background:transparent;color:var(--text-muted);border-radius:6px;cursor:pointer;font-size:11.5px;padding:2px 8px}
+.dsh-knowledge-repo-engine:hover{background:var(--surface-2);color:var(--text)}
