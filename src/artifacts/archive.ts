@@ -200,6 +200,7 @@ export class ArtifactArchiver {
   private readonly logger: ArtifactLogger
   private readonly now: () => Date
   private readonly records = new Map<string, ArtifactRecord>()
+  private readonly recognition = { total: 0, done: 0, failed: 0, skipped: 0, active: 0, lastText: '' }
   private readonly verifiedEntries = new Set<string>()
   private readonly mountedProjects = new Set<string>()
   private loading: Promise<void> | undefined
@@ -428,22 +429,15 @@ export class ArtifactArchiver {
     const blob = this.blobPath(sha256, input.extension)
     await this.writeBlob(blob, input.bytes)
     let content = extractArtifactContent(input.extension, input.bytes, this.options.maxContentChars)
-    const ocrMedia = input.extension === 'png' ? 'image/png'
-      : input.extension === 'jpg' || input.extension === 'jpeg' ? 'image/jpeg'
-        : input.extension === 'webp' ? 'image/webp'
-          : input.extension === 'gif' ? 'image/gif'
-            : undefined
-    // Parse first; OCR only when parsing produced nothing useful.
-    if (this.options.ocrImage !== undefined && content.text.trim().length === 0) {
-      const media = ocrMedia ?? (input.extension === 'pdf' ? 'application/pdf' : undefined)
-      if (media !== undefined) {
-        const recognised = await Promise.race([
-          this.options.ocrImage(input.bytes, media).catch(() => undefined),
-          new Promise<undefined>(resolve => { globalThis.setTimeout(() => resolve(undefined), this.options.ocrBudgetMs ?? 45_000) }),
-        ])
-        if (recognised !== undefined && recognised.trim().length > 0) content = { ...content, text: recognised.trim().slice(0, this.options.maxContentChars), note: 'OCR 识别' }
-      }
-    }
+    // Recognition runs in the background so an upload never waits for it.
+    const ocrMedia = content.text.trim().length === 0
+      ? (input.extension === 'png' ? 'image/png'
+        : input.extension === 'jpg' || input.extension === 'jpeg' ? 'image/jpeg'
+          : input.extension === 'webp' ? 'image/webp'
+            : input.extension === 'gif' ? 'image/gif'
+              : input.extension === 'pdf' ? 'application/pdf'
+                : undefined)
+      : undefined
     const paper = this.options.paperEnabled !== false && input.extension === 'pdf'
       ? extractPaperMetadata(content.text, input.display)
       : undefined
@@ -451,6 +445,9 @@ export class ArtifactArchiver {
       ? await this.ensureNamedBase(context.knowledgeBaseName.trim())
       : await this.ensureBase(paper !== undefined)
     const draft = this.buildDraft({ baseId, input, sha256, blob, content, ...paper === undefined ? {} : { paper }, context, projectId })
+    const recognition = ocrMedia !== undefined && this.options.ocrImage !== undefined
+      ? { entryId: '', bytes: input.bytes, media: ocrMedia, extension: input.extension }
+      : undefined
     let reuse = previous !== undefined && previous.knowledgeBaseId === baseId ? previous : undefined
     if (reuse === undefined && previous !== undefined && paper !== undefined) {
       // Migrate an earlier PDF artifact into the paper base instead of creating a
@@ -521,6 +518,7 @@ export class ArtifactArchiver {
         ...context.route === undefined ? {} : { route: context.route },
       })
     }
+    if (recognition !== undefined) this.queueRecognition({ ...recognition, entryId: entry.id })
     return item(action, entry.id, this.itemDetails(input, baseId, draft, paper))
   }
 
@@ -547,6 +545,44 @@ export class ArtifactArchiver {
     } catch (error) {
       this.logger.warn(`dsh-knowledge: 制品归档事件通知失败: ${message(error)}`)
     }
+  }
+
+
+  /** Background recognition: fill in the document body once the text is ready. */
+  private queueRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string }): void {
+    this.recognition.total += 1
+    void (async () => {
+      try {
+        const text = await Promise.race([
+          this.options.ocrImage!(job.bytes, job.media),
+          new Promise<undefined>(resolve => { globalThis.setTimeout(() => resolve(undefined), this.options.ocrBudgetMs ?? 120_000) }),
+        ])
+        if (text === undefined || text.trim().length === 0) {
+          this.recognition.skipped += 1
+          return
+        }
+        const entry = await this.options.provider.get(job.entryId)
+        if (entry === undefined) {
+          this.recognition.failed += 1
+          return
+        }
+        const body = entry.body.trim().length > 0
+          ? entry.body.trim() + '\n\n' + text.trim()
+          : text.trim()
+        await this.options.provider.update(entry.id, {
+          ...entry,
+          body: body.slice(0, this.options.maxContentChars),
+          tags: [...entry.tags, 'ocr'],
+        }, undefined, entry.version)
+        this.recognition.done += 1
+        this.recognition.lastText = text.slice(0, 200)
+      } catch {
+        this.recognition.failed += 1
+      } finally {
+        this.recognition.active -= 1
+      }
+    })()
+    this.recognition.active += 1
   }
 
   private async entryUsable(entryId: string): Promise<boolean> {
