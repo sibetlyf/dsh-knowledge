@@ -93,7 +93,7 @@ test('the copy uploads the original bytes and waits for the import task to finis
     fileState: async () => ({ viewerUrl: '/univer-viewer/?file=doc-key' }),
   }
   const copy = await openUniverOfficeCopy(service, {
-    workspace: root, sessionId: 'session-9', name: 'report.docx', bytes: new Uint8Array([7, 8, 9]),
+    workspace: root, sessionId: 'session-9', name: 'report.docx', bytes: new Uint8Array([0x50, 0x4b, 3, 4]),
   })
   t.after(() => rm(copy.directory, { recursive: true, force: true }))
   assert.equal(polls, 3, 'the importer polled until the task reported done')
@@ -102,7 +102,7 @@ test('the copy uploads the original bytes and waits for the import task to finis
     file: 'doc-key', sessionId: 'session-9', unit: 'doc-9', mode: 'embedded', scope: 'trunk', editable: 'true',
   })
   const upload = gateway.calls.find(call => call.url.includes('/stream/file/upload'))
-  assert.match(upload.url, /source=1&flate=false&size=3/u)
+  assert.match(upload.url, /source=1&flate=false&size=4/u)
   assert.equal(upload.headers['content-type']?.startsWith('multipart/form-data'), true)
   assert.equal(upload.body.includes('report.docx'), true)
   assert.equal((await readdir(root)).filter(name => name.startsWith('.knowledge-office-')).length, 1)
