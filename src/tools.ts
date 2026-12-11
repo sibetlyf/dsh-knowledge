@@ -40,6 +40,14 @@ const textOutput = {
   render: (_args: unknown, value: unknown) => [{ type: 'text', text: String(value) }],
 } as const
 
+/** Narrow view of the artifact archiver so this module stays free of storage imports. */
+export interface ArtifactArchiveLike {
+  ingest(
+    candidates: readonly { path?: string; source: 'presented' | 'file-tool' | 'reference'; description?: string }[],
+    context: { sessionId: string; cwd?: string; turn: number },
+  ): Promise<{ items?: readonly { action: string; path?: string; entryId?: string; reason?: string; knowledgeBaseId?: string; bytes?: number }[] }>
+}
+
 /** Register scoped retrieval tools and explicit knowledge-base management tools. */
 export function registerKnowledgeTools(
   ctx: RuntimeContextLike,
@@ -48,6 +56,7 @@ export function registerKnowledgeTools(
   noteCodec: KnowledgeNoteHandleCodec,
   readWorklog?: JournalRuntime['read'],
   calendar?: JournalRuntime['calendar'],
+  archive?: ArtifactArchiveLike,
 ): void {
   const operations = new Map<string, ToolDefinitionLike>()
   const register = (tool: ToolDefinitionLike): (() => void) => {
@@ -103,6 +112,7 @@ export function registerKnowledgeTools(
   register(wikiSearchTool(provider, 'knowledge_wiki_search'))
   register(wikiReadTool(provider, 'knowledge_wiki_read'))
   register(docLinkTool(provider))
+  if (archive !== undefined) register(artifactArchiveTool(archive))
   register(docRefreshTool(provider))
   register(officeQueryTool(provider))
   register(docReadTool(provider))
@@ -643,6 +653,46 @@ function skillRollbackTool(provider: KnowledgeProvider): ToolDefinitionLike {
       if (version === undefined) throw new Error('version is required')
       const result = await provider.rollbackSkill(name, version)
       return `已回滚：${result.name} → v${result.version}`
+    },
+  }
+}
+
+function artifactArchiveTool(archive: ArtifactArchiveLike): ToolDefinitionLike {
+  return {
+    name: 'knowledge_artifact_archive',
+    description: 'Archive a local file into the knowledge artifact store, including raw HTML snapshots. Stores the bytes plus an index record; re-archiving the same path updates the same artifact. Use for provenance files that should be kept verbatim next to a parsed knowledge document.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        path: { type: 'string', description: 'Absolute local file path.' },
+        title: { type: 'string', description: 'Optional description shown in the artifact browser.' },
+      },
+      required: ['path'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => false,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      const agent = requireAgent(exec)
+      const args = asRecord(raw)
+      const path = requireNonEmptyString(args.path, 'path', 4000)
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 200) : undefined
+      const summary = await archive.ingest(
+        [{ path, source: 'presented', ...(title === undefined ? {} : { description: title }) }],
+        { sessionId: agent.session.id, ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }), turn: 0 },
+      )
+      const item = summary.items?.[0]
+      if (item === undefined) throw new Error('归档没有返回结果')
+      if (item.action === 'failed') throw new Error(item.reason ?? '归档失败')
+      return JSON.stringify({
+        saved: item.action !== 'skipped',
+        action: item.action,
+        path: item.path ?? path,
+        ...(item.entryId === undefined ? {} : { entryId: item.entryId }),
+        ...(item.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: item.knowledgeBaseId }),
+        ...(item.bytes === undefined ? {} : { bytes: item.bytes }),
+        ...(item.reason === undefined ? {} : { reason: item.reason }),
+      })
     },
   }
 }

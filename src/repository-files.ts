@@ -1,4 +1,4 @@
-export const REPOSITORY_FILE_EXTENSIONS = ['md', 'markdown', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp'] as const
+export const REPOSITORY_FILE_EXTENSIONS = ['md', 'markdown', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp', 'html', 'htm'] as const
 
 const extensions = new Set<string>(REPOSITORY_FILE_EXTENSIONS)
 

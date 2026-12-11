@@ -685,7 +685,7 @@ export function KnowledgeNativeRepo({
     setCreating(false)
     setCreateError('')
     if (apiBase === undefined || !next.id.startsWith('artifact:') || next.title.trim().length === 0) return
-    void requestJson(apiBase, `documents?index=1&query=${encodeURIComponent(next.title)}&limit=5`, undefined)
+    void requestJson(apiBase, `documents?index=1&q=${encodeURIComponent(next.title)}&limit=5`, undefined)
       .then(value => {
         const match = normalizeDocumentPage(value).items.find(row => row.title === next.title)
         if (match === undefined) return
@@ -835,7 +835,7 @@ export function KnowledgeNativeRepo({
     const controller = new AbortController()
     setSearching(true)
     const timer = globalThis.setTimeout(() => {
-      void requestJson(apiBase, `documents?index=1&query=${encodeURIComponent(search.trim())}&limit=50`, controller.signal)
+      void requestJson(apiBase, `documents?index=1&q=${encodeURIComponent(search.trim())}&limit=50`, controller.signal)
         .then(value => {
           if (controller.signal.aborted) return
           setSearchHits(normalizeDocumentPage(value).items

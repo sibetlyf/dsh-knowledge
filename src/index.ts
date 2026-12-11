@@ -515,7 +515,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   }, (method,path,data,query,signal) => {
     if (!journalRuntime) throw connectionError(503, '工作日历服务尚未就绪')
     return journalRuntime.calendar(method,path,data,query,signal)
-  })
+  }, artifactArchiver)
   if (cloudSync !== undefined) runtime.on('agent/turn-stopping', () => cloudSync.scheduleSoon())
   if (artifactArchiver !== undefined) {
     const archive = artifactArchiver

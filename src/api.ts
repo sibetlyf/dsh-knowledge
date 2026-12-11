@@ -549,7 +549,11 @@ async function dispatch(
           : extension === 'webp' ? 'image/webp'
             : extension === 'gif' ? 'image/gif'
               : 'application/octet-stream'
-    return sendOpaqueFile(res, name, media, await readFile(source), false)
+    const direct = await readFile(source).catch(() => undefined)
+    if (direct !== undefined) return sendOpaqueFile(res, name, media, direct, false)
+    const archived = await archivedArtifactBytes(options.artifactsRoot, id)
+    if (archived === undefined) throw httpError(404, '源文件已不存在，归档副本也无法读取')
+    return sendOpaqueFile(res, archived.name, media, archived.bytes, false)
   }
   if (segments[0] === 'docs' && segments[2] === 'office-preview' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
@@ -558,7 +562,16 @@ async function dispatch(
     if (provider.linkedSourcePath === undefined) throw httpError(415, 'this document has no local Office source')
     const source = await provider.linkedSourcePath(id)
     if (source === undefined) throw httpError(404, 'this document has no linked local source')
-    const pdf = await renderOfficePdf(source, { cacheDir: options.officePreviewDir })
+    let target = source
+    const exists = await readFile(source).then(() => true, () => false)
+    if (!exists) {
+      const archived = await archivedArtifactBytes(options.artifactsRoot, id)
+      if (archived === undefined) throw httpError(404, '源文件已不存在，归档副本也无法读取')
+      const extension = extname(archived.name) || '.bin'
+      target = join(tmpdir(), `dsh-knowledge-archive-${id}${extension}`)
+      await writeFile(target, archived.bytes)
+    }
+    const pdf = await renderOfficePdf(target, { cacheDir: options.officePreviewDir })
     return sendOpaqueFile(res, `${id}.pdf`, 'application/pdf', await readFile(pdf), false)
   }
   if (segments[0] === 'git' && options.gitSync !== undefined) {
@@ -1209,7 +1222,9 @@ async function dispatch(
     if (method === 'GET' && segments.length === 1) {
       requirePermission(actor.permissions, 'read')
       const knowledgeBaseId = url.searchParams.get('knowledgeBaseId') ?? undefined
-      const query = url.searchParams.get('q') ?? undefined
+      // `q` is the documented parameter; `query` is accepted so an older client bundle
+      // cannot silently list the whole index when the user searches.
+      const query = url.searchParams.get('q') ?? url.searchParams.get('query') ?? undefined
       const group = url.searchParams.get('group') ?? undefined
       if (url.searchParams.get('index') === '1') {
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 1000) || 1000, 1), 2000)
@@ -1596,6 +1611,21 @@ export function assertKnowledgeBrowserRequest(req: IncomingMessage, client: 'man
     if (expectedHost === undefined || originHost.toLowerCase() !== expectedHost.toLowerCase()) {
       throw httpError(403, 'cross-origin knowledge request was rejected')
     }
+  }
+}
+
+
+/** Archived bytes for a document whose original path no longer exists. */
+async function archivedArtifactBytes(root: string | undefined, entryId: string): Promise<{ bytes: Buffer; name: string } | undefined> {
+  if (root === undefined) return undefined
+  try {
+    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as { artifacts?: Record<string, { entryId?: string; blob?: string; display?: string; path?: string }> }
+    const record = Object.values(index.artifacts ?? {}).find(item => item.entryId === entryId && typeof item.blob === 'string')
+    if (record?.blob === undefined) return undefined
+    const name = (record.display ?? record.path ?? entryId).split(/[\\/]/u).pop() ?? entryId
+    return { bytes: await readFile(join(root, record.blob)), name }
+  } catch {
+    return undefined
   }
 }
 
