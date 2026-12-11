@@ -582,11 +582,10 @@ export function KnowledgeNativeRepo({
         rememberDocuments(artifactRows)
         setBases(withCounts)
         setArtifacts(artifactRows)
-        setExpandedBases(current => {
-          if (current.length > 0) return current
+        setOpenBaseId(current => {
+          if (current !== undefined && withCounts.some(entry => entry.id === current)) return current
           const artifactBase = artifactRows.find(row => row.knowledgeBaseId.length > 0)?.knowledgeBaseId
-          const first = withCounts.find(entry => entry.id === artifactBase) ?? withCounts[0]
-          return first === undefined ? current : [first.id]
+          return (withCounts.find(entry => entry.id === artifactBase) ?? withCounts[0])?.id
         })
         // One real row so the center pane always starts with content; the rest loads per folder.
         const firstValue = await requestJson(apiBase, `documents?index=1&limit=1`, controller.signal).catch(() => undefined)
@@ -873,9 +872,7 @@ export function KnowledgeNativeRepo({
                     query={query}
                     reloadToken={reloadToken}
                     {...artifactsByBase.has(entry.id) ? { artifacts: artifactsByBase.get(entry.id) as RepoDocument[] } : {}}
-                    onToggle={() => setExpandedBases(current => current.includes(entry.id)
-                      ? current.filter(id => id !== entry.id)
-                      : [...current, entry.id])}
+                    onToggle={() => setOpenBaseId(current => current === entry.id ? undefined : entry.id)}
                     onOpen={row => selectDocument(toSelection(row))}
                     onLoaded={rememberDocuments}
                   />
