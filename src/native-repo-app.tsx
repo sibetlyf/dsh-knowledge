@@ -1170,7 +1170,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     return () => { globalThis.clearTimeout(autosaveTimer.current) }
   }, [draft, readOnly, savedBody, state, selection.id])
   const [editorEngine, setEditorEngine] = useState<'blocknote-cdn' | 'blocknote' | 'tiptap'>('blocknote-cdn')
-  const [preferBundled, setPreferBundled] = useState(false)
+  const [preferBundled, setPreferBundled] = useState(true)
   const loadIntoEditor = useRef<((markdown: string) => Promise<void>) | undefined>()
   const loadedDocument = useRef<string>()
   const saveRef = useRef(save)
