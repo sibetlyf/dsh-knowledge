@@ -624,7 +624,7 @@ export function KnowledgeNativeRepo({
   const [creating, setCreating] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [createError, setCreateError] = useState('')
-  const [ocrPanel, setOcrPanel] = useState(false)
+  const [configView, setConfigView] = useState(false)
   const [ocrBusy, setOcrBusy] = useState(false)
   const [ocrNotice, setOcrNotice] = useState('')
   const [ocrForm, setOcrForm] = useState<{ enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number }>()
@@ -1038,7 +1038,7 @@ export function KnowledgeNativeRepo({
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
           <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
-          <button type="button" className={ocrPanel ? 'is-active' : ''} onClick={() => { const next = !ocrPanel; setOcrPanel(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>◍ OCR</button>
+          <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>⚙ 配置</button>
           <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
           <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
         </nav>
@@ -1107,21 +1107,6 @@ export function KnowledgeNativeRepo({
           </form>
         )}
         {folderNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{folderNotice}</p>}
-        {ocrPanel && (
-          <form className="dsh-knowledge-repo-new-form" onSubmit={event => { event.preventDefault(); void saveOcr() }}>
-            <label className="dsh-knowledge-repo-ocr-row"><input type="checkbox" checked={ocrForm?.enabled ?? false} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, enabled: event.target.checked })} />启用 OCR（仅图片与扫描版 PDF；Office 始终走解析）</label>
-            <label className="dsh-knowledge-repo-ocr-row"><span>模型</span><input type="text" value={ocrForm?.model ?? ''} placeholder="deepseek-ai/DeepSeek-OCR" onChange={event => setOcrForm(current => current === undefined ? current : { ...current, model: event.target.value })} /></label>
-            <label className="dsh-knowledge-repo-ocr-row"><span>服务地址</span><input type="text" value={ocrForm?.baseUrl ?? ''} placeholder="https://api.siliconflow.cn/v1" onChange={event => setOcrForm(current => current === undefined ? current : { ...current, baseUrl: event.target.value })} /></label>
-            <label className="dsh-knowledge-repo-ocr-row"><span>API Key</span><input type="password" value={ocrForm?.apiKey ?? ''} placeholder={ocrForm?.apiKeySet ? '已保存，留空则不修改' : 'sk-...'} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, apiKey: event.target.value })} /></label>
-            <label className="dsh-knowledge-repo-ocr-row"><span>超时(ms)</span><input type="number" value={ocrForm?.timeoutMs ?? 120000} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, timeoutMs: Number(event.target.value) || 120000 })} /></label>
-            <label className="dsh-knowledge-repo-ocr-row"><span>单次最大页数</span><input type="number" value={ocrForm?.maxPages ?? 20} onChange={event => setOcrForm(current => current === undefined ? current : { ...current, maxPages: Number(event.target.value) || 20 })} /></label>
-            <div className="dsh-knowledge-repo-create-actions">
-              <button type="submit" disabled={ocrBusy || ocrForm === undefined}>{ocrBusy ? '保存中…' : '保存'}</button>
-              <button type="button" onClick={() => { setOcrPanel(false); setOcrNotice('') }}>关闭</button>
-            </div>
-            {ocrNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{ocrNotice}</p>}
-          </form>
-        )}
         <div className="dsh-knowledge-repo-search">
           <input
             ref={searchInput}
@@ -1202,9 +1187,20 @@ export function KnowledgeNativeRepo({
         onPointerDown={event => startColumnDrag(event, filesWidth, width => { setFilesWidth(width); storeWidth('dsh-knowledge.col-files', width) }, 'files')}
       />
       <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
-        {selection === undefined
-          ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
-          : <NativeDocumentPane apiBase={apiBase} selection={selection}
+        {configView
+          ? <RepoConfigPage
+              form={ocrForm}
+              busy={ocrBusy}
+              notice={ocrNotice}
+              onLoad={() => { if (ocrForm === undefined) void loadOcr() }}
+              onChange={next => setOcrForm(next)}
+              onSave={() => { void saveOcr() }}
+              onClose={() => setConfigView(false)}
+              baseName={base?.name}
+            />
+          : selection === undefined
+            ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
+            : <NativeDocumentPane apiBase={apiBase} selection={selection}
               enabled={enabled && apiBase !== undefined} baseName={base?.name} sessionId={sessionId}
               onToggleSidebar={() => setSidebarCollapsed(value => !value)}
               onDeleted={() => { setSelection(undefined); setReloadToken(value => value + 1) }} />}
@@ -1261,6 +1257,85 @@ interface NativeDocumentPaneProps {
  * Center column: text editor for Markdown/plain sources, read-only file
  * preview for binary sources, with explicit loading / conflict / error states.
  */
+
+interface RepoConfigPageProps {
+  form: { enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number } | undefined
+  busy: boolean
+  notice: string
+  onLoad: () => void
+  onChange: (next: { enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number }) => void
+  onSave: () => void
+  onClose: () => void
+  baseName?: string | undefined
+}
+
+/** Dedicated page: every uploaded file is processed by these rules. */
+function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName }: RepoConfigPageProps) {
+  useEffect(() => { onLoad() }, [])
+  const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
+    if (form === undefined) return
+    onChange({ ...form, ...next })
+  }
+  return (
+    <div className="dsh-knowledge-repo-config-page">
+      <header>
+        <div>
+          <h3>文件处理配置</h3>
+          <p>所有上传的文件都按这里的规则处理：能解析就解析，Office 永远走解析，只有图片与扫描版 PDF 才使用 OCR。</p>
+        </div>
+        <button type="button" onClick={onClose}>返回文件</button>
+      </header>
+      {form === undefined
+        ? <p className="dsh-knowledge-repo-hint" role="status">正在读取配置…</p>
+        : <form className="dsh-knowledge-repo-config-form" onSubmit={event => { event.preventDefault(); onSave() }}>
+          <section>
+            <h4>解析优先规则</h4>
+            <ul>
+              <li>Markdown / 文本：直接解析，不调用模型。</li>
+              <li>Office（docx / xlsx / pptx）：只解析，<b>永不送 OCR</b>。</li>
+              <li>PDF：先抽文本层；抽不到文字才逐页 OCR。</li>
+              <li>图片（png / jpg / webp / gif）：直接 OCR。</li>
+            </ul>
+          </section>
+          <section>
+            <h4>OCR</h4>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>启用 OCR</span>
+              <input type="checkbox" checked={form.enabled} onChange={event => patch({ enabled: event.target.checked })} />
+              <em>{form.enabled ? '已启用' : '已关闭（图片不入正文）'}</em>
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>模型</span>
+              <input type="text" value={form.model} placeholder="deepseek-ai/DeepSeek-OCR" onChange={event => patch({ model: event.target.value })} />
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>服务地址</span>
+              <input type="text" value={form.baseUrl} placeholder="https://api.siliconflow.cn/v1" onChange={event => patch({ baseUrl: event.target.value })} />
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>API Key</span>
+              <input type="password" value={form.apiKey} placeholder={form.apiKeySet ? '已保存，留空则不修改' : 'sk-...'} onChange={event => patch({ apiKey: event.target.value })} />
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>请求超时(ms)</span>
+              <input type="number" min={1000} value={form.timeoutMs} onChange={event => patch({ timeoutMs: Number(event.target.value) || 120000 })} />
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>单次最大页数</span>
+              <input type="number" min={1} value={form.maxPages} onChange={event => patch({ maxPages: Number(event.target.value) || 20 })} />
+              <em>PDF 并行识别的页数上限，0 表示不限。</em>
+            </label>
+          </section>
+          <footer>
+            <button type="submit" disabled={busy}>{busy ? '保存中…' : '保存配置'}</button>
+            <span className="dsh-knowledge-repo-config-target">生效范围：全部上传文件{baseName === undefined ? '' : ' · 当前知识库：' + baseName}</span>
+            {notice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{notice}</em>}
+          </footer>
+        </form>}
+    </div>
+  )
+}
+
 function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, onToggleSidebar, onDeleted }: NativeDocumentPaneProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
