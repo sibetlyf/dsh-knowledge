@@ -2152,4 +2152,11 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-review-actions{display:flex;gap:10px}
 .dsh-knowledge-repo-review-actions button{flex:0 0 auto;border:1px solid var(--knowledge-border);border-radius:8px;cursor:pointer;font-size:12.5px;padding:6px 14px}
 .dsh-knowledge-repo-review-actions button:first-child{background:var(--accent,#2f6fd0);border-color:var(--accent,#2f6fd0);color:#fff}
-.dsh-knowledge-repo-review-actions button:disabled{opacity:.55;cursor:default}
+.dsh-knowledge-repo-review-actions button:disabled{opacity:.55;cursor:default}/* 对话里的知识库回写卡片：每次修改后更醒目、更易读 */
+.dsh-knowledge-writeback-notice{border:1px solid var(--knowledge-border);border-radius:12px;padding:10px 12px;background:var(--knowledge-control);box-shadow:var(--knowledge-glass-shadow)}
+.dsh-knowledge-writeback-notice .dsh-knowledge-writeback-summary{font-size:12.5px}
+.dsh-knowledge-writeback-notice .dsh-knowledge-writeback-summary strong{color:var(--knowledge-text)}
+.dsh-knowledge-writeback-destinations li{background:var(--knowledge-surface,var(--surface));border:1px solid var(--knowledge-border);border-radius:999px;padding:3px 10px;gap:6px}
+.dsh-knowledge-writeback-destinations small{font-weight:600}
+.dsh-knowledge-writeback-destinations small[data-disposition="written"]{color:var(--knowledge-success)}
+.dsh-knowledge-writeback-destinations small[data-disposition="pending"],.dsh-knowledge-writeback-destinations small:not([data-disposition]){color:var(--knowledge-warn,#b98a1e)}
