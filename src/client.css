@@ -2216,4 +2216,10 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-config-target{font-size:11.5px;color:var(--text-muted)}
 .dsh-knowledge-repo-config-notice{font-style:normal;font-size:12px;color:var(--accent,#2f6fd0)}.dsh-knowledge-repo-upload-progress{display:flex;align-items:center;gap:8px;padding:8px 10px;margin:6px 8px;border:1px solid var(--knowledge-border);border-radius:8px;background:var(--knowledge-surface,var(--surface));font-size:12px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-knowledge-repo-spinner{width:13px;height:13px;border:2px solid var(--knowledge-border);border-top-color:var(--accent,#2f6fd0);border-radius:50%;animation:dsh-knowledge-spin .8s linear infinite;flex:none}
-@keyframes dsh-knowledge-spin{to{transform:rotate(360deg)}}
+@keyframes dsh-knowledge-spin{to{transform:rotate(360deg)}}/* 后台识别进度条 */
+.dsh-knowledge-repo-ocr-progress{display:flex;flex-direction:column;gap:5px;padding:8px 10px;margin:6px 8px;border:1px solid var(--knowledge-border);border-radius:8px;background:var(--knowledge-surface,var(--surface))}
+.dsh-knowledge-repo-ocr-progress-head{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-muted)}
+.dsh-knowledge-repo-ocr-progress-head em{margin-left:auto;font-style:normal;font-variant-numeric:tabular-nums}
+.dsh-knowledge-repo-ocr-bar{height:5px;border-radius:999px;background:var(--knowledge-border);overflow:hidden}
+.dsh-knowledge-repo-ocr-bar i{display:block;height:100%;background:var(--accent,#2f6fd0);transition:width .3s ease}
+.dsh-knowledge-repo-ocr-progress small{font-size:11px;color:#b53434}

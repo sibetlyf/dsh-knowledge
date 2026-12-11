@@ -949,6 +949,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           }),
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
+          ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
           tencentDocs,
           morning: morningBrief,
           knowledgeShares,

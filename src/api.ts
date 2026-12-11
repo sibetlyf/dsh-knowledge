@@ -74,6 +74,7 @@ export interface KnowledgeApiOptions {
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
   uploadDocument?: (input: { name: string; bytes: Uint8Array }) => Promise<unknown>
   uploadJobStatus?: (jobId: string) => unknown
+  archiveStatus?: () => unknown
   officePreviewDir?: string
   documentCleanup?: {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
@@ -346,6 +347,10 @@ async function dispatch(
 
   if (segments[0] === 'artifacts') {
     requirePermission(actor.permissions, 'read')
+    if (method === 'GET' && segments.length === 2 && segments[1] === 'status') {
+      if (options.archiveStatus === undefined) throw httpError(501, 'archive status is not configured')
+      return sendJson(res, 200, options.archiveStatus())
+    }
     const artifactsRoot = options.artifactsRoot
     if (artifactsRoot === undefined) throw httpError(501, 'artifacts are not configured')
     if (method === 'GET' && segments.length === 1) {

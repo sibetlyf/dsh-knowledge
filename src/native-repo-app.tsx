@@ -713,7 +713,35 @@ export function KnowledgeNativeRepo({
   const [creatingBusy, setCreatingBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadingName, setUploadingName] = useState('')
+  const [ocrProgress, setOcrProgress] = useState<{ active: number; total: number; done: number; failed: number; skipped: number }>()
   const uploadInput = useRef<HTMLInputElement | null>(null)
+  // Background recognition progress: polled while any OCR job is running.
+  useEffect(() => {
+    if (apiBase === undefined || !enabled) return undefined
+    const controller = new AbortController()
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined
+    const tick = async (): Promise<void> => {
+      const state = await requestJson(apiBase, 'artifacts/status', controller.signal)
+        .catch(() => undefined) as { recognition?: { active?: number; total?: number; done?: number; failed?: number; skipped?: number } } | undefined
+      if (controller.signal.aborted) return
+      const recognition = state?.recognition
+      if (recognition !== undefined && (recognition.active ?? 0) > 0) {
+        setOcrProgress({
+          active: recognition.active ?? 0,
+          total: recognition.total ?? 0,
+          done: recognition.done ?? 0,
+          failed: recognition.failed ?? 0,
+          skipped: recognition.skipped ?? 0,
+        })
+        setReloadToken(value => (value === 0 ? value : value))
+      } else {
+        setOcrProgress(undefined)
+      }
+      timer = globalThis.setTimeout(() => { void tick() }, 2000)
+    }
+    void tick()
+    return () => { controller.abort(); globalThis.clearTimeout(timer) }
+  }, [apiBase, enabled])
   const appliedTarget = useRef<string>()
   const titleCallback = useRef(onDocumentTitle)
   titleCallback.current = onDocumentTitle
@@ -1150,6 +1178,19 @@ export function KnowledgeNativeRepo({
         <div className="dsh-knowledge-repo-files-body">
           {indexState === 'loading' && <p className="dsh-knowledge-repo-hint" role="status">正在加载文档列表…</p>}
           {uploading && <div className="dsh-knowledge-repo-upload-progress" role="status"><span className="dsh-knowledge-repo-spinner" />正在上传并解析 {uploadingName}</div>}
+          {ocrProgress !== undefined && (
+            <div className="dsh-knowledge-repo-ocr-progress" role="status">
+              <div className="dsh-knowledge-repo-ocr-progress-head">
+                <span className="dsh-knowledge-repo-spinner" />
+                <span>后台识别中</span>
+                <em>{ocrProgress.done + ocrProgress.failed + ocrProgress.skipped}/{ocrProgress.total}</em>
+              </div>
+              <div className="dsh-knowledge-repo-ocr-bar" aria-hidden="true">
+                <i style={{ width: `${ocrProgress.total === 0 ? 0 : Math.round(((ocrProgress.done + ocrProgress.failed + ocrProgress.skipped) / ocrProgress.total) * 100)}%` }} />
+              </div>
+              {ocrProgress.failed > 0 && <small>{ocrProgress.failed} 个识别失败（不影响文件）</small>}
+            </div>
+          )}
           {indexState === 'error'
             ? <div className="dsh-knowledge-repo-error-block" role="alert">
               <p>{indexError}</p>
