@@ -514,7 +514,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
           <p className="dsh-knowledge-repo-session-hint">这里就是 DSH 的会话；消息会实时出现在这里。</p>
         )}
         {messages.map(message => (
-          <div key={message.id} className={`dsh-knowledge-repo-message is-${message.role}`}>
+          <div key={message.id} className={`dsh-knowledge-repo-message is-${message.role}${message.tools.length > 0 ? ' has-changes' : ''}`}>
             <span className="dsh-knowledge-repo-message-role" aria-hidden="true">{message.role === 'user' ? '你' : 'AI'}</span>
             <div className="dsh-knowledge-repo-message-main">
               {message.tools.length > 0 && (

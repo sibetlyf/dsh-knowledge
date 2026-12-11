@@ -2159,4 +2159,9 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-writeback-destinations li{background:var(--knowledge-surface,var(--surface));border:1px solid var(--knowledge-border);border-radius:999px;padding:3px 10px;gap:6px}
 .dsh-knowledge-writeback-destinations small{font-weight:600}
 .dsh-knowledge-writeback-destinations small[data-disposition="written"]{color:var(--knowledge-success)}
-.dsh-knowledge-writeback-destinations small[data-disposition="pending"],.dsh-knowledge-writeback-destinations small:not([data-disposition]){color:var(--knowledge-warn,#b98a1e)}
+.dsh-knowledge-writeback-destinations small[data-disposition="pending"],.dsh-knowledge-writeback-destinations small:not([data-disposition]){color:var(--knowledge-warn,#b98a1e)}/* 知识库对话里的修改卡片：带操作标签的助手消息画成卡片 */
+.dsh-knowledge-repo-message.has-changes{background:var(--knowledge-control,var(--surface));border:1px solid var(--knowledge-border);border-radius:10px;padding:8px 10px}
+.dsh-knowledge-repo-message.has-changes .dsh-knowledge-repo-message-main{min-width:0}
+.dsh-knowledge-repo-message-tools{margin-bottom:4px}
+.dsh-knowledge-repo-message-tools span{font-size:10.5px;background:var(--accent-soft,var(--surface-2));color:var(--accent,#2f6fd0);border-radius:5px;padding:1px 7px;font-weight:600}
+.dsh-knowledge-repo-message.has-changes .dsh-knowledge-repo-markdown{font-size:12.5px}
