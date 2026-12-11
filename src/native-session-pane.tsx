@@ -207,7 +207,10 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   const fileRef = useRef<NativeSessionFile | undefined>(file)
   fileRef.current = file
 
-  // The right column is a fresh DSH session, not the host conversation.
+  // The right column is a fresh DSH session, not the host conversation. Its id
+  // is remembered per workspace so leaving the knowledge workspace and coming
+  // back resumes the same conversation instead of starting over.
+  const sideSessionKey = `dsh-knowledge.side-session.${cwd ?? 'global'}`
   useEffect(() => {
     if (sessions === undefined) return undefined
     if (typeof sessions.create !== 'function') {
@@ -219,11 +222,28 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
     setBinding(undefined)
     setEntries(EMPTY_ENTRIES)
     setError('')
+    const remembered = (() => {
+      try { return globalThis.localStorage?.getItem(sideSessionKey) ?? undefined } catch { return undefined }
+    })()
+    const remember = (id: string): void => {
+      try { globalThis.localStorage?.setItem(sideSessionKey, id) } catch { /* private mode */ }
+    }
+    const resume = (): boolean => {
+      if (remembered === undefined || remembered.length === 0) return false
+      // A remembered session that no longer resolves falls back to a new one.
+      try {
+        sessions.retain?.(remembered, { source: SOURCE })
+      } catch { return false }
+      setActiveSessionId(remembered)
+      setCreating(false)
+      return true
+    }
+    if (resume()) return () => { cancelled = true }
     void sessions.create(cwd === undefined ? undefined : { cwd }).then(id => {
-      if (!cancelled) {
-        setActiveSessionId(id)
-        setCreating(false)
-      }
+      if (cancelled) return
+      remember(id)
+      setActiveSessionId(id)
+      setCreating(false)
     }).catch(failure => {
       if (cancelled) return
       setError(errorMessage(failure))
@@ -231,7 +251,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
       setActiveSessionId(sessionId)
     })
     return () => { cancelled = true }
-  }, [cwd, sessions, sessionId])
+  }, [cwd, sessions, sessionId, sideSessionKey])
 
   useEffect(() => {
     setBinding(undefined)
