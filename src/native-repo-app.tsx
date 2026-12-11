@@ -191,6 +191,7 @@ function normalizeArtifacts(value: unknown): RepoArtifact[] {
       ...(asText(record.path).trim() === '' ? {} : { path: asText(record.path).trim() }),
       ...(asText(record.sessionId).trim() === '' ? {} : { sessionId: asText(record.sessionId).trim() }),
       ...(asText(record.knowledgeBaseId).trim() === '' ? {} : { knowledgeBaseId: asText(record.knowledgeBaseId).trim() }),
+  ...(asText(record.entryId).trim() === '' ? {} : { entryId: asText(record.entryId).trim() }),
     })
   }
   return items
