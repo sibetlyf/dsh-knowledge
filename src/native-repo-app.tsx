@@ -506,7 +506,7 @@ export function KnowledgeNativeRepo({
   const [bases, setBases] = useState<KnowledgeBaseEntry[]>([])
   const [artifacts, setArtifacts] = useState<RepoDocument[]>([])
   const [recent, setRecent] = useState<RepoDocument[]>([])
-  const [expandedBases, setExpandedBases] = useState<readonly string[]>([])
+  const [openBaseId, setOpenBaseId] = useState<string>()
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [indexError, setIndexError] = useState('')
   const [search, setSearch] = useState('')
@@ -868,7 +868,7 @@ export function KnowledgeNativeRepo({
                     key={entry.id}
                     apiBase={apiBase as string}
                     base={entry}
-                    expanded={expandedBases.includes(entry.id)}
+                    expanded={openBaseId === entry.id}
                     selectedId={selection?.id}
                     query={query}
                     reloadToken={reloadToken}
