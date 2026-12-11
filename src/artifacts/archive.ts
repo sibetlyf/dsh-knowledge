@@ -100,6 +100,8 @@ export interface ArtifactIngestContext {
   sessionId: string
   cwd?: string
   turn: number
+  /** Optional per-batch target base name; created when missing. */
+  knowledgeBaseName?: string
   /** Session model route, used as a worklog generation fallback. */
   route?: { provider: string; model: string }
 }
@@ -425,7 +427,9 @@ export class ArtifactArchiver {
     const paper = this.options.paperEnabled !== false && input.extension === 'pdf'
       ? extractPaperMetadata(content.text, input.display)
       : undefined
-    const baseId = await this.ensureBase(paper !== undefined)
+    const baseId = context.knowledgeBaseName !== undefined && context.knowledgeBaseName.trim().length > 0
+      ? await this.ensureNamedBase(context.knowledgeBaseName.trim())
+      : await this.ensureBase(paper !== undefined)
     const draft = this.buildDraft({ baseId, input, sha256, blob, content, ...paper === undefined ? {} : { paper }, context, projectId })
     let reuse = previous !== undefined && previous.knowledgeBaseId === baseId ? previous : undefined
     if (reuse === undefined && previous !== undefined && paper !== undefined) {
@@ -557,6 +561,22 @@ export class ArtifactArchiver {
       if (current === undefined) throw error
       return await this.options.provider.update(current.id, draft, undefined, current.version)
     }
+  }
+
+  /** Resolve a per-batch target base by name, creating it when it does not exist. */
+  private async ensureNamedBase(name: string): Promise<string> {
+    const bases = await this.options.provider.listKnowledgeBases()
+    const active = bases.find(base => base.name === name && base.status === 'active')
+    if (active !== undefined) return active.id
+    if (bases.some(base => base.name === name)) throw new Error(`知识库「${name}」已归档，已停止自动归档`)
+    const created = await this.options.provider.createKnowledgeBase({
+      name,
+      description: '网页抓取的原始 HTML 与正文快照，由 dsh-defuddle 自动归档。',
+      defaultTags: ['web-clip', 'html'],
+      extractionInstructions: '',
+      writebackPolicy: 'conservative',
+    })
+    return created.id
   }
 
   private async ensureBase(paper = false): Promise<string> {

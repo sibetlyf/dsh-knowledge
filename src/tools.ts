@@ -44,7 +44,7 @@ const textOutput = {
 export interface ArtifactArchiveLike {
   ingest(
     candidates: readonly { path?: string; source: 'presented' | 'file-tool' | 'reference'; description?: string }[],
-    context: { sessionId: string; cwd?: string; turn: number },
+    context: { sessionId: string; cwd?: string; turn: number; knowledgeBaseName?: string },
   ): Promise<{ items?: readonly { action: string; path?: string; entryId?: string; reason?: string; knowledgeBaseId?: string; bytes?: number }[] }>
 }
 
@@ -667,6 +667,7 @@ function artifactArchiveTool(archive: ArtifactArchiveLike): ToolDefinitionLike {
       properties: {
         path: { type: 'string', description: 'Absolute local file path.' },
         title: { type: 'string', description: 'Optional description shown in the artifact browser.' },
+        knowledgeBaseName: { type: 'string', description: 'Archive into this knowledge base by name; created when missing. Omit for the default artifact base.' },
       },
       required: ['path'],
     },
@@ -677,9 +678,17 @@ function artifactArchiveTool(archive: ArtifactArchiveLike): ToolDefinitionLike {
       const args = asRecord(raw)
       const path = requireNonEmptyString(args.path, 'path', 4000)
       const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 200) : undefined
+      const knowledgeBaseName = typeof args.knowledgeBaseName === 'string' && args.knowledgeBaseName.trim()
+        ? args.knowledgeBaseName.trim().slice(0, 100)
+        : undefined
       const summary = await archive.ingest(
         [{ path, source: 'presented', ...(title === undefined ? {} : { description: title }) }],
-        { sessionId: agent.session.id, ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }), turn: 0 },
+        {
+          sessionId: agent.session.id,
+          ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }),
+          ...(knowledgeBaseName === undefined ? {} : { knowledgeBaseName }),
+          turn: 0,
+        },
       )
       const item = summary.items?.[0]
       if (item === undefined) throw new Error('归档没有返回结果')
