@@ -384,6 +384,12 @@ export class ArtifactArchiver {
     if (info === undefined || !info.isFile()) return skipped('不是可读文件')
     if (info.size > this.options.maxFileBytes) return skipped('超过单文件大小上限')
     const bytes = await readFile(absolute)
+    // An Office document is a ZIP container. A text body under an Office name
+    // means the source was still being written or was replaced later; archiving
+    // it would poison the artifact with bytes that can never be opened.
+    if (['docx', 'xlsx', 'pptx'].includes(extension) && (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b)) {
+      return skipped('Office 文件内容不是有效的 ZIP 容器，已跳过归档')
+    }
     return this.store({
       key,
       path: absolute,
