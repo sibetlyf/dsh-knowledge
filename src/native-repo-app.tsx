@@ -950,7 +950,8 @@ export function KnowledgeNativeRepo({
           ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
           : <NativeDocumentPane apiBase={apiBase} selection={selection}
               enabled={enabled && apiBase !== undefined} baseName={base?.name} sessionId={sessionId}
-              onToggleSidebar={() => setSidebarCollapsed(value => !value)} />}
+              onToggleSidebar={() => setSidebarCollapsed(value => !value)}
+              onDeleted={() => { setSelection(undefined); setReloadToken(value => value + 1) }} />}
       </section>
       <div
         className="dsh-knowledge-repo-splitter"
@@ -971,13 +972,14 @@ interface NativeDocumentPaneProps {
   baseName?: string | undefined
   sessionId?: string | undefined
   onToggleSidebar: () => void
+  onDeleted?: () => void
 }
 
 /**
  * Center column: text editor for Markdown/plain sources, read-only file
  * preview for binary sources, with explicit loading / conflict / error states.
  */
-function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, onToggleSidebar }: NativeDocumentPaneProps) {
+function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, onToggleSidebar, onDeleted }: NativeDocumentPaneProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   const [meta, setMeta] = useState<DocumentTextState>()
@@ -1186,6 +1188,27 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
 
   const dirty = state === 'ready' && draft !== savedBody
   const readOnly = meta?.editable === false
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const remove = async (): Promise<void> => {
+    if (apiBase === undefined || deleting) return
+    if (!confirmDelete) { setConfirmDelete(true); return }
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      const path = selection.artifactId !== undefined
+        ? `artifacts/${encodeURIComponent(selection.artifactId)}`
+        : `entries/${encodeURIComponent(selection.id)}`
+      await requestJson(apiBase, path, undefined, { method: 'DELETE' })
+      setConfirmDelete(false)
+      onDeleted?.()
+    } catch (failure) {
+      setDeleteError(errorMessage(failure))
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   const save = useCallback(async (): Promise<void> => {
     if (apiBase === undefined || !dirty || saveState === 'saving' || readOnly) return
@@ -1230,8 +1253,17 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       {baseName !== undefined && <><i>/</i><span>{baseName}</span></>}
       <i>/</i>
       <strong>{title}</strong>
+      <button
+        type="button"
+        className={`dsh-knowledge-repo-delete${confirmDelete ? ' is-armed' : ''}`}
+        disabled={deleting || apiBase === undefined}
+        title={confirmDelete ? '再次点击确认删除' : '删除这个文件'}
+        onClick={() => { void remove() }}
+        onBlur={() => setConfirmDelete(false)}
+      >{deleting ? '删除中…' : confirmDelete ? '确认删除' : '删除'}</button>
     </nav>
   )
+  const deleteNotice = deleteError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{deleteError}</p>
   const fileUrl = apiBase === undefined
     ? undefined
     : selection.artifactUrl === undefined
@@ -1337,6 +1369,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
         {breadcrumb}
+        {deleteNotice}
         <header className="dsh-knowledge-repo-document-head">
           <div>
             <h3>{title}</h3>
@@ -1378,6 +1411,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   return (
     <div className="dsh-knowledge-repo-editor" data-repo-editor="text">
       {breadcrumb}
+        {deleteNotice}
       <header className="dsh-knowledge-repo-document-head">
         <div>
           <h3>{title}</h3>
