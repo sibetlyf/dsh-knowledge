@@ -334,6 +334,7 @@ interface TeamBaseGroupProps {
   /** Present when the base archives bytes: its manifest replaces the document page. */
   artifacts?: readonly RepoDocument[]
   onMenu?: (document: RepoDocument, event: React.MouseEvent) => void
+  onMenuBase?: (event: React.MouseEvent) => void
   onToggle: () => void
   onOpen: (document: RepoDocument) => void
   onLoaded: (rows: readonly RepoDocument[]) => void
@@ -768,8 +769,16 @@ export function KnowledgeNativeRepo({
   }, [createTargetBase, newTitle, selectDocument])
 
   const createMarkdown = useCallback(async (): Promise<void> => {
-    const title = newTitle.trim()
-    if (title.length === 0 || title.length > TITLE_LIMIT || apiBase === undefined || creatingBusy) return
+    const typed = newTitle.trim()
+    if (typed.length === 0 || apiBase === undefined || creatingBusy) return
+    // Only renderable text formats are allowed here; the name is always stored as Markdown.
+    const typedExtension = /\.([A-Za-z0-9]{1,8})$/u.exec(typed)?.[1]?.toLowerCase()
+    if (typedExtension !== undefined && !['md', 'markdown', 'txt'].includes(typedExtension)) {
+      setCreateError('只能新建可渲染的文档（.md / .markdown / .txt）')
+      return
+    }
+    const title = typedExtension === undefined ? typed : typed.slice(0, -(typedExtension.length + 1)).trim()
+    if (title.length === 0 || title.length > TITLE_LIMIT) { setCreateError(`文件名称需要 1-${TITLE_LIMIT} 个字符`); return }
     if (createGroup.trim().length === 0) { setCreateError('请选择要保存的分组'); return }
     setCreatingBusy(true)
     setCreateError('')
