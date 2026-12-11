@@ -998,10 +998,11 @@ export function KnowledgeNativeRepo({
           />
         </header>
         <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
+          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
           <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
-          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope('recent')}>◷ 最近</button>
-          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope('artifacts')}>▱ 本地产物</button>
+          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
+          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
         </nav>
         {creating && (
           <form
