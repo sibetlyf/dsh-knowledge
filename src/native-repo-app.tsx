@@ -374,7 +374,7 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
   const fetched = useRef<string>()
 
   useEffect(() => {
-    if (artifacts !== undefined || !expanded) return undefined
+    if (!expanded) return undefined
     if (fetched.current === `${reloadToken}:${attempt}`) return undefined
     const controller = new AbortController()
     fetched.current = `${reloadToken}:${attempt}`
@@ -398,7 +398,18 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
     return () => { controller.abort() }
   }, [apiBase, artifacts, attempt, base.id, expanded, reloadToken])
 
-  const source = artifacts ?? rows
+  // Archived rows and knowledge documents are merged: a base can hold both, and
+  // the artifact manifest alone is not a complete listing.
+  const source = useMemo(() => {
+    const seen = new Set<string>()
+    const merged: RepoDocument[] = []
+    for (const row of [...(artifacts ?? []), ...rows]) {
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      merged.push(row)
+    }
+    return merged
+  }, [artifacts, rows])
   const visible = useMemo(() => source.filter(row => matchesQuery(row, query)), [source, query])
   return (
     <section className="dsh-knowledge-repo-group dsh-knowledge-repo-base-group">
