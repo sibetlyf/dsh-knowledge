@@ -10,7 +10,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
-import { recognizeDocument } from './artifacts/ocr.js'
+import { recognizeDocument, recognizePdf } from './artifacts/ocr.js'
 import { scanFolder } from './artifacts/folder-import.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
@@ -288,12 +288,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         }),
         ...(resolved.ocrEnabled && resolved.ocrApiKey !== undefined
           ? {
-            ocrImage: (bytes: Buffer, mediaType: string) => recognizeDocument(bytes, mediaType, {
-              baseUrl: resolved.ocrBaseUrl,
-              apiKey: resolved.ocrApiKey as string,
-              model: resolved.ocrModel,
-              timeoutMs: resolved.ocrTimeoutMs,
-            }),
+            ocrImage: async (bytes: Buffer, mediaType: string) => {
+              const options = {
+                baseUrl: resolved.ocrBaseUrl,
+                apiKey: resolved.ocrApiKey as string,
+                model: resolved.ocrModel,
+                timeoutMs: resolved.ocrTimeoutMs,
+              }
+              return mediaType === 'application/pdf'
+                ? recognizePdf(bytes, options)
+                : recognizeDocument(bytes, mediaType, options)
+            },
           }
           : {}),
         logger: runtime.logger,
