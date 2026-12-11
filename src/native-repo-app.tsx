@@ -943,6 +943,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const editorHost = useRef<HTMLDivElement | null>(null)
   const [sourceMode, setSourceMode] = useState(false)
   const [editorError, setEditorError] = useState('')
+  const [editorUnavailable, setEditorUnavailable] = useState(false)
   const [univerUrl, setUniverUrl] = useState<string>()
   const [univerError, setUniverError] = useState('')
   const [officePdfUrl, setOfficePdfUrl] = useState<string>()
@@ -1348,7 +1349,15 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             {!sourceMode && !readOnly && editorEngine !== 'tiptap' && <button type="button" className="dsh-knowledge-repo-engine" onClick={() => setPreferBundled(value => !value)}>{preferBundled ? '改用 CDN 版' : '改用内置版'}</button>}
           </div>
           {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
-          {readOnly ? (
+          {editorUnavailable && !sourceMode ? (
+                      <>
+                        <p className="dsh-knowledge-repo-editor-notice" role="status">
+                          编辑器不可用，已使用只读渲染。
+                          <button type="button" onClick={() => { setSourceMode(true); setEditorUnavailable(false) }}>可切换到源码模式</button>
+                        </p>
+                        <div className="dsh-knowledge-repo-markdown dsh-knowledge-repo-readonly" dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(draft) }} />
+                      </>
+                    ) : readOnly ? (
                       <div className="dsh-knowledge-repo-markdown dsh-knowledge-repo-readonly" dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(draft) }} />
                     ) : sourceMode ? (
                       <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} body`}
