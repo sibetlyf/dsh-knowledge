@@ -73,6 +73,7 @@ export interface KnowledgeApiOptions {
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
   uploadDocument?: (input: { name: string; bytes: Uint8Array }) => Promise<unknown>
+  uploadJobStatus?: (jobId: string) => unknown
   officePreviewDir?: string
   documentCleanup?: {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
@@ -621,6 +622,13 @@ async function dispatch(
     const bytes = await readBinary(req, 64 * 1024 * 1024)
     if (bytes.byteLength === 0) throw httpError(400, 'empty file')
     return sendJson(res, 201, await options.uploadDocument({ name, bytes }))
+  }
+  if (segments[0] === 'documents' && segments[1] === 'upload' && segments.length === 3 && segments[2] !== undefined && method === 'GET') {
+    requirePermission(actor.permissions, 'read')
+    if (options.uploadJobStatus === undefined) throw httpError(501, 'upload status is not configured')
+    const job = options.uploadJobStatus(segments[2])
+    if (job === undefined) throw httpError(404, 'upload job was not found')
+    return sendJson(res, 200, job)
   }
   if (segments[0] === 'docs') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')

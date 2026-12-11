@@ -286,6 +286,28 @@ function toSelection(document: RepoDocument): Selection {
   }
 }
 
+/** Poll one background upload job; OCR runs after it and never fails the job. */
+async function waitForUpload(
+  apiBase: string,
+  jobId: string,
+  fileName: string,
+  report: (message: string) => void,
+): Promise<void> {
+  const deadline = Date.now() + 10 * 60_000
+  while (Date.now() < deadline) {
+    await new Promise(resolve => globalThis.setTimeout(resolve, 900))
+    const state = await requestJson(apiBase, `documents/upload/${encodeURIComponent(jobId)}`, undefined)
+      .catch(() => undefined) as { status?: string; error?: string } | undefined
+    if (state === undefined) continue
+    if (state.status === 'completed') return
+    if (state.status === 'failed') {
+      throw new Error(`${fileName} 已上传，但解析失败：${state.error ?? '未知原因'}`)
+    }
+    report(`${fileName} · ${state.status === 'processing' ? '解析中…' : '排队中…'}`)
+  }
+  throw new Error(`${fileName} 解析超时，文件已保存，稍后可在列表里查看`)
+}
+
 function matchesQuery(document: RepoDocument, query: string): boolean {
   if (query.length === 0) return true
   return `${document.title}\n${document.relPath}`.toLowerCase().includes(query)
@@ -927,6 +949,9 @@ export function KnowledgeNativeRepo({
           const payload = await response.json().catch(() => ({})) as { error?: unknown }
           throw new Error(typeof payload.error === 'string' ? payload.error : `上传失败（HTTP ${response.status}）`)
         }
+        const accepted = await response.json().catch(() => ({})) as { jobId?: unknown }
+        const jobId = asText((accepted as Record<string, unknown>).jobId)
+        if (jobId.length > 0) await waitForUpload(apiBase, jobId, file.name, next => setUploadingName(next))
       }
       refresh()
       setIndexState('ready')

@@ -67,6 +67,8 @@ export const name = 'dsh-knowledge'
 export const inject = ['llm', 'tools']
 
 /** Mount storage, hybrid retrieval, extraction, and the optional authenticated HTTP API. */
+const uploadJobs = new Map<string, { status: 'queued' | 'processing' | 'completed' | 'failed'; name: string; progress: number; result?: unknown; error?: string }>()
+
 export function apply(ctx: Context, config: KnowledgeConfig): void {
   const runtime = ctx as unknown as RuntimeContextLike
   const overridesPath = configOverridesPath(config)
@@ -916,27 +918,34 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               const root = join(dirname(resolved.databasePath!), 'uploads')
               await mkdir(root, { recursive: true })
               const safe = input.name.replace(/[\\/:*?"<>|]/gu, '_')
-              const path = join(root, safe)
+              const path = join(root, randomBytes(12).toString('hex') + '-' + safe)
               await writeFile(path, Buffer.from(input.bytes))
-              if (artifactArchiver !== undefined) {
-                const summary = await artifactArchiver.ingest([{ path, source: 'upload' }], {
-                  sessionId: 'manual-upload',
-                  turn: Date.now(),
-                })
-                const item = summary.items[0]
-                if (item === undefined || item.action === 'failed' || item.action === 'skipped') {
-                  throw new Error(item?.reason ?? '文件已上传，但归档失败')
-                }
-                return {
-                  ...(item.entryId === undefined ? {} : { entryId: item.entryId }),
-                  title: item.display,
-                  storageMode: 'artifact',
-                  path,
-                  action: item.action,
-                }
-              }
-              return managementProvider.linkSource({ path, group: '会话附件' })
+              const jobId = randomBytes(12).toString('hex')
+              uploadJobs.set(jobId, { status: 'queued', name: input.name, progress: 0 })
+              setImmediate(() => {
+                void (async () => {
+                  const job = uploadJobs.get(jobId)
+                  if (job === undefined) return
+                  job.status = 'processing'
+                  try {
+                    if (artifactArchiver !== undefined) {
+                      const summary = await artifactArchiver.ingest([{ path, source: 'upload' }], { sessionId: 'manual-upload', turn: Date.now() })
+                      const item = summary.items[0]
+                      if (item === undefined || item.action === 'failed' || item.action === 'skipped') throw new Error(item?.reason ?? '归档失败')
+                      job.result = { ...(item.entryId === undefined ? {} : { entryId: item.entryId }), title: item.display, action: item.action }
+                    } else {
+                      job.result = await managementProvider.linkSource({ path, group: '会话附件' })
+                    }
+                    job.status = 'completed'
+                  } catch (error) {
+                    job.status = 'failed'
+                    job.error = error instanceof Error ? error.message : String(error)
+                  }
+                })()
+              })
+              return { jobId, status: 'queued' }
             },
+            uploadJobStatus: (jobId: string) => uploadJobs.get(jobId),
           }),
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
