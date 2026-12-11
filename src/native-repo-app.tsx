@@ -727,6 +727,25 @@ export function KnowledgeNativeRepo({
 
   /** A new note joins the folder the user is currently looking at. */
   const createTargetBase = selection?.knowledgeBaseId ?? bases[0]?.id
+  const [createBaseId, setCreateBaseId] = useState<string>()
+  const [createGroup, setCreateGroup] = useState('')
+  const [createGroups, setCreateGroups] = useState<readonly string[]>([])
+  const draftBase = createBaseId ?? createTargetBase
+  const draftBaseName = bases.find(entry => entry.id === draftBase)?.name ?? '当前知识库'
+
+  useEffect(() => {
+    if (apiBase === undefined || !creating || draftBase === undefined) return undefined
+    const controller = new AbortController()
+    void requestJson(apiBase, `documents?index=1&knowledgeBaseId=${encodeURIComponent(draftBase)}&limit=200`, controller.signal)
+      .then(value => {
+        if (controller.signal.aborted) return
+        const groups = [...new Set(normalizeDocumentPage(value).items.map(row => row.group?.trim() ?? '').filter(name => name.length > 0))].sort()
+        setCreateGroups(groups)
+        setCreateGroup(current => current.length > 0 && groups.includes(current) ? current : groups[0] ?? '')
+      })
+      .catch(() => { if (!controller.signal.aborted) { setCreateGroups([]); setCreateGroup('') } })
+    return () => { controller.abort() }
+  }, [apiBase, creating, draftBase])
 
   const reloadListThen = useCallback(async (selectId: string): Promise<void> => {
     // The projection of a freshly created entry is written before POST entries
@@ -744,6 +763,7 @@ export function KnowledgeNativeRepo({
   const createMarkdown = useCallback(async (): Promise<void> => {
     const title = newTitle.trim()
     if (title.length === 0 || title.length > TITLE_LIMIT || apiBase === undefined || creatingBusy) return
+    if (createGroup.trim().length === 0) { setCreateError('请选择要保存的分组'); return }
     setCreatingBusy(true)
     setCreateError('')
     try {
@@ -751,7 +771,8 @@ export function KnowledgeNativeRepo({
         method: 'POST',
         body: {
           draft: {
-            ...(createTargetBase === undefined ? {} : { knowledgeBaseId: createTargetBase }),
+            ...(draftBase === undefined ? {} : { knowledgeBaseId: draftBase }),
+            group: createGroup.trim(),
             title,
             body: `# ${title}\n`,
             type: 'fact',
@@ -914,15 +935,35 @@ export function KnowledgeNativeRepo({
             <input
               type="text"
               aria-label="新 Markdown 标题"
-              placeholder="标题，例如：发布流程"
+              placeholder="文件名称，例如：发布流程"
               value={newTitle}
               maxLength={TITLE_LIMIT}
               disabled={creatingBusy}
               onChange={event => setNewTitle(event.target.value)}
               autoFocus
             />
-            <button type="submit" disabled={creatingBusy || newTitle.trim().length === 0}>{creatingBusy ? '创建中…' : '创建'}</button>
-            <button type="button" disabled={creatingBusy} onClick={() => { setCreating(false); setNewTitle(''); setCreateError('') }}>取消</button>
+            <div className="dsh-knowledge-repo-target">
+              <label>
+                <span>知识库</span>
+                <select value={draftBase ?? ''} disabled={creatingBusy} onChange={event => setCreateBaseId(event.target.value)}>
+                  {bases.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                </select>
+              </label>
+              <label>
+                <span>分组</span>
+                <select value={createGroup} disabled={creatingBusy || createGroups.length === 0} onChange={event => setCreateGroup(event.target.value)}>
+                  {createGroups.length === 0 && <option value="">该知识库还没有分组</option>}
+                  {createGroups.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label>
+            </div>
+            <p className="dsh-knowledge-repo-create-preview" role="status">
+              将保存为「{draftBaseName}」/「{createGroup || '未选择分组'}」下的 <b>{newTitle.trim().length === 0 ? '未命名' : newTitle.trim()}.md</b>
+            </p>
+            <div className="dsh-knowledge-repo-create-actions">
+              <button type="submit" disabled={creatingBusy || newTitle.trim().length === 0 || createGroup.length === 0}>{creatingBusy ? '创建中…' : '创建'}</button>
+              <button type="button" disabled={creatingBusy} onClick={() => { setCreating(false); setNewTitle(''); setCreateError('') }}>取消</button>
+            </div>
             {createError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{createError}</p>}
           </form>
         )}
