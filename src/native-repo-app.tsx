@@ -311,13 +311,13 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
   const [rows, setRows] = useState<readonly RepoDocument[]>([])
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const loadedToken = useRef<number>()
+  const fetched = useRef<string>()
 
   useEffect(() => {
     if (artifacts !== undefined || !expanded) return undefined
-    if (loadedToken.current === reloadToken && state !== 'idle') return undefined
+    if (fetched.current === `${reloadToken}:${attempt}`) return undefined
     const controller = new AbortController()
-    loadedToken.current = reloadToken
+    fetched.current = `${reloadToken}:${attempt}`
     setState('loading')
     setError('')
     void requestJson(apiBase, `documents?index=1&knowledgeBaseId=${encodeURIComponent(base.id)}&limit=${DOCUMENT_PAGE_LIMIT}`, controller.signal)
@@ -336,7 +336,7 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
         setState('error')
       })
     return () => { controller.abort() }
-  }, [apiBase, artifacts, attempt, base.id, expanded, onLoaded, reloadToken, state])
+  }, [apiBase, artifacts, attempt, base.id, expanded, reloadToken])
 
   const source = artifacts ?? rows
   const visible = useMemo(() => source.filter(row => matchesQuery(row, query)), [source, query])
@@ -358,7 +358,7 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
           {state === 'error' && (
             <div className="dsh-knowledge-repo-error-block" role="alert">
               <p>{error}</p>
-              <button type="button" onClick={() => { setState('idle'); setAttempt(value => value + 1) }}>重试</button>
+              <button type="button" onClick={() => setAttempt(value => value + 1)}>重试</button>
             </div>
           )}
           {visible.length > 0
