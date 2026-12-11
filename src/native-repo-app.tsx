@@ -1379,28 +1379,38 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       </header>
       {reviewOpen && pendingChanges.length > 0 && (
         <section className="dsh-knowledge-repo-review-panel" aria-label="待确认的文档修改">
-          {pendingChanges.map(change => (
+          {pendingChanges.map(change => {
+            const diff = diffLines(draft, change.body)
+            const added = diff.filter(row => row.type === 'add').map(row => row.text)
+            const removed = diff.filter(row => row.type === 'remove').map(row => row.text)
+            return (
             <article key={change.id} className="dsh-knowledge-repo-review-item">
               <header>
                 <strong>{change.title}</strong>
-                {change.reason !== undefined && <span>{change.reason}</span>}
+                {change.reason !== undefined && <span className="dsh-knowledge-repo-review-reason">{change.reason}</span>}
               </header>
-              {change.body.length > 0 && (
-              <div className="dsh-knowledge-repo-review-diff">
-                {diffLines(draft, change.body).map((row, index) => (
-                  <div key={index} className={`is-${row.type}`}>
-                    <span className="dsh-knowledge-repo-review-marker">{row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' '}</span>
-                    <span>{row.text}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+              <p className="dsh-knowledge-repo-review-summary">
+                本次修改：<b>{added.length}</b> 处新增，<b>{removed.length}</b> 处删除。
+              </p>
+              {added.length > 0 && (
+                <div className="dsh-knowledge-repo-review-group is-add">
+                  <span className="dsh-knowledge-repo-review-group-title">新增内容</span>
+                  {added.map((line, index) => <p key={index}>{line}</p>)}
+                </div>
+              )}
+              {removed.length > 0 && (
+                <div className="dsh-knowledge-repo-review-group is-remove">
+                  <span className="dsh-knowledge-repo-review-group-title">删除内容</span>
+                  {removed.map((line, index) => <p key={index}>{line}</p>)}
+                </div>
+              )}
               <div className="dsh-knowledge-repo-review-actions">
-                <button type="button" disabled={reviewBusy} onClick={() => { void reviewCandidate(change.id, 'approve') }}>通过并写入</button>
+                <button type="button" disabled={reviewBusy} onClick={() => { void reviewCandidate(change.id, 'approve') }}>通过并保存</button>
                 <button type="button" disabled={reviewBusy} onClick={() => { void reviewCandidate(change.id, 'reject') }}>驳回</button>
               </div>
             </article>
-          ))}
+            )
+          })}
           {reviewError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{reviewError}</p>}
         </section>
       )}
