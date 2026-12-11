@@ -781,7 +781,13 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             if (workspace === undefined) throw Object.assign(new Error('当前 DSH 会话没有可用工作区'), { status: 409 })
             pruneOfficeCopies()
             if (officeCopies.size >= 8) throw Object.assign(new Error('同时打开的 Office 编辑副本过多，请先保存或重新打开'), { status: 409 })
-            const copy = await openUniverOfficeCopy(service, { ...input, workspace })
+            let copy: Awaited<ReturnType<typeof openUniverOfficeCopy>>
+            try {
+              copy = await openUniverOfficeCopy(service, { ...input, workspace })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error)
+              throw Object.assign(new Error(message), { status: 422, code: 'HTTP_422' })
+            }
             const handleId = randomBytes(12).toString('hex')
             officeCopies.set(handleId, {
               directory: copy.directory,
