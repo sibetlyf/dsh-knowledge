@@ -592,6 +592,33 @@ export function KnowledgeNativeRepo({
   const [creating, setCreating] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [createError, setCreateError] = useState('')
+  const [folderForm, setFolderForm] = useState(false)
+  const [folderPath, setFolderPath] = useState('')
+  const [importingFolder, setImportingFolder] = useState(false)
+  const [folderNotice, setFolderNotice] = useState('')
+  const [folderError, setFolderError] = useState('')
+  const importFolderAsBase = async (): Promise<void> => {
+    const path = folderPath.trim()
+    if (apiBase === undefined || path.length === 0 || importingFolder) return
+    setImportingFolder(true)
+    setFolderError('')
+    setFolderNotice('')
+    try {
+      const result = await requestJson(apiBase, 'folders/import-as-base', undefined, { method: 'POST', body: { path } })
+      const record = result !== null && typeof result === 'object' ? result as Record<string, unknown> : {}
+      const name = asText(record.name)
+      const imported = asCount(record.imported)
+      const skipped = asCount(record.skipped)
+      setFolderNotice('已创建知识库「' + name + '」：导入 ' + imported + ' 篇，跳过 ' + skipped + ' 个非文本文件')
+      setFolderPath('')
+      setFolderForm(false)
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      setFolderError(errorMessage(failure))
+    } finally {
+      setImportingFolder(false)
+    }
+  }
   const [creatingBusy, setCreatingBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
   const uploadInput = useRef<HTMLInputElement | null>(null)
@@ -940,6 +967,7 @@ export function KnowledgeNativeRepo({
         </header>
         <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
+          <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
           <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope('recent')}>◷ 最近</button>
           <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope('artifacts')}>▱ 本地产物</button>
         </nav>
@@ -983,6 +1011,31 @@ export function KnowledgeNativeRepo({
             {createError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{createError}</p>}
           </form>
         )}
+        {folderForm && (
+          <form
+            className="dsh-knowledge-repo-new-form"
+            onSubmit={event => { event.preventDefault(); void importFolderAsBase() }}
+          >
+            <input
+              type="text"
+              aria-label="文件夹路径"
+              placeholder="C:\\Users\\me\\项目文档（作为新知识库）"
+              value={folderPath}
+              disabled={importingFolder}
+              onChange={event => setFolderPath(event.target.value)}
+              autoFocus
+            />
+            <p className="dsh-knowledge-repo-create-preview" role="status">
+              将新建一个知识库，把文件夹内的 .md / .markdown / .txt 各导入为一篇文档；PDF 与 Office 文件会被跳过。
+            </p>
+            <div className="dsh-knowledge-repo-create-actions">
+              <button type="submit" disabled={importingFolder || folderPath.trim().length === 0}>{importingFolder ? '导入中…' : '导入为知识库'}</button>
+              <button type="button" disabled={importingFolder} onClick={() => { setFolderForm(false); setFolderPath(''); setFolderError('') }}>取消</button>
+            </div>
+            {folderError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{folderError}</p>}
+          </form>
+        )}
+        {folderNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{folderNotice}</p>}
         <div className="dsh-knowledge-repo-search">
           <input
             ref={searchInput}
