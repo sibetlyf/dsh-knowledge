@@ -690,6 +690,7 @@ export function KnowledgeNativeRepo({
   }
   const [creatingBusy, setCreatingBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [uploadingName, setUploadingName] = useState('')
   const uploadInput = useRef<HTMLInputElement | null>(null)
   const appliedTarget = useRef<string>()
   const titleCallback = useRef(onDocumentTitle)
@@ -908,9 +909,11 @@ export function KnowledgeNativeRepo({
   const uploadFiles = useCallback(async (files: FileList | null): Promise<void> => {
     if (files === null || files.length === 0 || apiBase === undefined || uploading) return
     setUploading(true)
+    setUploadingName('')
     setIndexError('')
     try {
       for (const file of Array.from(files)) {
+        setUploadingName(file.name)
         if (!isAllowedRepoFile(file.name)) {
           throw new Error(`只接收 md / PDF / Office 文件：${file.name}`)
         }
@@ -926,6 +929,8 @@ export function KnowledgeNativeRepo({
         }
       }
       refresh()
+      setIndexState('ready')
+      setIndexError('')
     } catch (failure) {
       setIndexError(errorMessage(failure))
       setIndexState('error')
@@ -1118,6 +1123,8 @@ export function KnowledgeNativeRepo({
           />
         </div>
         <div className="dsh-knowledge-repo-files-body">
+          {indexState === 'loading' && <p className="dsh-knowledge-repo-hint" role="status">正在加载文档列表…</p>}
+          {uploading && <div className="dsh-knowledge-repo-upload-progress" role="status"><span className="dsh-knowledge-repo-spinner" />正在上传并解析 {uploadingName}</div>}
           {indexState === 'error'
             ? <div className="dsh-knowledge-repo-error-block" role="alert">
               <p>{indexError}</p>
@@ -1131,7 +1138,7 @@ export function KnowledgeNativeRepo({
                     <h4>{navScope === 'recent' ? '最近' : navScope === 'artifacts' ? '本地产物' : '团队空间'}</h4>
                     <div>
                       <button type="button" title="新建 Markdown" onClick={() => { setCreating(value => !value); setCreateError('') }}>＋</button>
-                      <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>↥</button>
+                      <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>{uploading ? '处理中…' : '↥'}</button>
                     </div>
                   </div>
                   {navScope === 'recent' && (recentRows.length > 0

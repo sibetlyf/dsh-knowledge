@@ -918,6 +918,23 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               const safe = input.name.replace(/[\\/:*?"<>|]/gu, '_')
               const path = join(root, safe)
               await writeFile(path, Buffer.from(input.bytes))
+              if (artifactArchiver !== undefined) {
+                const summary = await artifactArchiver.ingest([{ path, source: 'upload' }], {
+                  sessionId: 'manual-upload',
+                  turn: Date.now(),
+                })
+                const item = summary.items[0]
+                if (item === undefined || item.action === 'failed' || item.action === 'skipped') {
+                  throw new Error(item?.reason ?? '文件已上传，但归档失败')
+                }
+                return {
+                  ...(item.entryId === undefined ? {} : { entryId: item.entryId }),
+                  title: item.display,
+                  storageMode: 'artifact',
+                  path,
+                  action: item.action,
+                }
+              }
               return managementProvider.linkSource({ path, group: '会话附件' })
             },
           }),
