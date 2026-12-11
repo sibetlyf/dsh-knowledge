@@ -27,6 +27,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { HeroMorningCard } from './morning-card.js'
 import { KnowledgeNativeShell } from './native-shell.js'
+import { installSelectionMemory } from './selection-memory.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
 import { NativeSessionPane, type NativeFileUploadService, type NativeSessionsService } from './native-session-pane.js'
 import { knowledgeDesignCss } from './design-tokens.js'
@@ -106,6 +107,7 @@ export function apply(ctx: ClientContext): void {
     beforeOpen: () => { workspace.close(); if (!docked) activatePluginWorkspace(PLUGIN_ID) },
     openWorkspace: target => { if (target === undefined) workspace.open(); else workspace.openDocument(target) },
   })
+  ctx.effect(() => installSelectionMemory(), 'dsh-knowledge: selection memory')
   ctx.effect(() => observePluginWorkspace(PLUGIN_ID, () => { workspace.close(); if (!docked) activity?.close(undefined, true) }), 'dsh-knowledge: exclusive workspace')
   ctx.effect(() => () => { workspace.close(); activity?.dispose() }, 'dsh-knowledge: workspace lifecycle')
   ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
