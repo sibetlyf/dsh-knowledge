@@ -504,6 +504,15 @@ export function isTextSelection(selection: { sourcePath?: string | undefined; ti
   return titleExtension.length === 0 || TEXT_EXTENSIONS.has(titleExtension)
 }
 
+function isHtmlSelection(selection: { sourcePath?: string | undefined; title?: string | undefined }): boolean {
+  for (const candidate of [selection.sourcePath, selection.title]) {
+    if (candidate === undefined) continue
+    const extension = sourceExtension(candidate)
+    if (extension === 'html' || extension === 'htm') return true
+  }
+  return false
+}
+
 function officeExtensionOf(selection: { sourcePath?: string | undefined; title?: string | undefined }): string | undefined {
   for (const candidate of [selection.title, selection.sourcePath]) {
     if (candidate === undefined) continue
@@ -1315,6 +1324,31 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     setPendingChanges([])
   }, [selection.id])
 
+  const htmlDocument = isHtmlSelection(selection)
+  const [htmlSource, setHtmlSource] = useState<string>()
+  const [htmlError, setHtmlError] = useState('')
+  const [htmlSourceMode, setHtmlSourceMode] = useState(false)
+  useEffect(() => {
+    setHtmlSource(undefined)
+    setHtmlError('')
+    setHtmlSourceMode(false)
+    if (!htmlDocument || !enabled || apiBase === undefined) return undefined
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const markup = selection.artifactId !== undefined
+          ? (await fetchArtifactText(apiBase, selection.artifactId, controller.signal)).body
+          : normalizeDocumentText(await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/text`, controller.signal))?.body ?? ''
+        if (controller.signal.aborted) return
+        setHtmlSource(markup)
+      } catch (failure) {
+        if (controller.signal.aborted) return
+        setHtmlError(errorMessage(failure))
+      }
+    })()
+    return () => { controller.abort() }
+  }, [apiBase, enabled, htmlDocument, selection.artifactId, selection.id])
+
   const autoOpenedOffice = useRef<string>()
   useEffect(() => {
     if (!office || !enabled || apiBase === undefined || sessionId === undefined) return
@@ -1700,7 +1734,26 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             {!sourceMode && !readOnly && editorEngine !== 'tiptap' && <button type="button" className="dsh-knowledge-repo-engine" onClick={() => setPreferBundled(value => !value)}>{preferBundled ? '改用 CDN 版' : '改用内置版'}</button>}
           </div>
           {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
-          {editorUnavailable && !sourceMode ? (
+          {htmlDocument ? (
+          htmlSourceMode
+            ? <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} HTML`} value={htmlSource ?? ''} readOnly spellCheck={false} />
+            : <>
+              <div className="dsh-knowledge-repo-html-bar">
+                <span>HTML 预览</span>
+                <button type="button" onClick={() => setHtmlSourceMode(value => !value)}>{htmlSourceMode ? '预览' : '查看源码'}</button>
+              </div>
+              {htmlError.length > 0
+                ? <p className="dsh-knowledge-repo-error" role="alert">{htmlError}</p>
+                : htmlSource === undefined
+                  ? <p className="dsh-knowledge-repo-hint" role="status">正在读取页面…</p>
+                  : <iframe
+                    className="dsh-knowledge-repo-html-frame"
+                    title={title}
+                    sandbox="allow-scripts allow-popups allow-forms"
+                    srcDoc={htmlSource}
+                  />}
+            </>
+        ) : editorUnavailable && !sourceMode ? (
                       <>
                         <p className="dsh-knowledge-repo-editor-notice" role="status">
                           编辑器不可用，已使用只读渲染。
