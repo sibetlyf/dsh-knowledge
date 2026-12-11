@@ -324,6 +324,7 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
         if (controller.signal.aborted) return
         const next = normalizeDocumentPage(value).items
           .filter(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+          .sort((left, right) => String(right.updatedAt ?? '').localeCompare(String(left.updatedAt ?? '')))
         setRows(next)
         setState('ready')
         onLoaded(next)
@@ -981,7 +982,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     }
   }
 
-  const editable = isTextSelection(selection)
+  const editable = selection.artifactUrl === undefined && isTextSelection(selection)
   const office = !editable && officeExtensionOf(selection) !== undefined
 
   const [openingOffice, setOpeningOffice] = useState(false)
