@@ -803,6 +803,29 @@ export function KnowledgeNativeRepo({
   }, [apiBase, refresh, uploading])
 
   const query = search.trim().toLowerCase()
+  const [searchHits, setSearchHits] = useState<readonly RepoDocument[]>([])
+  const [searching, setSearching] = useState(false)
+  useEffect(() => {
+    if (apiBase === undefined || !enabled || search.trim().length === 0) {
+      setSearchHits([])
+      setSearching(false)
+      return undefined
+    }
+    const controller = new AbortController()
+    setSearching(true)
+    const timer = globalThis.setTimeout(() => {
+      void requestJson(apiBase, `documents?index=1&query=${encodeURIComponent(search.trim())}&limit=50`, controller.signal)
+        .then(value => {
+          if (controller.signal.aborted) return
+          setSearchHits(normalizeDocumentPage(value).items
+            .filter(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+            .filter(row => !trashIds.has(row.id)))
+          setSearching(false)
+        })
+        .catch(() => { if (!controller.signal.aborted) { setSearchHits([]); setSearching(false) } })
+    }, 220)
+    return () => { globalThis.clearTimeout(timer); controller.abort() }
+  }, [apiBase, enabled, search, trashIds])
   const artifactsByBase = useMemo(() => {
     const grouped = new Map<string, RepoDocument[]>()
     for (const row of artifacts) {
@@ -953,7 +976,15 @@ export function KnowledgeNativeRepo({
                     onMenu={openRowMenu}
                   />
                 ))}
-                {navScope === 'all' && orphanArtifacts.length > 0 && (
+                {query.length > 0 && (
+                  <section className="dsh-knowledge-repo-group">
+                    <h4>{searching ? '搜索中…' : `搜索结果 ${searchHits.length}`}</h4>
+                    {searchHits.length > 0
+                      ? <FileRows items={searchHits} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} />
+                      : searching ? null : <p className="dsh-knowledge-repo-hint">没有匹配的文件。</p>}
+                  </section>
+                )}
+                {query.length === 0 && navScope === 'all' && orphanArtifacts.length > 0 && (
                   <section className="dsh-knowledge-repo-group">
                     <h4>其他文件</h4>
                     <FileRows
