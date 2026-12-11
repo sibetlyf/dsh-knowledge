@@ -2105,4 +2105,21 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-knowledge li button{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:6px;padding:5px 7px;cursor:pointer}
 .dsh-knowledge-repo-knowledge li button:hover{border-color:var(--knowledge-border);background:var(--surface)}
 .dsh-knowledge-repo-knowledge strong{font-size:12px;font-weight:600}
-.dsh-knowledge-repo-knowledge span{font-size:11px;color:var(--text-muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.dsh-knowledge-repo-knowledge span{font-size:11px;color:var(--text-muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}/* 右侧会话：Markdown 渲染与工具卡片 */
+.dsh-knowledge-repo-markdown{min-width:0;font-size:13px;line-height:1.62;color:var(--text)}
+.dsh-knowledge-repo-markdown>:first-child{margin-top:0}
+.dsh-knowledge-repo-markdown>:last-child{margin-bottom:0}
+.dsh-knowledge-repo-markdown h1,.dsh-knowledge-repo-markdown h2,.dsh-knowledge-repo-markdown h3,.dsh-knowledge-repo-markdown h4{margin:.9em 0 .4em;line-height:1.3;letter-spacing:-.01em}
+.dsh-knowledge-repo-markdown h1{font-size:16px}.dsh-knowledge-repo-markdown h2{font-size:14.5px}.dsh-knowledge-repo-markdown h3{font-size:13.5px}
+.dsh-knowledge-repo-markdown p{margin:.45em 0}
+.dsh-knowledge-repo-markdown ul,.dsh-knowledge-repo-markdown ol{margin:.45em 0;padding-left:1.35em}
+.dsh-knowledge-repo-markdown li{margin:.15em 0}
+.dsh-knowledge-repo-markdown code{background:var(--surface-2);border-radius:4px;padding:.1em .34em;font:.92em/1.5 ui-monospace,Consolas,monospace}
+.dsh-knowledge-repo-markdown pre{overflow:auto;background:var(--surface-2);border-radius:7px;padding:9px 11px;margin:.6em 0}
+.dsh-knowledge-repo-markdown pre code{background:transparent;padding:0}
+.dsh-knowledge-repo-markdown blockquote{margin:.6em 0;padding:.1em 0 .1em .85em;border-left:3px solid var(--knowledge-border);color:var(--text-muted)}
+.dsh-knowledge-repo-markdown table{width:100%;border-collapse:collapse;margin:.6em 0;font-size:12px}
+.dsh-knowledge-repo-markdown th,.dsh-knowledge-repo-markdown td{border:1px solid var(--knowledge-border);padding:4px 7px;text-align:left;vertical-align:top}
+.dsh-knowledge-repo-markdown th{background:var(--surface-2);font-weight:600}
+.dsh-knowledge-repo-markdown a{color:#2f6fd0;text-decoration:underline;text-underline-offset:2px}
+.dsh-knowledge-repo-markdown hr{border:0;border-top:1px solid var(--knowledge-border);margin:1em 0}

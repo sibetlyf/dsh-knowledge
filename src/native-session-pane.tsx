@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { marked } from 'marked'
 
 /**
  * Read-only DSH session mirror for the native repository's right column.
@@ -76,7 +77,50 @@ export interface NativeFileUploadService {
 }
 
 /** The previewed file that should be attached to the right-hand session. */
-export interface NativeSessionFile {
+export 
+const MARKDOWN_TAGS = new Set(['P','BR','STRONG','EM','DEL','CODE','PRE','BLOCKQUOTE','UL','OL','LI','H1','H2','H3','H4','H5','H6','TABLE','THEAD','TBODY','TR','TH','TD','A','HR','SPAN'])
+
+/** Model output is untrusted: keep structural Markdown only, no scripts, styles or handlers. */
+function renderMarkdown(text: string): string {
+  const html = marked.parse(text, { async: false, gfm: true, breaks: true }) as string
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const walk = (node: Node): void => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const element = child as HTMLElement
+        if (!MARKDOWN_TAGS.has(element.tagName)) {
+          element.replaceWith(...Array.from(element.childNodes))
+          continue
+        }
+        for (const attribute of Array.from(element.attributes)) {
+          const name = attribute.name.toLowerCase()
+          const keep = (element.tagName === 'A' && name === 'href') || (element.tagName === 'CODE' && name === 'class')
+          if (!keep) element.removeAttribute(attribute.name)
+        }
+        if (element.tagName === 'A') {
+          const href = element.getAttribute('href') ?? ''
+          if (/^\s*(?:javascript|data):/iu.test(href)) element.removeAttribute('href')
+          element.setAttribute('rel', 'noopener noreferrer')
+          element.setAttribute('target', '_blank')
+        }
+        walk(element)
+      }
+    }
+  }
+  walk(template.content)
+  return template.innerHTML
+}
+
+function AssistantMarkdown({ text }: { text: string }) {
+  const html = useMemo(() => {
+    try { return renderMarkdown(text) } catch { return '' }
+  }, [text])
+  if (html.length === 0) return <p>{text}</p>
+  return <div className="dsh-knowledge-repo-markdown" dangerouslySetInnerHTML={{ __html: html }} />
+}
+
+interface NativeSessionFile {
   id: string
   name: string
   url: string
@@ -478,14 +522,14 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
                   {message.tools.map(tool => <span key={tool} title={`调用了 ${tool}`}>{tool}</span>)}
                 </div>
               )}
-              {message.text.length > 0 && <p>{message.text}</p>}
+              {message.text.length > 0 && (message.role === 'assistant' ? <AssistantMarkdown text={message.text} /> : <p>{message.text}</p>)}
             </div>
           </div>
         ))}
         {liveText.length > 0 && (
           <div className="dsh-knowledge-repo-message is-assistant is-streaming">
             <span className="dsh-knowledge-repo-message-role" aria-hidden="true">AI</span>
-            <div className="dsh-knowledge-repo-message-main"><p>{liveText}</p></div>
+            <div className="dsh-knowledge-repo-message-main"><AssistantMarkdown text={liveText} /></div>
           </div>
         )}
         {running && liveText.length === 0 && <p className="dsh-knowledge-repo-session-hint">正在处理……</p>}
