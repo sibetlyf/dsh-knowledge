@@ -58,9 +58,12 @@ export function installSelectionMemory(): () => void {
         method: 'POST',
         credentials: 'include',
         headers: HEADERS,
-        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, type: 'fact', scope: { kind: 'global' }, confidence: 0.8 } }),
+        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, group: '对话记忆', type: 'fact', scope: { kind: 'global' }, confidence: 0.8 } }),
       })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({})) as { error?: unknown }
+        throw new Error(typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`)
+      }
       toast('已存入知识库')
     } catch (error) {
       toast(`存入失败：${error instanceof Error ? error.message : String(error)}`)
