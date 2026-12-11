@@ -370,6 +370,21 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
     }
   }, [activeSessionId, binding?.session, file, fileUpload])
 
+  const startNewSession = async (): Promise<void> => {
+    if (sessions === undefined || typeof sessions.create !== 'function' || creating) return
+    setCreating(true)
+    setError('')
+    try {
+      const id = await sessions.create(cwd === undefined ? undefined : { cwd })
+      try { globalThis.localStorage?.setItem(sideSessionKey, id) } catch { /* private mode */ }
+      setActiveSessionId(id)
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setCreating(false)
+    }
+  }
+
   const disabled = binding?.session === undefined || sending || creating
   const shortId = activeSessionId === undefined ? '' : activeSessionId.length > 12 ? `${activeSessionId.slice(0, 12)}…` : activeSessionId
 
@@ -382,6 +397,13 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
           {running ? '运行中' : binding === undefined ? '未连接' : '已连接'}
         </span>
         {shortId.length > 0 && <span className="dsh-knowledge-repo-session-id" title={activeSessionId}>{shortId}</span>}
+        <button
+          type="button"
+          className="dsh-knowledge-repo-session-new"
+          title="开始一条新的会话"
+          disabled={creating || sessions === undefined || typeof sessions.create !== 'function'}
+          onClick={() => { void startNewSession() }}
+        >新会话</button>
       </header>
       <div className="dsh-knowledge-repo-session-body" ref={scroller} aria-live="polite">
         {error.length > 0 && <p className="dsh-knowledge-repo-session-error" role="alert">{error}</p>}
@@ -399,11 +421,23 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
         )}
         {messages.map(message => (
           <div key={message.id} className={`dsh-knowledge-repo-message is-${message.role}`}>
-            {message.text.length > 0 && <p>{message.text}</p>}
-            {message.tools.length > 0 && <p className="dsh-knowledge-repo-message-tools">{message.tools.join(' · ')}</p>}
+            <span className="dsh-knowledge-repo-message-role" aria-hidden="true">{message.role === 'user' ? '你' : 'AI'}</span>
+            <div className="dsh-knowledge-repo-message-main">
+              {message.tools.length > 0 && (
+                <div className="dsh-knowledge-repo-message-tools">
+                  {message.tools.map(tool => <span key={tool} title={`调用了 ${tool}`}>{tool}</span>)}
+                </div>
+              )}
+              {message.text.length > 0 && <p>{message.text}</p>}
+            </div>
           </div>
         ))}
-        {liveText.length > 0 && <div className="dsh-knowledge-repo-message is-assistant is-streaming"><p>{liveText}</p></div>}
+        {liveText.length > 0 && (
+          <div className="dsh-knowledge-repo-message is-assistant is-streaming">
+            <span className="dsh-knowledge-repo-message-role" aria-hidden="true">AI</span>
+            <div className="dsh-knowledge-repo-message-main"><p>{liveText}</p></div>
+          </div>
+        )}
         {running && liveText.length === 0 && <p className="dsh-knowledge-repo-session-hint">正在处理……</p>}
       </div>
       {currentAttachment !== undefined && (

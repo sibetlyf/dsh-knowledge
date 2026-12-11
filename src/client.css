@@ -2055,4 +2055,17 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-format-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .dsh-knowledge-repo-format-bar [data-editor-engine]{color:var(--text-muted);font-size:11.5px}
 .dsh-knowledge-repo-engine{border:1px solid var(--knowledge-border);background:transparent;color:var(--text-muted);border-radius:6px;cursor:pointer;font-size:11.5px;padding:2px 8px}
-.dsh-knowledge-repo-engine:hover{background:var(--surface-2);color:var(--text)}
+.dsh-knowledge-repo-engine:hover{background:var(--surface-2);color:var(--text)}/* 右侧会话面板：角色标记、工具胶囊、气泡与新建会话 */
+.dsh-knowledge-repo-session-head{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+.dsh-knowledge-repo-session-new{margin-left:auto;flex:0 0 auto;border:1px solid var(--knowledge-border);background:transparent;color:var(--text-muted);border-radius:6px;cursor:pointer;font-size:11px;padding:2px 7px}
+.dsh-knowledge-repo-session-new:hover:not(:disabled){background:var(--surface-2);color:var(--text)}
+.dsh-knowledge-repo-session-new:disabled{opacity:.5;cursor:default}
+.dsh-knowledge-repo-message{display:flex;gap:8px;align-items:flex-start}
+.dsh-knowledge-repo-message-role{flex:0 0 22px;height:22px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:700;background:var(--surface-2);color:var(--text-muted)}
+.dsh-knowledge-repo-message.is-user .dsh-knowledge-repo-message-role{background:rgba(47,111,208,.16);color:#2f6fd0}
+.dsh-knowledge-repo-message.is-assistant .dsh-knowledge-repo-message-role{background:rgba(31,157,106,.16);color:#1f9d6a}
+.dsh-knowledge-repo-message-main{min-width:0;flex:1 1 auto;display:flex;flex-direction:column;gap:4px}
+.dsh-knowledge-repo-message-main p{margin:0;line-height:1.55;overflow-wrap:anywhere}
+.dsh-knowledge-repo-message-tools{display:flex;flex-wrap:wrap;gap:4px}
+.dsh-knowledge-repo-message-tools span{font:11px/1.4 ui-monospace,"SFMono-Regular",Consolas,monospace;background:var(--surface-2);color:var(--text-muted);border-radius:5px;padding:1px 6px}
+.dsh-knowledge-repo-message.is-streaming .dsh-knowledge-repo-message-main p{color:var(--text-muted)}
