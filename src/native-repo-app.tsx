@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createMarkdownEditor } from './web-note-editor.js'
+import { marked } from 'marked'
 import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 
@@ -194,6 +195,15 @@ function normalizeArtifacts(value: unknown): RepoArtifact[] {
   return items
 }
 
+
+/** Render stored Markdown for read-only surfaces, with active content stripped. */
+function renderMarkdownSafe(markdown: string): string {
+  let html: string
+  try { html = marked.parse(markdown, { async: false, gfm: true, breaks: true }) as string } catch { return '' }
+  return html.replace(/<\s*(script|style|iframe|object|embed)[\s\S]*?<\s*\/\s*\1\s*>/giu, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/giu, '')
+    .replace(/javascript:/giu, '')
+}
 function readStoredWidth(key: string, fallback: number): number {
   try {
     const raw = globalThis.localStorage?.getItem(key)
@@ -1338,11 +1348,13 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             {!sourceMode && !readOnly && editorEngine !== 'tiptap' && <button type="button" className="dsh-knowledge-repo-engine" onClick={() => setPreferBundled(value => !value)}>{preferBundled ? '改用 CDN 版' : '改用内置版'}</button>}
           </div>
           {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
-          {sourceMode || readOnly ? (
-            <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} 正文`}
-              value={draft} readOnly={readOnly} spellCheck={false}
-              onChange={event => { setDraft(event.target.value); setSaveState('') }} />
-          ) : <div ref={editorHost} className="dsh-knowledge-repo-block-editor" />}
+          {readOnly ? (
+                      <div className="dsh-knowledge-repo-markdown dsh-knowledge-repo-readonly" dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(draft) }} />
+                    ) : sourceMode ? (
+                      <textarea className="dsh-knowledge-repo-textarea" aria-label={`${title} body`}
+                        value={draft} spellCheck={false}
+                        onChange={event => { setDraft(event.target.value); setSaveState('') }} />
+                    ) : <div ref={editorHost} className="dsh-knowledge-repo-block-editor" />}
         </div>
       )}
       {saveError.length > 0 && (
