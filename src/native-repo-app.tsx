@@ -622,7 +622,20 @@ export function KnowledgeNativeRepo({
     setSelection(next)
     setCreating(false)
     setCreateError('')
-  }, [])
+    if (apiBase === undefined || !next.id.startsWith('artifact:') || next.title.trim().length === 0) return
+    void requestJson(apiBase, `documents?index=1&query=${encodeURIComponent(next.title)}&limit=5`, undefined)
+      .then(value => {
+        const match = normalizeDocumentPage(value).items.find(row => row.title === next.title)
+        if (match === undefined) return
+        setSelection({
+          id: match.id,
+          title: match.title,
+          relPath: match.relPath,
+          ...(next.artifactUrl === undefined ? {} : { artifactUrl: next.artifactUrl }),
+        })
+      })
+      .catch(() => {})
+  }, [apiBase])
 
   // First load opens the first file, so the center pane always has content.
   useEffect(() => {
@@ -979,7 +992,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     }
   }
 
-  const editable = isTextSelection(selection) && (selection.artifactUrl === undefined || !String(selection.id).startsWith('artifact:'))
+  const editable = isTextSelection(selection)
   const office = !editable && officeExtensionOf(selection) !== undefined
 
   const [openingOffice, setOpeningOffice] = useState(false)
