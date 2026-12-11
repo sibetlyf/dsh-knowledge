@@ -950,6 +950,43 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
+          ocrArtifact: async (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => {
+            const settings = ocrSettings.read()
+            if (!settings.enabled) throw Object.assign(new Error('OCR 未启用，请先在左侧「⚙ 配置」里开启'), { status: 409 })
+            if (settings.apiKey === undefined) throw Object.assign(new Error('OCR 缺少 API Key，请先在「⚙ 配置」里填写'), { status: 409 })
+            const options = {
+              baseUrl: settings.baseUrl,
+              apiKey: settings.apiKey,
+              model: settings.model,
+              timeoutMs: settings.timeoutMs,
+              maxPages: settings.maxPages,
+            }
+            const extension = extname(input.name).replace(/^\./u, '').toLowerCase()
+            const media = extension === 'pdf' ? 'application/pdf'
+              : extension === 'png' ? 'image/png'
+                : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg'
+                  : extension === 'webp' ? 'image/webp'
+                    : extension === 'gif' ? 'image/gif'
+                      : undefined
+            if (media === undefined) throw Object.assign(new Error('只有图片和 PDF 可以手动识别；Office 始终走解析'), { status: 415 })
+            const text = media === 'application/pdf'
+              ? await recognizePdf(input.bytes, options)
+              : await recognizeDocument(input.bytes, media, options)
+            if (text === undefined || text.trim().length === 0) throw Object.assign(new Error('没有识别到文字'), { status: 422 })
+            let entryId = input.entryId
+            if (entryId === undefined) {
+              const index = JSON.parse(await readFile(join(artifactsRoot ?? '', 'index.json'), 'utf8')) as { artifacts?: Record<string, { id?: string; entryId?: string }> }
+              entryId = Object.values(index.artifacts ?? {}).find(item => item.id === input.artifactId)?.entryId
+            }
+            if (entryId !== undefined) {
+              const entry = await managementProvider.get(entryId)
+              if (entry !== undefined) {
+                const body = entry.body.trim().length > 0 ? entry.body.trim() + '\n\n' + text.trim() : text.trim()
+                await managementProvider.update(entry.id, { ...entry, body: body.slice(0, 46_000), tags: [...new Set([...entry.tags, 'ocr'])] }, undefined, entry.version)
+              }
+            }
+            return { chars: text.length, entryId: entryId ?? null }
+          },
           tencentDocs,
           morning: morningBrief,
           knowledgeShares,

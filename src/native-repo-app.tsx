@@ -630,6 +630,26 @@ export function KnowledgeNativeRepo({
     if (selection?.id === row.id) setSelection(undefined)
     setReloadToken(value => value + 1)
   }
+  const [rowNotice, setRowNotice] = useState('')
+  /** Manual recognition for one archived file (images and scanned PDFs). */
+  const ocrRow = async (row: RepoDocument): Promise<void> => {
+    setRowMenu(undefined)
+    if (apiBase === undefined) return
+    const artifactId = row.artifactId
+    if (artifactId === undefined) {
+      setRowNotice('只有归档的图片或 PDF 才能手动识别')
+      return
+    }
+    setRowNotice('正在识别…')
+    try {
+      const result = await requestJson(apiBase, `artifacts/${encodeURIComponent(artifactId)}/ocr`, undefined, { method: 'POST', body: { entryId: row.id } })
+      const chars = result !== null && typeof result === 'object' ? asCount((result as Record<string, unknown>).chars) : 0
+      setRowNotice(`识别完成，写入 ${chars} 字`)
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      setRowNotice(`识别失败：${errorMessage(failure)}`)
+    }
+  }
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [indexError, setIndexError] = useState('')
   const [search, setSearch] = useState('')
@@ -838,6 +858,7 @@ export function KnowledgeNativeRepo({
   const selectDocument = useCallback((next: Selection) => {
     setSelection(next)
     setCreating(false)
+    setConfigView(false)
     setCreateError('')
     if (apiBase === undefined || !next.id.startsWith('artifact:') || next.title.trim().length === 0) return
     void requestJson(apiBase, `documents?index=1&q=${encodeURIComponent(next.title)}&limit=5`, undefined)
@@ -1177,6 +1198,7 @@ export function KnowledgeNativeRepo({
         </div>
         <div className="dsh-knowledge-repo-files-body">
           {indexState === 'loading' && <p className="dsh-knowledge-repo-hint" role="status">正在加载文档列表…</p>}
+          {rowNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{rowNotice}</p>}
           {uploading && <div className="dsh-knowledge-repo-upload-progress" role="status"><span className="dsh-knowledge-repo-spinner" />正在上传并解析 {uploadingName}</div>}
           {ocrProgress !== undefined && (
             <div className="dsh-knowledge-repo-ocr-progress" role="status">
@@ -1289,7 +1311,10 @@ export function KnowledgeNativeRepo({
         <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setRowMenu(undefined)} onContextMenu={event => { event.preventDefault(); setRowMenu(undefined) }}>
           <div className="dsh-knowledge-repo-menu" role="menu" style={{ left: rowMenu.x, top: rowMenu.y }} onMouseDown={event => event.stopPropagation()}>
             {rowMenu.kind === 'row'
-              ? <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
+              ? <>
+                <button type="button" role="menuitem" onClick={() => { void ocrRow(rowMenu.row) }}>识别文字（OCR）</button>
+                <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
+              </>
               : <>
                 <button type="button" role="menuitem" onClick={() => {
                   setRowMenu(undefined)

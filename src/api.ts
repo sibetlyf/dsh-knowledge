@@ -75,6 +75,7 @@ export interface KnowledgeApiOptions {
   uploadDocument?: (input: { name: string; bytes: Uint8Array }) => Promise<unknown>
   uploadJobStatus?: (jobId: string) => unknown
   archiveStatus?: () => unknown
+  ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
   officePreviewDir?: string
   documentCleanup?: {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
@@ -380,6 +381,19 @@ async function dispatch(
       })
       res.end(Buffer.from(result.bytes))
       return
+    }
+    if (method === 'POST' && segments.length === 3 && segments[2] === 'ocr') {
+      requirePermission(actor.permissions, 'write')
+      if (options.ocrArtifact === undefined) throw httpError(501, 'OCR is not configured')
+      const result = await readArtifactBytes({ root: artifactsRoot }, segments[1] as string)
+      if (result.status !== 200 || result.bytes === undefined) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'artifact read failed')
+      const body = await readObject(req)
+      return sendJson(res, 200, await options.ocrArtifact({
+        artifactId: segments[1] as string,
+        name: result.fileName ?? `${segments[1] as string}.bin`,
+        bytes: Buffer.from(result.bytes),
+        ...(typeof body.entryId === 'string' && body.entryId.trim() ? { entryId: body.entryId.trim() } : {}),
+      }))
     }
     if (method === 'GET' && segments.length === 3 && segments[2] === 'office-preview') {
       if (options.officePreviewDir === undefined) throw httpError(501, 'Office preview is not configured')
