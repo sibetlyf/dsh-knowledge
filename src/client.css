@@ -2128,4 +2128,9 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-editor-notice button:hover{background:rgba(214,158,46,.16)}
 .dsh-knowledge-repo-readonly{padding:2px 0 24px}/* 主对话选中文字后浮出的「存入知识库」提示 */
 .dsh-knowledge-memory-chip{position:fixed;z-index:9999;background:var(--accent,#2f6fd0);color:#fff;border-radius:999px;padding:4px 12px;font-size:12px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18)}
-.dsh-knowledge-memory-toast{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:9999;background:rgba(0,0,0,.82);color:#fff;border-radius:8px;padding:7px 14px;font-size:12.5px}
+.dsh-knowledge-memory-toast{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:9999;background:rgba(0,0,0,.82);color:#fff;border-radius:8px;padding:7px 14px;font-size:12.5px}/* 待确认修改：按行显示改动，+ 为新增、− 为删除 */
+.dsh-knowledge-repo-review-diff{display:flex;flex-direction:column;gap:0;max-height:220px;overflow:auto;border:1px solid var(--knowledge-border);border-radius:6px;background:var(--knowledge-surface,var(--surface))}
+.dsh-knowledge-repo-review-diff>div{display:flex;gap:8px;font:11.5px/1.5 ui-monospace,Consolas,monospace;padding:1px 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dsh-knowledge-repo-review-diff>div.is-add{background:rgba(31,157,106,.1);color:#137a4e}
+.dsh-knowledge-repo-review-diff>div.is-remove{background:rgba(217,74,74,.1);color:#b53434;text-decoration:line-through}
+.dsh-knowledge-repo-review-marker{flex:0 0 12px;text-align:center;color:var(--text-muted)}

@@ -208,6 +208,24 @@ function renderMarkdownSafe(markdown: string): string {
     .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/giu, '')
     .replace(/javascript:/giu, '')
 }
+
+interface DiffLine { type: 'same' | 'add' | 'remove'; text: string }
+function diffLines(before: string, after: string): DiffLine[] {
+  const left = before.split('\n')
+  const right = after.split('\n')
+  const rows: DiffLine[] = []
+  const n = Math.max(left.length, right.length)
+  for (let i = 0; i < n; i += 1) {
+    const l = left[i]
+    const r = right[i]
+    if (l === r) { rows.push({ type: 'same', text: l ?? '' }); continue }
+    if (l !== undefined && l.trim().length > 0) rows.push({ type: 'remove', text: l })
+    if (r !== undefined && r.trim().length > 0) rows.push({ type: 'add', text: r })
+  }
+  const changed = rows.filter(row => row.type !== 'same')
+  if (changed.length === 0) return rows.slice(0, 40)
+  return changed.slice(0, 80)
+}
 function readStoredWidth(key: string, fallback: number): number {
   try {
     const raw = globalThis.localStorage?.getItem(key)
@@ -986,12 +1004,18 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     void requestJson(apiBase, 'candidates?status=pending&limit=50', controller.signal).then(value => {
       if (controller.signal.aborted) return
       const items = asArray(value).filter(item => item !== null && typeof item === 'object') as Array<Record<string, unknown>>
-      setPendingChanges(items.map(item => ({
-        id: asText(item.id),
-        title: asText((item.proposal as Record<string, unknown> | undefined)?.title) || asText(item.title) || '待确认修改',
-        body: asText((item.proposal as Record<string, unknown> | undefined)?.body) || asText(item.summary) || '',
-        ...(asText(item.reason).length === 0 ? {} : { reason: asText(item.reason) }),
-      })).filter(item => item.id.length > 0))
+      setPendingChanges(items
+        .filter(item => asText(item.targetId) === selection.id)
+        .map(item => {
+          const draft = item.draft as Record<string, unknown> | undefined
+          return {
+            id: asText(item.id),
+            title: asText(draft?.title) || asText(item.title) || '修改本文档',
+            body: asText(draft?.body) || '',
+            ...(asText(item.reason).length === 0 ? {} : { reason: asText(item.reason) }),
+          }
+        })
+        .filter(item => item.id.length > 0))
     }).catch(() => { if (!controller.signal.aborted) setPendingChanges([]) })
     return () => { controller.abort() }
   }, [apiBase, enabled, reviewBusy, selection.id])
@@ -1361,7 +1385,16 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
                 <strong>{change.title}</strong>
                 {change.reason !== undefined && <span>{change.reason}</span>}
               </header>
-              {change.body.length > 0 && <pre>{change.body.slice(0, 1200)}</pre>}
+              {change.body.length > 0 && (
+              <div className="dsh-knowledge-repo-review-diff">
+                {diffLines(draft, change.body).map((row, index) => (
+                  <div key={index} className={`is-${row.type}`}>
+                    <span className="dsh-knowledge-repo-review-marker">{row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' '}</span>
+                    <span>{row.text}</span>
+                  </div>
+                ))}
+              </div>
+            )}
               <div className="dsh-knowledge-repo-review-actions">
                 <button type="button" disabled={reviewBusy} onClick={() => { void reviewCandidate(change.id, 'approve') }}>通过并写入</button>
                 <button type="button" disabled={reviewBusy} onClick={() => { void reviewCandidate(change.id, 'reject') }}>驳回</button>
