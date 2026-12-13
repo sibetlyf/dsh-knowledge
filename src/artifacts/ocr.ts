@@ -65,23 +65,40 @@ export async function recognizeDocument(
  * Rasterise a PDF with poppler's pdftoppm in small batches and OCR each batch,
  * releasing page images as it goes. Returns undefined when nothing was read.
  */
-export async function recognizePdf(bytes: Buffer, options: OcrOptions, signal?: AbortSignal): Promise<string | undefined> {
+export async function recognizePdf(bytes: Buffer, options: OcrOptions, signal?: AbortSignal, onlyPages?: readonly number[]): Promise<string | undefined> {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-knowledge-ocr-'))
   try {
     const source = join(directory, 'source.pdf')
     await writeFile(source, bytes)
+    // When the caller knows which pages lack a text layer, render only those.
+    const targets = onlyPages === undefined || onlyPages.length === 0
+      ? undefined
+      : [...new Set(onlyPages)].filter(page => Number.isFinite(page) && page > 0).sort((left, right) => left - right)
     const limit = options.maxPages !== undefined && options.maxPages > 0 ? options.maxPages : Number.POSITIVE_INFINITY
     const parts: string[] = []
-    let first = 1
-    let total = 0
-    while (first <= limit && signal?.aborted !== true) {
-      const last = Math.min(first + PDF_RENDER_BATCH - 1, limit === Number.POSITIVE_INFINITY ? first + PDF_RENDER_BATCH - 1 : limit)
-      const prefix = join(directory, `b${first}`)
+    const runs: Array<{ first: number; last: number }> = []
+    if (targets === undefined) {
+      let first = 1
+      while (first <= limit && runs.length < 10_000) {
+        const last = limit === Number.POSITIVE_INFINITY ? first + PDF_RENDER_BATCH - 1 : Math.min(first + PDF_RENDER_BATCH - 1, limit)
+        runs.push({ first, last })
+        first = last + 1
+      }
+    } else {
+      for (const page of targets.slice(0, limit === Number.POSITIVE_INFINITY ? targets.length : limit)) {
+        const previous = runs[runs.length - 1]
+        if (previous !== undefined && page === previous.last + 1) previous.last = page
+        else runs.push({ first: page, last: page })
+      }
+    }
+    for (const run of runs) {
+      if (signal?.aborted === true) break
+      const prefix = join(directory, `b${run.first}`)
       const rendered = await new Promise<boolean>(resolve => {
-        execFile('pdftoppm', ['-r', String(RENDER_DPI), '-f', String(first), '-l', String(last), '-png', source, prefix], { windowsHide: true, timeout: 600_000 }, error => resolve(error === null))
+        execFile('pdftoppm', ['-r', String(RENDER_DPI), '-f', String(run.first), '-l', String(run.last), '-png', source, prefix], { windowsHide: true, timeout: 600_000 }, error => resolve(error === null))
       })
       if (!rendered) break
-      const batch = (await readdir(directory)).filter(name => name.startsWith(`b${first}-`) && name.endsWith('.png')).sort()
+      const batch = (await readdir(directory)).filter(name => name.startsWith(`b${run.first}-`) && name.endsWith('.png')).sort()
       if (batch.length === 0) break
       const results: Array<string | undefined> = new Array(batch.length)
       let cursor = 0
@@ -100,14 +117,10 @@ export async function recognizePdf(bytes: Buffer, options: OcrOptions, signal?: 
       await Promise.all(Array.from({ length: Math.min(PDF_OCR_CONCURRENCY, batch.length) }, worker))
       for (const [index, text] of results.entries()) {
         if (text === undefined || text.trim().length === 0) continue
-        parts.push('--- 第 ' + (first + index) + ' 页 ---\n' + text.trim())
+        parts.push('--- 第 ' + (run.first + index) + ' 页 ---\n' + text.trim())
       }
-      total += batch.length
       await Promise.all(batch.map(name => rm(join(directory, name), { force: true }).catch(() => undefined)))
-      if (batch.length < last - first + 1) break
-      first = last + 1
     }
-    if (total === 0) return undefined
     return parts.length === 0 ? undefined : parts.join('\n\n')
   } catch {
     return undefined

@@ -308,7 +308,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             return undefined
           },
         }),
-        ocrImage: async (bytes: Buffer, mediaType: string, signal?: AbortSignal) => {
+        ocrImage: async (bytes: Buffer, mediaType: string, signal?: AbortSignal, pages?: readonly number[]) => {
           const settings = ocrSettings.read()
           if (!settings.enabled || settings.apiKey === undefined) return undefined
           const options = {
@@ -319,7 +319,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             maxPages: settings.maxPages,
           }
           return mediaType === 'application/pdf'
-            ? recognizePdf(bytes, options, signal)
+            ? recognizePdf(bytes, options, signal, pages)
             : recognizeDocument(bytes, mediaType, options, signal)
         },
         logger: runtime.logger,

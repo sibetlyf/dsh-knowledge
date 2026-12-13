@@ -9,6 +9,7 @@ import type { SessionLike } from '../runtime.js'
 import { extractPaperMetadata, type PaperMetadata } from './paper.js'
 import type { KnowledgeWriteEvent } from '../knowledge-events.js'
 import { countPdfPages } from '../pdf-parser.js'
+import { extractPdfPages, pagesToMarkdown, pagesWithoutText } from './pdf-pages.js'
 import {
   collectTurnArtifacts,
   type ArtifactCandidate,
@@ -88,7 +89,7 @@ export interface ArtifactArchiverOptions {
   /** Recognize PDF papers and file them in the paper base with metadata. */
   paperEnabled?: boolean
   /** OCR fallback for images and text-less PDFs; Office is always parsed. */
-  ocrImage?: (bytes: Buffer, mediaType: string, signal?: AbortSignal) => Promise<string | undefined>
+  ocrImage?: (bytes: Buffer, mediaType: string, signal?: AbortSignal, pages?: readonly number[]) => Promise<string | undefined>
   /** Wall-clock budget for the whole OCR step; the upload never waits longer. */
   ocrBudgetMs?: number
   /** Keep tool-discovered files inside the session workspace (default on). */
@@ -206,7 +207,7 @@ export class ArtifactArchiver {
   private readonly now: () => Date
   private readonly records = new Map<string, ArtifactRecord>()
   private readonly recognition = { total: 0, done: 0, failed: 0, skipped: 0, active: 0, lastText: '' }
-  private readonly recognitionQueue: Array<{ entryId: string; bytes: Buffer; media: string; extension: string }> = []
+  private readonly recognitionQueue: Array<{ entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[] }> = []
   private recognitionRunning = 0
   private readonly verifiedEntries = new Set<string>()
   private readonly mountedProjects = new Set<string>()
@@ -449,12 +450,27 @@ export class ArtifactArchiver {
     const blob = this.blobPath(sha256, input.extension)
     await this.writeBlob(blob, input.bytes)
     let content = extractArtifactContent(input.extension, input.bytes, this.options.maxContentChars)
+    // pdf text with real page boundaries: reliable page indexing, and only the
+    // pages without a text layer are sent to recognition.
+    let missingPages: number[] | undefined
+    if (input.extension === 'pdf') {
+      const pages = await extractPdfPages(input.bytes)
+      if (pages !== undefined && pages.some(page => page.text.trim().length > 0)) {
+        missingPages = pagesWithoutText(pages)
+        content = {
+          kind: 'pdf',
+          text: pagesToMarkdown(pages).slice(0, this.options.maxContentChars),
+          truncated: false,
+        }
+      }
+    }
     // Recognition runs in the background so an upload never waits for it.
-    // A PDF qualifies when its text layer is thin for its page count: covers
-    // both fully scanned documents and mixed documents with a text cover page.
+    // Without page data, fall back to the per-document text density heuristic.
     const pdfPages = input.extension === 'pdf' ? countPdfPages(input.bytes) : 0
     const textLength = content.text.trim().length
-    const needsRecognition = textLength === 0 || (pdfPages > 0 && textLength < 40 * pdfPages)
+    const needsRecognition = missingPages !== undefined
+      ? missingPages.length > 0
+      : textLength === 0 || (pdfPages > 0 && textLength < 40 * pdfPages)
     const ocrMedia = needsRecognition
       ? (input.extension === 'png' ? 'image/png'
         : input.extension === 'jpg' || input.extension === 'jpeg' ? 'image/jpeg'
@@ -471,7 +487,7 @@ export class ArtifactArchiver {
       : await this.ensureBase(paper !== undefined)
     const draft = this.buildDraft({ baseId, input, sha256, blob, content, ...paper === undefined ? {} : { paper }, context, projectId })
     const recognition = ocrMedia !== undefined && this.options.ocrImage !== undefined
-      ? { entryId: '', bytes: input.bytes, media: ocrMedia, extension: input.extension }
+      ? { entryId: '', bytes: input.bytes, media: ocrMedia, extension: input.extension, ...missingPages === undefined ? {} : { pages: missingPages } }
       : undefined
     let reuse = previous !== undefined && previous.knowledgeBaseId === baseId ? previous : undefined
     if (reuse === undefined && previous !== undefined && paper !== undefined) {
@@ -574,7 +590,7 @@ export class ArtifactArchiver {
 
 
   /** Background recognition: fill in the document body once the text is ready. */
-  private queueRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string }): void {
+  private queueRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[] }): void {
     this.recognition.total += 1
     this.recognitionQueue.push(job)
     this.pumpRecognition()
@@ -595,12 +611,12 @@ export class ArtifactArchiver {
     }
   }
 
-  private async runRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string }): Promise<void> {
+  private async runRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[] }): Promise<void> {
     const controller = new AbortController()
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined
     try {
       const text = await Promise.race([
-        this.options.ocrImage!(job.bytes, job.media, controller.signal),
+        this.options.ocrImage!(job.bytes, job.media, controller.signal, job.pages),
         new Promise<undefined>(resolve => {
           timer = globalThis.setTimeout(() => {
             controller.abort()
