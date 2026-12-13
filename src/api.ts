@@ -75,6 +75,7 @@ export interface KnowledgeApiOptions {
   uploadDocument?: (input: { name: string; bytes: Uint8Array }) => Promise<unknown>
   uploadJobStatus?: (jobId: string) => unknown
   archiveStatus?: () => unknown
+  revealPath?: (input: { path: string }) => Promise<unknown>
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
   officePreviewDir?: string
   documentCleanup?: {
@@ -431,6 +432,13 @@ async function dispatch(
       const source = join(staging, `source${extension}`)
       await writeFile(source, result.bytes, { flag: 'wx', mode: 0o600 })
       return sendJson(res, 200, await options.univerOpenPath({ name: fileName, source }))
+    }
+    if (method === 'POST' && segments.length === 3 && segments[2] === 'reveal') {
+      requirePermission(actor.permissions, 'read')
+      if (options.revealPath === undefined) throw httpError(501, '本机文件定位未启用')
+      const blob = await artifactBlobPath(artifactsRoot, segments[1] as string)
+      if (blob === undefined) throw httpError(404, `artifact ${segments[1] as string} was not found`)
+      return sendJson(res, 200, await options.revealPath({ path: blob }))
     }
     if (method === 'POST' && segments.length === 3 && segments[2] === 'univer-export') {
       requirePermission(actor.permissions, 'write')
@@ -1298,6 +1306,14 @@ async function dispatch(
       requirePermission(actor.permissions, 'write')
       return sendJson(res, 200, await provider.reopen(segments[1]))
     }
+    if (method === 'POST' && segments[1] !== undefined && segments[2] === 'reveal' && segments.length === 3) {
+      requirePermission(actor.permissions, 'read')
+      if (options.revealPath === undefined) throw httpError(501, '本机文件定位未启用')
+      if (provider.linkedSourcePath === undefined) throw httpError(404, 'this document has no linked local source')
+      const source = await provider.linkedSourcePath(segments[1])
+      if (source === undefined) throw httpError(404, '该文档没有可在本机定位的原文件')
+      return sendJson(res, 200, await options.revealPath({ path: source }))
+    }
     if (method === 'POST' && segments[1] !== undefined && segments[2] === 'move' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')
       const body = await readObject(req)
@@ -1684,6 +1700,18 @@ async function archivedArtifactBytes(root: string | undefined, entryId: string):
     if (record?.blob === undefined) return undefined
     const name = (record.display ?? record.path ?? entryId).split(/[\\/]/u).pop() ?? entryId
     return { bytes: await readFile(join(root, record.blob)), name }
+  } catch {
+    return undefined
+  }
+}
+
+/** Absolute blob path of one archived artifact, for local reveal. */
+async function artifactBlobPath(root: string | undefined, artifactId: string): Promise<string | undefined> {
+  if (root === undefined) return undefined
+  try {
+    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as { artifacts?: Record<string, { id?: string; blob?: string }> }
+    const record = Object.values(index.artifacts ?? {}).find(item => item.id === artifactId && typeof item.blob === 'string')
+    return record?.blob === undefined ? undefined : join(root, record.blob)
   } catch {
     return undefined
   }

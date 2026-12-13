@@ -13,6 +13,7 @@ import { ArtifactArchiver } from './artifacts/archive.js'
 import { recognizeDocument, recognizePdf } from './artifacts/ocr.js'
 import { createOcrSettingsStore } from './ocr-settings.js'
 import { scanFolder } from './artifacts/folder-import.js'
+import { revealLocalPath } from './reveal.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
@@ -950,6 +951,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
+          revealPath: async (input: { path: string }) => revealLocalPath(input.path),
           ocrArtifact: async (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => {
             const settings = ocrSettings.read()
             if (!settings.enabled) throw Object.assign(new Error('OCR 未启用，请先在左侧「⚙ 配置」里开启'), { status: 409 })

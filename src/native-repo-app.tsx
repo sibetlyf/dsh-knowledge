@@ -642,6 +642,65 @@ export function KnowledgeNativeRepo({
     setReloadToken(value => value + 1)
   }
   const [rowNotice, setRowNotice] = useState('')
+  // File-management dialogs: move one document, or create a knowledge base.
+  const [moveDraft, setMoveDraft] = useState<{ row: RepoDocument; baseId: string; group: string }>()
+  const [newBaseDraft, setNewBaseDraft] = useState<{ name: string }>()
+  const [manageBusy, setManageBusy] = useState(false)
+  const revealRow = async (row: RepoDocument): Promise<void> => {
+    setRowMenu(undefined)
+    if (apiBase === undefined) return
+    try {
+      const path = row.artifactId !== undefined
+        ? `artifacts/${encodeURIComponent(row.artifactId)}/reveal`
+        : `documents/${encodeURIComponent(row.id)}/reveal`
+      await requestJson(apiBase, path, undefined, { method: 'POST' })
+    } catch (failure) {
+      showToast(`无法定位文件：${errorMessage(failure)}`, 'error')
+    }
+  }
+  const openMoveDialog = (row: RepoDocument): void => {
+    setRowMenu(undefined)
+    setMoveDraft({ row, baseId: row.knowledgeBaseId || bases[0]?.id || '', group: '' })
+  }
+  const applyMove = async (): Promise<void> => {
+    if (moveDraft === undefined || apiBase === undefined || manageBusy) return
+    setManageBusy(true)
+    try {
+      const { row, baseId, group } = moveDraft
+      if (baseId.length > 0 && baseId !== row.knowledgeBaseId) {
+        await requestJson(apiBase, `documents/${encodeURIComponent(row.id)}/move`, undefined, { method: 'POST', body: { knowledgeBaseId: baseId } })
+      }
+      if (group.trim().length > 0) {
+        await requestJson(apiBase, 'document-groups', undefined, { method: 'POST', body: { knowledgeBaseId: baseId || row.knowledgeBaseId, ids: [row.id], group: group.trim() } })
+      }
+      setMoveDraft(undefined)
+      showToast('已移动')
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      showToast(`移动失败：${errorMessage(failure)}`, 'error')
+    } finally {
+      setManageBusy(false)
+    }
+  }
+  const createBaseFromMenu = async (): Promise<void> => {
+    if (newBaseDraft === undefined || apiBase === undefined || manageBusy) return
+    const name = newBaseDraft.name.trim()
+    if (name.length === 0) return
+    setManageBusy(true)
+    try {
+      await requestJson(apiBase, 'knowledge-bases', undefined, {
+        method: 'POST',
+        body: { draft: { name, description: `${name}（由资料库创建）`, defaultTags: [], extractionInstructions: '', writebackPolicy: 'conservative' } },
+      })
+      setNewBaseDraft(undefined)
+      showToast(`已创建知识库「${name}」`)
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      showToast(`创建知识库失败：${errorMessage(failure)}`, 'error')
+    } finally {
+      setManageBusy(false)
+    }
+  }
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' }>()
   const toastTimer = useRef<ReturnType<typeof globalThis.setTimeout>>()
   const showToast = (value: string, tone: 'info' | 'error' = 'info'): void => {
@@ -1338,6 +1397,8 @@ export function KnowledgeNativeRepo({
             {rowMenu.kind === 'row'
               ? <>
                 <button type="button" role="menuitem" onClick={() => { void ocrRow(rowMenu.row) }}>识别文字（OCR）</button>
+                <button type="button" role="menuitem" onClick={() => { void revealRow(rowMenu.row) }}>在资源管理器中打开</button>
+                <button type="button" role="menuitem" onClick={() => openMoveDialog(rowMenu.row)}>移动到…</button>
                 <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
               </>
               : <>
@@ -1357,8 +1418,45 @@ export function KnowledgeNativeRepo({
                   setCreateBaseId(rowMenu.baseId)
                   uploadInput.current?.click()
                 }}>上传文件到此知识库</button>
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewBaseDraft({ name: '' }) }}>新建知识库…</button>
               </>}
           </div>
+        </div>
+      )}
+      {moveDraft !== undefined && (
+        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setMoveDraft(undefined)}>
+          <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void applyMove() }} onMouseDown={event => event.stopPropagation()}>
+            <h4>{`移动「${moveDraft.row.title}」`}</h4>
+            <label>
+              <span>目标知识库</span>
+              <select value={moveDraft.baseId} onChange={event => setMoveDraft({ ...moveDraft, baseId: event.target.value })}>
+                {bases.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>分组</span>
+              <input type="text" value={moveDraft.group} placeholder="留空则保持原分组" onChange={event => setMoveDraft({ ...moveDraft, group: event.target.value })} />
+            </label>
+            <footer>
+              <button type="submit" disabled={manageBusy}>{manageBusy ? '移动中…' : '移动'}</button>
+              <button type="button" onClick={() => setMoveDraft(undefined)}>取消</button>
+            </footer>
+          </form>
+        </div>
+      )}
+      {newBaseDraft !== undefined && (
+        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setNewBaseDraft(undefined)}>
+          <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void createBaseFromMenu() }} onMouseDown={event => event.stopPropagation()}>
+            <h4>新建知识库</h4>
+            <label>
+              <span>名称</span>
+              <input type="text" value={newBaseDraft.name} maxLength={120} autoFocus placeholder="例如：项目规范" onChange={event => setNewBaseDraft({ name: event.target.value })} />
+            </label>
+            <footer>
+              <button type="submit" disabled={manageBusy || newBaseDraft.name.trim().length === 0}>{manageBusy ? '创建中…' : '创建'}</button>
+              <button type="button" onClick={() => setNewBaseDraft(undefined)}>取消</button>
+            </footer>
+          </form>
         </div>
       )}
       {sessionPane?.({ file: sessionFile, apiBase })}
