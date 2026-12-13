@@ -87,7 +87,7 @@ export interface ArtifactArchiverOptions {
   /** Recognize PDF papers and file them in the paper base with metadata. */
   paperEnabled?: boolean
   /** OCR fallback for images and text-less PDFs; Office is always parsed. */
-  ocrImage?: (bytes: Buffer, mediaType: string) => Promise<string | undefined>
+  ocrImage?: (bytes: Buffer, mediaType: string, signal?: AbortSignal) => Promise<string | undefined>
   /** Wall-clock budget for the whole OCR step; the upload never waits longer. */
   ocrBudgetMs?: number
   /** Knowledge base that receives papers; created once on first paper. */
@@ -203,6 +203,8 @@ export class ArtifactArchiver {
   private readonly now: () => Date
   private readonly records = new Map<string, ArtifactRecord>()
   private readonly recognition = { total: 0, done: 0, failed: 0, skipped: 0, active: 0, lastText: '' }
+  private readonly recognitionQueue: Array<{ entryId: string; bytes: Buffer; media: string; extension: string }> = []
+  private recognitionRunning = 0
   private readonly verifiedEntries = new Set<string>()
   private readonly mountedProjects = new Set<string>()
   private loading: Promise<void> | undefined
@@ -554,38 +556,67 @@ export class ArtifactArchiver {
   /** Background recognition: fill in the document body once the text is ready. */
   private queueRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string }): void {
     this.recognition.total += 1
-    void (async () => {
-      try {
-        const text = await Promise.race([
-          this.options.ocrImage!(job.bytes, job.media),
-          new Promise<undefined>(resolve => { globalThis.setTimeout(() => resolve(undefined), this.options.ocrBudgetMs ?? 120_000) }),
-        ])
-        if (text === undefined || text.trim().length === 0) {
-          this.recognition.skipped += 1
-          return
-        }
-        const entry = await this.options.provider.get(job.entryId)
-        if (entry === undefined) {
-          this.recognition.failed += 1
-          return
-        }
-        const body = entry.body.trim().length > 0
-          ? entry.body.trim() + '\n\n' + text.trim()
-          : text.trim()
-        await this.options.provider.update(entry.id, {
-          ...entry,
-          body: body.slice(0, this.options.maxContentChars),
-          tags: [...entry.tags, 'ocr'],
-        }, undefined, entry.version)
-        this.recognition.done += 1
-        this.recognition.lastText = text.slice(0, 200)
-      } catch {
-        this.recognition.failed += 1
-      } finally {
+    this.recognitionQueue.push(job)
+    this.pumpRecognition()
+  }
+
+  /** Two recognitions at a time: bounded model load and predictable memory. */
+  private pumpRecognition(): void {
+    while (this.recognitionRunning < 2 && this.recognitionQueue.length > 0) {
+      const job = this.recognitionQueue.shift()
+      if (job === undefined) return
+      this.recognitionRunning += 1
+      this.recognition.active += 1
+      void this.runRecognition(job).finally(() => {
+        this.recognitionRunning -= 1
         this.recognition.active -= 1
+        this.pumpRecognition()
+      })
+    }
+  }
+
+  private async runRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string }): Promise<void> {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined
+    try {
+      const text = await Promise.race([
+        this.options.ocrImage!(job.bytes, job.media, controller.signal),
+        new Promise<undefined>(resolve => {
+          timer = globalThis.setTimeout(() => {
+            controller.abort()
+            resolve(undefined)
+          }, this.options.ocrBudgetMs ?? 120_000)
+        }),
+      ])
+      if (text === undefined || text.trim().length === 0) {
+        this.recognition.skipped += 1
+        return
       }
-    })()
-    this.recognition.active += 1
+      const entry = await this.options.provider.get(job.entryId)
+      if (entry === undefined) {
+        this.recognition.failed += 1
+        return
+      }
+      // Append once per document: a retried job re-reads the body first.
+      if (entry.tags.includes('ocr')) {
+        this.recognition.skipped += 1
+        return
+      }
+      const body = entry.body.trim().length > 0
+        ? entry.body.trim() + '\n\n' + text.trim()
+        : text.trim()
+      await this.options.provider.update(entry.id, {
+        ...entry,
+        body: body.slice(0, this.options.maxContentChars),
+        tags: [...new Set([...entry.tags, 'ocr'])],
+      }, undefined, entry.version)
+      this.recognition.done += 1
+      this.recognition.lastText = text.slice(0, 200)
+    } catch {
+      this.recognition.failed += 1
+    } finally {
+      if (timer !== undefined) globalThis.clearTimeout(timer)
+    }
   }
 
   private async entryUsable(entryId: string): Promise<boolean> {

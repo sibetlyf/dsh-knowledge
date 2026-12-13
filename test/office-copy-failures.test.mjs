@@ -50,7 +50,7 @@ test('the Office copy leaves no directory behind and no viewer URL on failure', 
     fileState: async () => ({ viewerUrl: '/univer-viewer/?file=office-key' }),
   }
   await assert.rejects(
-    openUniverOfficeCopy(service, { workspace: root, sessionId: 's1', name: 'sample.pptx', bytes: new Uint8Array([1]) }),
+    openUniverOfficeCopy(service, { workspace: root, sessionId: 's1', name: 'sample.pptx', bytes: new Uint8Array([0x50, 0x4b, 3, 4]) }),
     /HTTP 500/,
   )
   assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.knowledge-office-')), [])
@@ -68,7 +68,7 @@ test('an unsupported format and an unavailable gateway are refused before any co
     /DOCX/,
   )
   await assert.rejects(
-    openUniverOfficeCopy(service, { workspace: root, sessionId: 's1', name: 'sample.pptx', bytes: new Uint8Array([1]) }),
+    openUniverOfficeCopy(service, { workspace: root, sessionId: 's1', name: 'sample.pptx', bytes: new Uint8Array([0x50, 0x4b, 3, 4]) }),
     /不可用/,
   )
   assert.deepEqual(await readdir(root), [])

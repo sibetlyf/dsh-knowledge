@@ -282,14 +282,24 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         ...(attachments === undefined ? {} : {
           resolveUpload: async (upload) => {
             try {
+              // Stop reading as soon as the file exceeds the archive limit: an
+              // unbounded attachment stream must never be fully buffered.
+              const limit = resolved.artifactArchiveMaxFileBytes
               if (upload.kind === 'image' && attachments.readImage !== undefined) {
                 const image = await attachments.readImage(upload.ref)
+                if (image.data.byteLength > limit) return undefined
                 const mediaType = image.ref?.mediaType ?? upload.mediaType
                 return { name: upload.name, bytes: Buffer.from(image.data), ...mediaType === undefined ? {} : { mediaType } }
               }
               if (attachments.readFileStream !== undefined) {
                 const chunks: Buffer[] = []
-                for await (const chunk of attachments.readFileStream(upload.ref)) chunks.push(Buffer.from(chunk))
+                let size = 0
+                for await (const chunk of attachments.readFileStream(upload.ref)) {
+                  const buffer = Buffer.from(chunk)
+                  size += buffer.byteLength
+                  if (size > limit) return undefined
+                  chunks.push(buffer)
+                }
                 return { name: upload.name, bytes: Buffer.concat(chunks), ...upload.mediaType === undefined ? {} : { mediaType: upload.mediaType } }
               }
             } catch (error) {
@@ -298,7 +308,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             return undefined
           },
         }),
-        ocrImage: async (bytes: Buffer, mediaType: string) => {
+        ocrImage: async (bytes: Buffer, mediaType: string, signal?: AbortSignal) => {
           const settings = ocrSettings.read()
           if (!settings.enabled || settings.apiKey === undefined) return undefined
           const options = {
@@ -309,8 +319,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             maxPages: settings.maxPages,
           }
           return mediaType === 'application/pdf'
-            ? recognizePdf(bytes, options)
-            : recognizeDocument(bytes, mediaType, options)
+            ? recognizePdf(bytes, options, signal)
+            : recognizeDocument(bytes, mediaType, options, signal)
         },
         logger: runtime.logger,
       })
@@ -941,6 +951,10 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   } catch (error) {
                     job.status = 'failed'
                     job.error = error instanceof Error ? error.message : String(error)
+                  } finally {
+                    // Keep the job readable for a while, then forget it: the map
+                    // lives in the process and must not grow without bound.
+                    globalThis.setTimeout(() => uploadJobs.delete(jobId), 10 * 60_000).unref?.()
                   }
                 })()
               })

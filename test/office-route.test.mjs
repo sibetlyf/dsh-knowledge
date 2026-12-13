@@ -45,7 +45,7 @@ test('Office 编辑副本经资料库路由导入、导出并写回新版本', a
   const archives = join(root, 'archives')
 
   const source = join(workspace, '演示.pptx')
-  await writeFile(source, Buffer.from('original-bytes'))
+  await writeFile(source, Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('original-bytes')]))
 
   const observer = new LocalKnowledgeProvider(databasePath)
   const archiver = new ArtifactArchiver({
