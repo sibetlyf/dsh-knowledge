@@ -180,7 +180,7 @@ export interface ArtifactArchiveStatus {
     failed: number
   }
   /** Background OCR counters; absent when nothing was recognised yet. */
-  recognition?: { total: number; done: number; failed: number; skipped: number; active: number }
+  recognition?: { total: number; done: number; failed: number; skipped: number; active: number; pending: number }
 }
 
 /**
@@ -276,7 +276,7 @@ export class ArtifactArchiver {
       done: this.activeBatch?.done ?? 0,
       ...this.activeBatch?.current === undefined ? {} : { current: this.activeBatch.current },
       ...this.lastCompletion === undefined ? {} : { last: this.lastCompletion },
-      recognition: { ...this.recognition },
+      recognition: { ...this.recognition, pending: this.recognitionQueue.length },
     }
   }
 

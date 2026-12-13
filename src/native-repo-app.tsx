@@ -633,7 +633,12 @@ export function KnowledgeNativeRepo({
     if (apiBase === undefined) return
     try {
       await requestJson(apiBase, `entries/${encodeURIComponent(row.id)}/archive`, undefined, { method: 'POST' })
-    } catch { /* archived entries may already be gone; still hide it locally */ }
+    } catch (failure) {
+      // Only the server can move a file to the trash: never hide it locally
+      // when the archive request failed.
+      showToast(`无法移入垃圾箱：${errorMessage(failure)}`, 'error')
+      return
+    }
     const next = new Set(trashIds)
     next.add(row.id)
     setTrashIds(next)
@@ -810,7 +815,7 @@ export function KnowledgeNativeRepo({
   const [creatingBusy, setCreatingBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadingName, setUploadingName] = useState('')
-  const [ocrProgress, setOcrProgress] = useState<{ active: number; total: number; done: number; failed: number; skipped: number }>()
+  const [ocrProgress, setOcrProgress] = useState<{ active: number; total: number; done: number; failed: number; skipped: number; pending: number }>()
   const uploadInput = useRef<HTMLInputElement | null>(null)
   // Background recognition progress: polled while any OCR job is running.
   useEffect(() => {
@@ -819,16 +824,17 @@ export function KnowledgeNativeRepo({
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined
     const tick = async (): Promise<void> => {
       const state = await requestJson(apiBase, 'artifacts/status', controller.signal)
-        .catch(() => undefined) as { recognition?: { active?: number; total?: number; done?: number; failed?: number; skipped?: number } } | undefined
+        .catch(() => undefined) as { recognition?: { active?: number; total?: number; done?: number; failed?: number; skipped?: number; pending?: number } } | undefined
       if (controller.signal.aborted) return
       const recognition = state?.recognition
-      if (recognition !== undefined && (recognition.active ?? 0) > 0) {
+      if (recognition !== undefined && ((recognition.active ?? 0) > 0 || (recognition.pending ?? 0) > 0)) {
         setOcrProgress({
           active: recognition.active ?? 0,
           total: recognition.total ?? 0,
           done: recognition.done ?? 0,
           failed: recognition.failed ?? 0,
           skipped: recognition.skipped ?? 0,
+          pending: recognition.pending ?? 0,
         })
         setReloadToken(value => (value === 0 ? value : value))
       } else {
@@ -1288,7 +1294,7 @@ export function KnowledgeNativeRepo({
             <div className="dsh-knowledge-repo-ocr-progress" role="status">
               <div className="dsh-knowledge-repo-ocr-progress-head">
                 <span className="dsh-knowledge-repo-spinner" />
-                <span>后台识别中</span>
+                <span>后台识别中{ocrProgress.pending > 0 ? `（排队 ${ocrProgress.pending}）` : ''}</span>
                 <em>{ocrProgress.done + ocrProgress.failed + ocrProgress.skipped}/{ocrProgress.total}</em>
               </div>
               <div className="dsh-knowledge-repo-ocr-bar" aria-hidden="true">
