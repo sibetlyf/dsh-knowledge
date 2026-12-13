@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteFile } from '../atomic-file.js'
 import { isRepositoryExtension } from '../repository-files.js'
@@ -90,6 +90,8 @@ export interface ArtifactArchiverOptions {
   ocrImage?: (bytes: Buffer, mediaType: string, signal?: AbortSignal) => Promise<string | undefined>
   /** Wall-clock budget for the whole OCR step; the upload never waits longer. */
   ocrBudgetMs?: number
+  /** Keep tool-discovered files inside the session workspace (default on). */
+  restrictAutoCaptureToWorkspace?: boolean
   /** Knowledge base that receives papers; created once on first paper. */
   paperBaseName?: string
   /** Reads uploaded attachment bytes; absent when the Host has no attachment service. */
@@ -387,6 +389,18 @@ export class ArtifactArchiver {
     const key = pathKey(absolute)
     const skipped = (reason: string): CaptureOutcome => ({ action: 'skipped', item: { path: absolute, display, action: 'skipped', reason }, key })
     if (this.isExcluded(absolute)) return skipped('命中默认排除目录')
+    // Paths inferred from tool arguments and command text are not user intent:
+    // keep them inside the session workspace so nothing outside is archived.
+    if (this.options.restrictAutoCaptureToWorkspace !== false && baseDir !== undefined
+      && (candidate.source === 'file-tool' || candidate.source === 'workspace-change')) {
+      const workspaceRoot = resolve(baseDir)
+      const realRoot = await realpath(workspaceRoot).catch(() => workspaceRoot)
+      const realTarget = await realpath(absolute).catch(() => undefined)
+      if (realTarget === undefined) return skipped('文件不存在，跳过自动归档')
+      if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
+        return skipped('自动发现的文件不在项目目录内，已跳过（可用 present 明确交付）')
+      }
+    }
     const extension = normalizeExtension(absolute)
     if (!isRepositoryExtension(extension)) return skipped('仅归档 Markdown、PDF 和 Office 文件')
     // Configuration may further narrow files discovered through file tools.

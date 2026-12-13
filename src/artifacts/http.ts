@@ -6,7 +6,7 @@
  *  · 路径必须落在 artifacts 目录内（resolve 后前缀校验），不接受任意 path 参数；
  *  · 列表默认按更新时间倒序，可按显示名/扩展名过滤。
  */
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 
 export interface ArtifactIndexEntry {
@@ -43,19 +43,22 @@ export interface ArtifactsHttpResult {
 
 type IndexFile = { version?: number; artifacts?: Record<string, ArtifactIndexEntry> }
 
-let cached: { at: number; entries: ArtifactIndexEntry[] } | undefined
+// The cache belongs to one archive root: two roots in one process must never
+// serve each other's manifest.
+let cached: { root: string; at: number; entries: ArtifactIndexEntry[] } | undefined
 
 export async function listArtifacts(deps: ArtifactsHttpDeps, query: URLSearchParams): Promise<ArtifactsHttpResult> {
   const text = query.get('query')?.trim().toLowerCase() ?? ''
   const limit = Math.max(1, Math.min(Number(query.get('limit') ?? 60) || 60, 200))
   const now = Date.now()
-  if (cached === undefined || now - cached.at > 5_000) {
+  const root = resolve(deps.root)
+  if (cached === undefined || cached.root !== root || now - cached.at > 5_000) {
     try {
-      const raw = await readFile(join(deps.root, 'index.json'), 'utf8')
+      const raw = await readFile(join(root, 'index.json'), 'utf8')
       const index = JSON.parse(raw) as IndexFile
-      cached = { at: now, entries: Object.values(index.artifacts ?? {}) }
+      cached = { root, at: now, entries: Object.values(index.artifacts ?? {}) }
     } catch {
-      cached = { at: now, entries: [] }
+      cached = { root, at: now, entries: [] }
     }
   }
   const entries = cached.entries
@@ -103,7 +106,14 @@ export async function readArtifactBytes(deps: ArtifactsHttpDeps, id: string): Pr
   try {
     const info = await stat(target)
     if (!info.isFile()) return { status: 404, body: { error: 'artifact blob is not a file' } }
-    const bytes = new Uint8Array(await readFile(target))
+    // Re-check containment on the real path so a symlink inside the archive
+    // cannot redirect a read outside it.
+    const realRoot = await realpath(rootResolved).catch(() => rootResolved)
+    const realTarget = await realpath(target).catch(() => target)
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
+      return { status: 400, body: { error: 'artifact path is outside the artifacts directory' } }
+    }
+    const bytes = new Uint8Array(await readFile(realTarget))
     const parsed = JSON.parse(await readFile(join(deps.root, 'index.json'), 'utf8')) as IndexFile
     const entry = Object.values(parsed.artifacts ?? {}).find((item) => item.id === id)
     return {
@@ -150,7 +160,10 @@ export async function replaceArtifactBytes(
   const rootResolved = resolve(deps.root)
   if (!target.startsWith(rootResolved + sep)) return { status: 400, body: { error: 'blob path escaped the artifacts directory' } }
   await mkdir(dirname(target), { recursive: true })
-  await writeFile(target, bytes)
+  // Content-addressed blobs are immutable: an existing file already holds the
+  // same bytes, so re-writing it only adds a torn-write window.
+  const existing = await readFile(target).catch(() => undefined)
+  if (existing === undefined) await writeFile(target, bytes)
 
   artifacts[key] = {
     ...entry,
@@ -160,10 +173,16 @@ export async function replaceArtifactBytes(
     version: (entry.version ?? 1) + 1,
     updatedAt: new Date().toISOString(),
   }
-  const tmp = indexPath + '.tmp'
+  // Unique temporary name + rename: concurrent replacements never share a file.
+  const tmp = `${indexPath}.${process.pid}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.tmp`
   await writeFile(tmp, JSON.stringify({ ...parsed, artifacts }, null, 2))
-  const { rename } = await import('node:fs/promises')
-  await rename(tmp, indexPath)
+  const { rename, unlink } = await import('node:fs/promises')
+  try {
+    await rename(tmp, indexPath)
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined)
+    throw error
+  }
   cached = undefined
   return { status: 200, body: { id, version: artifacts[key]?.version ?? 1, sha256, size: bytes.byteLength } }
 }
