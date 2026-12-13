@@ -265,6 +265,16 @@ export class RemoteKnowledgeProvider implements KnowledgeProvider {
     })
   }
 
+  async moveDocumentGroup(knowledgeBaseId: string, group: string, targetKnowledgeBaseId: string, targetGroup?: string, signal?: AbortSignal): Promise<{ moved: number }> {
+    // The server owns the batch: one request keeps the move atomic from the
+    // caller's point of view instead of N round trips.
+    return this.request<{ moved: number }>('document-groups/move', {
+      method: 'POST',
+      body: { knowledgeBaseId, group, targetKnowledgeBaseId, ...targetGroup === undefined || targetGroup.trim().length === 0 ? {} : { targetGroup } },
+      signal,
+    })
+  }
+
   async archive(id: string, signal?: AbortSignal): Promise<KnowledgeEntry> {
     return this.request<KnowledgeEntry>(`entries/${encodeURIComponent(id)}/archive`, { method: 'POST', signal })
   }

@@ -60,6 +60,8 @@ export interface KnowledgeProvider {
   listDocumentIndex(request: KnowledgeDocumentIndexRequest, signal?: AbortSignal): Promise<KnowledgeDocumentIndexResult>
   getDocument(id: string, signal?: AbortSignal): Promise<KnowledgeDocument | undefined>
   moveDocument(id: string, knowledgeBaseId: string, signal?: AbortSignal): Promise<KnowledgeEntry>
+  /** Move every active document of one group, optionally renaming the group. */
+  moveDocumentGroup(knowledgeBaseId: string, group: string, targetKnowledgeBaseId: string, targetGroup?: string, signal?: AbortSignal): Promise<{ moved: number }>
   listMounts(targetKind?: KnowledgeMountTargetKind, targetId?: string, signal?: AbortSignal): Promise<KnowledgeMount[]>
   upsertMount(draft: KnowledgeMountDraft, signal?: AbortSignal): Promise<KnowledgeMount>
   applyMountBatch(batch: KnowledgeMountBatch, signal?: AbortSignal): Promise<KnowledgeMountBatchResult>

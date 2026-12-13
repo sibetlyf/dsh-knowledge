@@ -1072,6 +1072,24 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     return entry
   }
 
+  async moveDocumentGroup(knowledgeBaseId: string, group: string, targetKnowledgeBaseId: string, targetGroup?: string): Promise<{ moved: number }> {
+    this.assertOpen()
+    await this.documentsReady
+    const source = normalizeDocumentGroup(group)
+    const target = targetGroup === undefined || targetGroup.trim().length === 0 ? source : normalizeDocumentGroup(targetGroup)
+    const rows = this.db.prepare(
+      "SELECT id FROM knowledge_entries WHERE knowledge_base_id=? AND document_group=? AND status='active' ORDER BY title COLLATE NOCASE",
+    ).all(knowledgeBaseId, source) as SqlRow[]
+    let moved = 0
+    for (const row of rows) {
+      const id = String(row.id)
+      await this.moveDocument(id, targetKnowledgeBaseId)
+      await this.assignDocumentGroup(targetKnowledgeBaseId, [id], target)
+      moved += 1
+    }
+    return { moved }
+  }
+
   private updateEntry(id: string, input: KnowledgeDraft, changeKind: 'update' | 'restore'): KnowledgeEntry {
     const currentRow = this.db.prepare(`SELECT ${ENTRY_COLUMNS} FROM knowledge_entries WHERE id = ?`).get(id) as SqlRow | undefined
     if (currentRow === undefined) throw notFound('knowledge entry', id)

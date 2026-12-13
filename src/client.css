@@ -2252,4 +2252,5 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
   .dsh-knowledge-repo>section.dsh-knowledge-repo-document{grid-column:1;grid-row:2}
   .dsh-knowledge-repo>.dsh-knowledge-repo-session{grid-column:1;grid-row:3}
   .dsh-knowledge-repo>.dsh-knowledge-repo-splitter{display:none}
-}
+}.dsh-knowledge-repo-dialog-check{flex-direction:row!important;align-items:center;gap:8px!important}
+.dsh-knowledge-repo-dialog-check input{width:auto}

@@ -1220,16 +1220,26 @@ async function dispatch(
     }))
   }
 
-  if (segments[0] === 'document-groups' && segments.length === 1) {
-    if (method === 'GET') {
+  if (segments[0] === 'document-groups') {
+    if (method === 'GET' && segments.length === 1) {
       requirePermission(actor.permissions, 'read')
       return sendJson(res, 200, await provider.listDocumentGroups(requiredString(url.searchParams.get('knowledgeBaseId'), 'knowledgeBaseId')))
     }
-    if (method === 'POST') {
+    if (method === 'POST' && segments.length === 1) {
       requirePermission(actor.permissions, 'write')
       const body = await readObject(req)
       if (!Array.isArray(body.ids) || body.ids.some(id => typeof id !== 'string') || typeof body.group !== 'string') throw httpError(400, '文档分组参数无效')
       return sendJson(res, 200, await provider.assignDocumentGroup(requiredString(body.knowledgeBaseId, 'knowledgeBaseId'), body.ids as string[], body.group))
+    }
+    if (method === 'POST' && segments[1] === 'move' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      return sendJson(res, 200, await provider.moveDocumentGroup(
+        requiredString(body.knowledgeBaseId, 'knowledgeBaseId'),
+        requiredString(body.group, 'group'),
+        requiredString(body.targetKnowledgeBaseId, 'targetKnowledgeBaseId'),
+        typeof body.targetGroup === 'string' ? body.targetGroup : undefined,
+      ))
     }
   }
 

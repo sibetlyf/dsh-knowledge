@@ -648,7 +648,7 @@ export function KnowledgeNativeRepo({
   }
   const [rowNotice, setRowNotice] = useState('')
   // File-management dialogs: move one document, or create a knowledge base.
-  const [moveDraft, setMoveDraft] = useState<{ row: RepoDocument; baseId: string; group: string }>()
+  const [moveDraft, setMoveDraft] = useState<{ row: RepoDocument; baseId: string; group: string; wholeGroup: boolean }>()
   const [newBaseDraft, setNewBaseDraft] = useState<{ name: string }>()
   const [manageBusy, setManageBusy] = useState(false)
   const revealRow = async (row: RepoDocument): Promise<void> => {
@@ -665,21 +665,34 @@ export function KnowledgeNativeRepo({
   }
   const openMoveDialog = (row: RepoDocument): void => {
     setRowMenu(undefined)
-    setMoveDraft({ row, baseId: row.knowledgeBaseId || bases[0]?.id || '', group: '' })
+    setMoveDraft({ row, baseId: row.knowledgeBaseId || bases[0]?.id || '', group: '', wholeGroup: false })
   }
   const applyMove = async (): Promise<void> => {
     if (moveDraft === undefined || apiBase === undefined || manageBusy) return
     setManageBusy(true)
     try {
-      const { row, baseId, group } = moveDraft
-      if (baseId.length > 0 && baseId !== row.knowledgeBaseId) {
-        await requestJson(apiBase, `documents/${encodeURIComponent(row.id)}/move`, undefined, { method: 'POST', body: { knowledgeBaseId: baseId } })
-      }
-      if (group.trim().length > 0) {
-        await requestJson(apiBase, 'document-groups', undefined, { method: 'POST', body: { knowledgeBaseId: baseId || row.knowledgeBaseId, ids: [row.id], group: group.trim() } })
+      const { row, baseId, group, wholeGroup } = moveDraft
+      if (wholeGroup) {
+        const result = await requestJson(apiBase, 'document-groups/move', undefined, {
+          method: 'POST',
+          body: {
+            knowledgeBaseId: row.knowledgeBaseId,
+            group: row.group,
+            targetKnowledgeBaseId: baseId || row.knowledgeBaseId,
+            ...group.trim().length === 0 ? {} : { targetGroup: group.trim() },
+          },
+        }) as { moved?: number }
+        showToast(`已移动分组「${group.trim() || row.group}」，共 ${result?.moved ?? 0} 篇`)
+      } else {
+        if (baseId.length > 0 && baseId !== row.knowledgeBaseId) {
+          await requestJson(apiBase, `documents/${encodeURIComponent(row.id)}/move`, undefined, { method: 'POST', body: { knowledgeBaseId: baseId } })
+        }
+        if (group.trim().length > 0) {
+          await requestJson(apiBase, 'document-groups', undefined, { method: 'POST', body: { knowledgeBaseId: baseId || row.knowledgeBaseId, ids: [row.id], group: group.trim() } })
+        }
+        showToast('已移动')
       }
       setMoveDraft(undefined)
-      showToast('已移动')
       setReloadToken(value => value + 1)
     } catch (failure) {
       showToast(`移动失败：${errorMessage(failure)}`, 'error')
@@ -1466,6 +1479,10 @@ export function KnowledgeNativeRepo({
             <label>
               <span>分组</span>
               <input type="text" value={moveDraft.group} placeholder="留空则保持原分组" onChange={event => setMoveDraft({ ...moveDraft, group: event.target.value })} />
+            </label>
+            <label className="dsh-knowledge-repo-dialog-check">
+              <input type="checkbox" checked={moveDraft.wholeGroup} onChange={event => setMoveDraft({ ...moveDraft, wholeGroup: event.target.checked })} />
+              <span>{`移动整个分组「${moveDraft.row.group || '未分组'}」下的全部文档`}</span>
             </label>
             <footer>
               <button type="submit" disabled={manageBusy}>{manageBusy ? '移动中…' : '移动'}</button>
