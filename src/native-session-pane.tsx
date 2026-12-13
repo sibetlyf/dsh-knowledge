@@ -23,6 +23,9 @@ interface SessionEventLike {
   }
 }
 
+/** One previewed file larger than this is not attached to the session. */
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+
 interface SessionEntryLike {
   type?: string
   event?: SessionEventLike
@@ -431,6 +434,10 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
       try {
         const response = await fetch(current.url, { credentials: 'include', cache: 'no-store', signal: controller.signal, headers: { 'x-dsh-knowledge-client': 'management-web', accept: '*/*' } })
         if (!response.ok) throw new Error(`读取文件失败（HTTP ${response.status}）`)
+        const declared = Number(response.headers.get('content-length') ?? 0)
+        if (Number.isFinite(declared) && declared > MAX_ATTACHMENT_BYTES) {
+          throw new Error(`文件超过 ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB，未附加到会话`)
+        }
         const blob = current.kind === 'text'
           ? new Blob([await response.text().then(raw => {
               try {
@@ -440,6 +447,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
             })], { type: 'text/markdown;charset=utf-8' })
           : await response.blob()
         if (controller.signal.aborted) return
+        if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`文件超过 ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB，未附加到会话`)
         const name = current.kind === 'text' && !/\.[a-z0-9]+$/iu.test(current.name) ? `${current.name}.md` : current.name
         const uploaded = await fileUpload.upload(activeSessionId, blob, name)
         if (uploaded.ok === false) throw new Error(uploaded.error?.message ?? '上传附件失败')

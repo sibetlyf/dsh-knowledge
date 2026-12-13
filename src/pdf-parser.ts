@@ -64,6 +64,14 @@ export function extractPdfText(buffer: Buffer): string {
   return textChunks.join('\n\n')
 }
 
+/** 估算 PDF 页数：统计 /Type /Page 对象（不含 /Pages 节点）。 */
+export function countPdfPages(buffer: Buffer): number {
+  if (!buffer || buffer.length === 0) return 0
+  const text = buffer.toString('latin1')
+  const matches = text.match(/\/Type\s*\/Page(?![sA-Za-z])/g)
+  return matches === null ? 0 : matches.length
+}
+
 /** 查找子 Buffer 偏移 */
 function findSubarray(source: Buffer, target: Buffer, start: number): number {
   return source.indexOf(target, start)

@@ -1361,8 +1361,20 @@ export function KnowledgeNativeRepo({
       <div
         className="dsh-knowledge-repo-splitter"
         role="separator"
+        tabIndex={0}
         aria-orientation="vertical"
         aria-label="调整文件栏宽度"
+        aria-valuemin={170}
+        aria-valuemax={620}
+        aria-valuenow={filesWidth}
+        onKeyDown={event => {
+          const step = event.shiftKey ? 40 : 12
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.preventDefault()
+          const next = Math.max(170, Math.min(620, filesWidth + (event.key === 'ArrowLeft' ? -step : step)))
+          setFilesWidth(next)
+          storeWidth('dsh-knowledge.col-files', next)
+        }}
         onPointerDown={event => startColumnDrag(event, filesWidth, width => { setFilesWidth(width); storeWidth('dsh-knowledge.col-files', width) }, 'files')}
       />
       <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
@@ -1387,8 +1399,20 @@ export function KnowledgeNativeRepo({
       <div
         className="dsh-knowledge-repo-splitter"
         role="separator"
+        tabIndex={0}
         aria-orientation="vertical"
         aria-label="调整会话栏宽度"
+        aria-valuemin={240}
+        aria-valuemax={720}
+        aria-valuenow={railWidth}
+        onKeyDown={event => {
+          const step = event.shiftKey ? 40 : 12
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.preventDefault()
+          const next = Math.max(240, Math.min(720, railWidth + (event.key === 'ArrowLeft' ? step : -step)))
+          setRailWidth(next)
+          storeWidth('dsh-knowledge.col-rail', next)
+        }}
         onPointerDown={event => startColumnDrag(event, railWidth, width => { setRailWidth(width); storeWidth('dsh-knowledge.col-rail', width) }, 'rail')}
       />
       {rowMenu !== undefined && (

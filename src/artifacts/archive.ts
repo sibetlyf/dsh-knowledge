@@ -8,6 +8,7 @@ import type { KnowledgeProvider } from '../provider.js'
 import type { SessionLike } from '../runtime.js'
 import { extractPaperMetadata, type PaperMetadata } from './paper.js'
 import type { KnowledgeWriteEvent } from '../knowledge-events.js'
+import { countPdfPages } from '../pdf-parser.js'
 import {
   collectTurnArtifacts,
   type ArtifactCandidate,
@@ -449,7 +450,12 @@ export class ArtifactArchiver {
     await this.writeBlob(blob, input.bytes)
     let content = extractArtifactContent(input.extension, input.bytes, this.options.maxContentChars)
     // Recognition runs in the background so an upload never waits for it.
-    const ocrMedia = content.text.trim().length === 0
+    // A PDF qualifies when its text layer is thin for its page count: covers
+    // both fully scanned documents and mixed documents with a text cover page.
+    const pdfPages = input.extension === 'pdf' ? countPdfPages(input.bytes) : 0
+    const textLength = content.text.trim().length
+    const needsRecognition = textLength === 0 || (pdfPages > 0 && textLength < 40 * pdfPages)
+    const ocrMedia = needsRecognition
       ? (input.extension === 'png' ? 'image/png'
         : input.extension === 'jpg' || input.extension === 'jpeg' ? 'image/jpeg'
           : input.extension === 'webp' ? 'image/webp'

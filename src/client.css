@@ -2236,4 +2236,20 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-dialog footer{display:flex;justify-content:flex-end;gap:8px}
 .dsh-knowledge-repo-dialog footer button{border:1px solid var(--knowledge-border);background:var(--knowledge-control);border-radius:7px;padding:6px 14px;font-size:12.5px;cursor:pointer}
 .dsh-knowledge-repo-dialog footer button[type="submit"]{background:var(--accent,#2f6fd0);border-color:var(--accent,#2f6fd0);color:#fff}
-.dsh-knowledge-repo-dialog footer button:disabled{opacity:.55;cursor:default}
+.dsh-knowledge-repo-dialog footer button:disabled{opacity:.55;cursor:default}/* 分隔条可用键盘聚焦与拖动 */
+.dsh-knowledge-repo-splitter:focus-visible{outline:2px solid var(--accent,#2f6fd0);outline-offset:1px;background:var(--knowledge-border)}
+/* 窄屏：三栏改为上下布局，避免横向溢出 */
+@media (max-width: 980px){
+  .dsh-knowledge-repo{grid-template-columns:var(--kn-files,190px) 6px minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr) 6px minmax(220px,34%)!important}
+  .dsh-knowledge-repo>section.dsh-knowledge-repo-document{grid-column:3;grid-row:1}
+  .dsh-knowledge-repo>.dsh-knowledge-repo-session{grid-column:1 / -1;grid-row:3}
+  .dsh-knowledge-repo>.dsh-knowledge-repo-splitter:nth-of-type(2){display:block;grid-column:1 / -1;grid-row:2;cursor:row-resize}
+  .dsh-knowledge-repo>.dsh-knowledge-repo-splitter:nth-of-type(1){display:block}
+}
+@media (max-width: 640px){
+  .dsh-knowledge-repo{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto minmax(0,1fr) minmax(180px,34%)!important}
+  .dsh-knowledge-repo>.dsh-knowledge-repo-files{grid-column:1;grid-row:1;max-height:38vh}
+  .dsh-knowledge-repo>section.dsh-knowledge-repo-document{grid-column:1;grid-row:2}
+  .dsh-knowledge-repo>.dsh-knowledge-repo-session{grid-column:1;grid-row:3}
+  .dsh-knowledge-repo>.dsh-knowledge-repo-splitter{display:none}
+}
