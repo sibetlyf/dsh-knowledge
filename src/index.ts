@@ -325,6 +325,9 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         logger: runtime.logger,
       })
     : undefined
+  // Recognition jobs left by a previous process are resumed from the manifest
+  // they were written to, so an upload never loses its text silently.
+  if (artifactArchiver !== undefined) void artifactArchiver.resumeRecognition?.().catch(() => undefined)
 
   const coordinator = new ExtractionCoordinator(runtime, provider, resolved, () => (
     clientSettings.writebackProvider && clientSettings.writebackModel

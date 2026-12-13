@@ -161,6 +161,7 @@ interface CaptureOutcome {
 
 const EMPTY_SUMMARY: ArtifactIngestSummary = { captured: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0, items: [] }
 const MANIFEST_FILE = 'index.json'
+const PENDING_RECOGNITION_FILE = 'ocr-jobs.json'
 const MAX_CANDIDATES = 256
 const MAX_BODY_CHARS = 49_500
 const UPLOAD_KEY = '\u0000upload:'
@@ -207,8 +208,9 @@ export class ArtifactArchiver {
   private readonly now: () => Date
   private readonly records = new Map<string, ArtifactRecord>()
   private readonly recognition = { total: 0, done: 0, failed: 0, skipped: 0, active: 0, lastText: '' }
-  private readonly recognitionQueue: Array<{ entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[] }> = []
+  private readonly recognitionQueue: Array<{ entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[]; blob?: string }> = []
   private recognitionRunning = 0
+  private pendingRecognition: Array<{ entryId: string; blob: string; media: string; extension: string; pages?: number[] }> = []
   private readonly verifiedEntries = new Set<string>()
   private readonly mountedProjects = new Set<string>()
   private loading: Promise<void> | undefined
@@ -559,7 +561,7 @@ export class ArtifactArchiver {
         ...context.route === undefined ? {} : { route: context.route },
       })
     }
-    if (recognition !== undefined) this.queueRecognition({ ...recognition, entryId: entry.id })
+    if (recognition !== undefined) this.queueRecognition({ ...recognition, entryId: entry.id, blob })
     return item(action, entry.id, this.itemDetails(input, baseId, draft, paper))
   }
 
@@ -590,11 +592,48 @@ export class ArtifactArchiver {
 
 
   /** Background recognition: fill in the document body once the text is ready. */
-  private queueRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[] }): void {
+  private queueRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[]; blob?: string }): void {
     this.recognition.total += 1
     this.recognitionQueue.push(job)
+    this.rememberPending(job, true)
     this.pumpRecognition()
   }
+
+  /** Persist which documents still await recognition, so a restart resumes them. */
+  private rememberPending(job: { entryId: string; media: string; extension: string; pages?: number[]; blob?: string }, add: boolean): void {
+    if (job.blob === undefined) return
+    const record = { entryId: job.entryId, blob: job.blob, media: job.media, extension: job.extension, ...job.pages === undefined ? {} : { pages: job.pages } }
+    const next = add
+      ? [...this.pendingRecognition.filter(item => item.entryId !== job.entryId), record]
+      : this.pendingRecognition.filter(item => item.entryId !== job.entryId)
+    this.pendingRecognition = next
+    void atomicWriteFile(join(this.root, PENDING_RECOGNITION_FILE), `${JSON.stringify({ version: 1, jobs: next }, null, 2)}\n`, { mode: 0o600 }).catch(() => undefined)
+  }
+
+  /** Re-queue recognition jobs left behind by a previous process. */
+  async resumeRecognition(): Promise<number> {
+    if (this.options.ocrImage === undefined) return 0
+    let stored: Array<{ entryId: string; blob: string; media: string; extension: string; pages?: number[] }> = []
+    try {
+      const raw = JSON.parse(await readFile(join(this.root, PENDING_RECOGNITION_FILE), 'utf8')) as { jobs?: unknown }
+      if (Array.isArray(raw.jobs)) stored = raw.jobs as typeof stored
+    } catch {
+      return 0
+    }
+    let resumed = 0
+    for (const job of stored) {
+      if (typeof job.entryId !== 'string' || typeof job.blob !== 'string') continue
+      const bytes = await readFile(join(this.root, job.blob)).catch(() => undefined)
+      if (bytes === undefined) continue
+      this.pendingRecognition = this.pendingRecognition.filter(item => item.entryId !== job.entryId)
+      this.recognitionQueue.push({ entryId: job.entryId, bytes, media: job.media, extension: job.extension, ...job.pages === undefined ? {} : { pages: job.pages }, blob: job.blob })
+      this.recognition.total += 1
+      resumed += 1
+    }
+    this.pumpRecognition()
+    return resumed
+  }
+
 
   /** Two recognitions at a time: bounded model load and predictable memory. */
   private pumpRecognition(): void {
@@ -611,7 +650,7 @@ export class ArtifactArchiver {
     }
   }
 
-  private async runRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[] }): Promise<void> {
+  private async runRecognition(job: { entryId: string; bytes: Buffer; media: string; extension: string; pages?: number[]; blob?: string }): Promise<void> {
     const controller = new AbortController()
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined
     try {
@@ -652,6 +691,7 @@ export class ArtifactArchiver {
       this.recognition.failed += 1
     } finally {
       if (timer !== undefined) globalThis.clearTimeout(timer)
+      this.rememberPending({ entryId: job.entryId, media: job.media, extension: job.extension, ...job.blob === undefined ? {} : { blob: job.blob } }, false)
     }
   }
 
