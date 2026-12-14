@@ -35,6 +35,10 @@ export interface ExtractionCheckpoint {
   save(proposals: PlannedWrite[]): void
 }
 
+/** 资料库/制品类知识库只接收用户上传的附件与生成的制品，不接收会话知识回写。 */
+export function isArtifactStorageBase(name: string): boolean {
+  return /资料库|制品|上传与解析|论文库/u.test(name)
+}
 export class ExtractionCoordinator {
   private closing = false
   private readonly shutdown = new AbortController()
@@ -63,6 +67,7 @@ export class ExtractionCoordinator {
     if (this.closing) throw new Error('knowledge coordinator is shutting down')
     const mounts = (await this.provider.resolveMounts(snapshot.sessionId, snapshot.projectId, parentSignal))
       .filter(mount => mount.writeMode !== 'none')
+      .filter(mount => !isArtifactStorageBase(mount.base.name))
     if (mounts.length === 0) {
       if (checkpoint?.load()?.length) throw new Error('回写计划的可写挂载已撤回，请恢复挂载后重试')
       return this.completeEmpty(snapshot.sourceKey, 'unmounted', parentSignal)
@@ -641,6 +646,7 @@ Prefer revise over append when keeping the old statement would be misleading. Do
 Allowed types: preference, fact, decision, procedure, lesson.
 Prefer the supplied defaultScope. Project-only implementation facts must not become global.
 The supplied destinations are eligible mounted bases, not automatic targets. Decide routing and extraction together.
+Destinations named 资料库/制品 (artifact and upload libraries) only hold uploaded files and generated artifacts; session knowledge must go to an AI-facing base such as AI 知识库.
 Use each destination's routingDescription as its applicability boundary and follow its instructions and tag constraints.
 Choose only a destination whose description actually covers the candidate. An empty description means general-purpose, not permission to store noise.
 Do not duplicate the same fact across multiple destinations unless it independently satisfies each description.

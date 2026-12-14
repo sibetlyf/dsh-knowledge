@@ -161,7 +161,8 @@ export class RecallRankingStore {
     const heat = new Map((this.db.prepare(`SELECT entry_id,count(DISTINCT session_key) AS n FROM recall_events WHERE entry_id IN (${marks}) AND at>=? GROUP BY entry_id`).all(...ids, now - 30 * DAY) as Row[]).map(row => [String(row.entry_id), Math.min(1, Math.log1p(Number(row.n)) / Math.log(21))]))
     return hits.map(hit => {
       const p = preferences.get(hit.entry.id), f = p?.friction_override == null ? friction.get(hit.entry.id)?.score || 0 : Number(p.friction_override)
-      return { ...hit, rankScore: hit.score + Number(p?.priority || 0) * .008 + f / 100 * .018 + (heat.get(hit.entry.id) || 0) * .004 }
+      const dailyDigest = hit.entry.tags.includes('每日整理') ? hit.score * .25 : 0
+    return { ...hit, rankScore: hit.score + dailyDigest + Number(p?.priority || 0) * .008 + f / 100 * .018 + (heat.get(hit.entry.id) || 0) * .004 }
     }).sort(compareRecallHits)
   }
 

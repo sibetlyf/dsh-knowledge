@@ -449,6 +449,17 @@ export class ArtifactArchiver {
       }
     }
 
+    // 同一份内容只入库一次：即使从另一个知识库/会话再次上传，也复用已有条目，
+    // 不再向第二个知识库复制一份。
+    const sameContent = [...this.records.values()].find(record => record.sha256 === sha256 && record.entryId !== previous?.entryId)
+    if (sameContent !== undefined && await this.entryUsable(sameContent.entryId)) {
+      return item('unchanged', sameContent.entryId, {
+        bytes: sameContent.size,
+        category: artifactCategory(sameContent.extension),
+        knowledgeBaseId: sameContent.knowledgeBaseId,
+      })
+    }
+
     const blob = this.blobPath(sha256, input.extension)
     await this.writeBlob(blob, input.bytes)
     let content = extractArtifactContent(input.extension, input.bytes, this.options.maxContentChars)
