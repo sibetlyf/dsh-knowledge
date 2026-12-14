@@ -392,6 +392,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     const existing = index.items.find(item => item.title === input.title)
     const draft = {
       knowledgeBaseId: base.id,
+      group: '每日整理',
       title: input.title,
       body: input.body,
       type: 'fact' as const,

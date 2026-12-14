@@ -37,6 +37,9 @@ export interface DreamState {
   lastRunDay?: string
   lastRunAt?: number
   lastError?: string
+  /** Last failed attempt, used for a cooldown instead of a retry storm. */
+  lastFailureDay?: string
+  lastFailureAt?: number
 }
 
 /** Calendar day and minutes-since-midnight for one instant in a time zone. */
@@ -63,6 +66,8 @@ export function dreamDue(now: number, settings: DreamSettings, state: DreamState
   if (!settings.enabled) return false
   const { day, minutes } = localClock(now, settings.timeZone)
   if (state.lastRunDay === day) return false
+  // A failed run retries, but not on every minute tick.
+  if (state.lastFailureDay === day && typeof state.lastFailureAt === 'number' && now - state.lastFailureAt < 10 * 60_000) return false
   const [hour = '0', minute = '0'] = settings.time.split(':')
   return minutes >= Number(hour) * 60 + Number(minute)
 }
@@ -232,7 +237,7 @@ export async function runDream(deps: DreamRunDependencies): Promise<DreamRunResu
     return { status: 'written', day, sessions: prompt.sessions, turns: prompt.turns, documentId }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
-    await deps.store.setState({ ...state, lastError: reason }).catch(() => {})
+    await deps.store.setState({ ...state, lastError: reason, lastFailureDay: day, lastFailureAt: now }).catch(() => {})
     deps.log(`dsh-knowledge: dream ${day} failed: ${reason}`)
     return { status: 'failed', day, reason }
   }
