@@ -13,6 +13,7 @@ import { ArtifactArchiver } from './artifacts/archive.js'
 import { recognizeDocument, recognizePdf } from './artifacts/ocr.js'
 import { createOcrSettingsStore } from './ocr-settings.js'
 import { scanFolder } from './artifacts/folder-import.js'
+import { clipWebPage } from './web-clip.js'
 import { revealLocalPath } from './reveal.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
@@ -972,6 +973,41 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
           revealPath: async (input: { path: string }) => revealLocalPath(input.path),
+          webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string }) => {
+            const clip = await clipWebPage({ url: input.url })
+            let baseId = input.knowledgeBaseId
+            if (baseId === undefined && input.knowledgeBaseName !== undefined) {
+              const bases = await provider.listKnowledgeBases()
+              const found = bases.find(item => item.name === input.knowledgeBaseName)
+              baseId = found?.id ?? (await provider.createKnowledgeBase({
+                name: input.knowledgeBaseName,
+                description: '由网页抓取自动创建的目标知识库。',
+                defaultTags: ['网页剪藏'],
+                extractionInstructions: '',
+                writebackPolicy: 'conservative',
+              })).id
+            }
+            const body = [
+              `> 来源：${clip.url}`,
+              ...clip.site === undefined ? [] : [`> 站点：${clip.site}`],
+              ...clip.byline === undefined ? [] : [`> 作者：${clip.byline}`],
+              ...clip.published === undefined ? [] : [`> 发布：${clip.published}`],
+              '',
+              clip.markdown,
+            ].join('\n')
+            const created = await provider.create({
+              knowledgeBaseId: baseId ?? 'default',
+              group: input.group ?? '网页剪藏',
+              title: clip.title,
+              body,
+              type: 'fact',
+              tags: ['网页剪藏'],
+              scope: { kind: 'global' },
+              confidence: 0.9,
+              source: { evidence: 'explicit' },
+            })
+            return { entryId: created.id, title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount }
+          },
           ocrArtifact: async (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => {
             const settings = ocrSettings.read()
             if (!settings.enabled) throw Object.assign(new Error('OCR 未启用，请先在左侧「⚙ 配置」里开启'), { status: 409 })

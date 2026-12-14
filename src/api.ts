@@ -77,6 +77,7 @@ export interface KnowledgeApiOptions {
   archiveStatus?: () => unknown
   revealPath?: (input: { path: string }) => Promise<unknown>
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
+  webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string }) => Promise<unknown>
   officePreviewDir?: string
   documentCleanup?: {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
@@ -1334,6 +1335,17 @@ async function dispatch(
     }
   }
 
+  if (segments[0] === 'web-clip' && segments.length === 1 && method === 'POST') {
+    requirePermission(actor.permissions, 'write')
+    if (options.webClip === undefined) throw httpError(501, '网页抓取未启用')
+    const body = await readObject(req)
+    return sendJson(res, 201, await options.webClip({
+      url: requiredString(body.url, 'url').trim(),
+      ...(typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? { knowledgeBaseId: body.knowledgeBaseId.trim() } : {}),
+      ...(typeof body.knowledgeBaseName === 'string' && body.knowledgeBaseName.trim() ? { knowledgeBaseName: body.knowledgeBaseName.trim() } : {}),
+      ...(typeof body.group === 'string' && body.group.trim() ? { group: body.group.trim() } : {}),
+    }))
+  }
   if (segments[0] === 'folders' && segments[1] === 'import-as-base' && method === 'POST') {
     requirePermission(actor.permissions, 'write')
     if (options.folderAsBase === undefined) throw httpError(501, '文件夹导入未启用')

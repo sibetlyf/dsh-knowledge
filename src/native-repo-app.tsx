@@ -650,6 +650,40 @@ export function KnowledgeNativeRepo({
   // File-management dialogs: move one document, or create a knowledge base.
   const [moveDraft, setMoveDraft] = useState<{ row: RepoDocument; baseId: string; group: string; wholeGroup: boolean }>()
   const [newBaseDraft, setNewBaseDraft] = useState<{ name: string }>()
+  // 网页剪藏：抓取正文并保存为一篇 Markdown（Defuddle 引擎）。
+  const [clipDraft, setClipDraft] = useState<{ url: string; baseId: string; group: string }>()
+  const [clipBusy, setClipBusy] = useState(false)
+  const clipPage = async (): Promise<void> => {
+    if (clipDraft === undefined || apiBase === undefined || clipBusy) return
+    const url = clipDraft.url.trim()
+    if (url.length === 0) return
+    setClipBusy(true)
+    try {
+      const result = await requestJson(apiBase, 'web-clip', undefined, {
+        method: 'POST',
+        body: {
+          url,
+          ...clipDraft.baseId.length === 0 ? {} : { knowledgeBaseId: clipDraft.baseId },
+          ...clipDraft.group.trim().length === 0 ? {} : { group: clipDraft.group.trim() },
+        },
+      }) as { title?: string; words?: number; entryId?: string; knowledgeBaseId?: string }
+      setClipDraft(undefined)
+      showToast(`已保存「${result?.title ?? url}」${typeof result?.words === 'number' ? `（约 ${result.words} 字）` : ''}`)
+      setReloadToken(value => value + 1)
+      if (typeof result?.entryId === 'string') {
+        setSelection({
+          id: result.entryId,
+          title: result.title ?? url,
+          relPath: '',
+          ...result.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: result.knowledgeBaseId },
+        })
+      }
+    } catch (failure) {
+      showToast(`抓取失败：${errorMessage(failure)}`, 'error')
+    } finally {
+      setClipBusy(false)
+    }
+  }
   const [manageBusy, setManageBusy] = useState(false)
   const revealRow = async (row: RepoDocument): Promise<void> => {
     setRowMenu(undefined)
@@ -1301,6 +1335,7 @@ export function KnowledgeNativeRepo({
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
           <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
+          <button type="button" className={clipDraft !== undefined ? 'is-active' : ''} onClick={() => { setClipDraft(current => current === undefined ? { url: '', baseId: selection?.knowledgeBaseId ?? bases[0]?.id ?? '', group: '网页剪藏' } : undefined) }}>↧ 网页</button>
           <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>⚙ 配置</button>
           <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
           <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
@@ -1367,6 +1402,41 @@ export function KnowledgeNativeRepo({
               <button type="button" disabled={importingFolder} onClick={() => { setFolderForm(false); setFolderPath(''); setFolderError('') }}>取消</button>
             </div>
             {folderError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{folderError}</p>}
+          </form>
+        )}
+        {clipDraft !== undefined && (
+          <form
+            className="dsh-knowledge-repo-new-form"
+            onSubmit={event => { event.preventDefault(); void clipPage() }}
+          >
+            <input
+              type="text"
+              aria-label="网页地址"
+              placeholder="https://example.com/article"
+              value={clipDraft.url}
+              disabled={clipBusy}
+              onChange={event => setClipDraft({ ...clipDraft, url: event.target.value })}
+              autoFocus
+            />
+            <div className="dsh-knowledge-repo-target">
+              <label>
+                <span>知识库</span>
+                <select value={clipDraft.baseId} disabled={clipBusy} onChange={event => setClipDraft({ ...clipDraft, baseId: event.target.value })}>
+                  {bases.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                </select>
+              </label>
+              <label>
+                <span>分组</span>
+                <input type="text" value={clipDraft.group} disabled={clipBusy} placeholder="网页剪藏" onChange={event => setClipDraft({ ...clipDraft, group: event.target.value })} />
+              </label>
+            </div>
+            <p className="dsh-knowledge-repo-create-preview" role="status">
+              抓取正文并保存为 Markdown，保留来源网址；站点的导航与广告会被去掉。
+            </p>
+            <div className="dsh-knowledge-repo-create-actions">
+              <button type="submit" disabled={clipBusy || clipDraft.url.trim().length === 0}>{clipBusy ? '抓取中…' : '抓取并保存'}</button>
+              <button type="button" disabled={clipBusy} onClick={() => setClipDraft(undefined)}>取消</button>
+            </div>
           </form>
         )}
         {folderNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{folderNotice}</p>}
