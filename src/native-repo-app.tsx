@@ -1313,6 +1313,17 @@ export function KnowledgeNativeRepo({
       className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}
       data-native-repo="true"
       style={{ ['--kn-files' as string]: `${filesWidth}px`, ['--kn-rail' as string]: `${railWidth}px` }}
+      onContextMenu={event => {
+        // 整片中间区域都可右键：左栏与右栏的菜单由各自的行处理。
+        const target = event.target
+        if (!(target instanceof HTMLElement)) return
+        if (target.closest('.dsh-knowledge-repo-files, .dsh-knowledge-repo-session, .dsh-knowledge-repo-menu, .dsh-knowledge-repo-dialog') !== null) return
+        // 选中文字时保留原生菜单（复制/查找）；未选中才给出抓取菜单。
+        const selected = globalThis.getSelection?.()?.toString().trim() ?? ''
+        if (selected.length > 0) return
+        event.preventDefault()
+        setRowMenu({ kind: 'document', x: event.clientX, y: event.clientY })
+      }}
     >
       <aside className={`dsh-knowledge-repo-files${sidebarCollapsed ? ' is-collapsed' : ''}`} aria-label="知识文件">
         <header className="dsh-knowledge-repo-files-head">
@@ -1529,12 +1540,6 @@ export function KnowledgeNativeRepo({
       <section
         className="dsh-knowledge-repo-document"
         aria-label="文档编辑"
-        onContextMenu={event => {
-          // 右键文档区：抓取网页并追加/另存，不占用编辑器自身的右键菜单。
-          if (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable="true"]') !== null) return
-          event.preventDefault()
-          setRowMenu({ kind: 'document', x: event.clientX, y: event.clientY })
-        }}
       >
         {configView
           ? <RepoConfigPage
