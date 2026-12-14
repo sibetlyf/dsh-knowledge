@@ -1320,10 +1320,14 @@ async function dispatch(
     if (method === 'POST' && segments[1] !== undefined && segments[2] === 'reveal' && segments.length === 3) {
       requirePermission(actor.permissions, 'read')
       if (options.revealPath === undefined) throw httpError(501, '本机文件定位未启用')
-      if (provider.linkedSourcePath === undefined) throw httpError(404, 'this document has no linked local source')
-      const source = await provider.linkedSourcePath(segments[1])
-      if (source === undefined) throw httpError(404, '该文档没有可在本机定位的原文件')
-      return sendJson(res, 200, await options.revealPath({ path: source }))
+      const id = segments[1]
+      const source = provider.linkedSourcePath === undefined ? undefined : await provider.linkedSourcePath(id)
+      if (source !== undefined) return sendJson(res, 200, await options.revealPath({ path: source }))
+      // No linked original: fall back to the archived copy (uploaded/presented
+      // files keep their bytes even after the source file disappears).
+      const archived = await archivedArtifactPath(options.artifactsRoot, id)
+      if (archived !== undefined) return sendJson(res, 200, await options.revealPath({ path: archived }))
+      throw httpError(404, '这篇文档是纯知识文档，没有对应的本地文件。归档文件请到「资料库」或「网页抓取」中定位。')
     }
     if (method === 'POST' && segments[1] !== undefined && segments[2] === 'move' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')
@@ -1734,6 +1738,18 @@ async function artifactBlobPath(root: string | undefined, artifactId: string): P
   try {
     const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as { artifacts?: Record<string, { id?: string; blob?: string }> }
     const record = Object.values(index.artifacts ?? {}).find(item => item.id === artifactId && typeof item.blob === 'string')
+    return record?.blob === undefined ? undefined : join(root, record.blob)
+  } catch {
+    return undefined
+  }
+}
+
+/** Absolute blob path of the artifact archived for one knowledge document. */
+async function archivedArtifactPath(root: string | undefined, entryId: string): Promise<string | undefined> {
+  if (root === undefined) return undefined
+  try {
+    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as { artifacts?: Record<string, { entryId?: string; blob?: string }> }
+    const record = Object.values(index.artifacts ?? {}).find(item => item.entryId === entryId && typeof item.blob === 'string')
     return record?.blob === undefined ? undefined : join(root, record.blob)
   } catch {
     return undefined
