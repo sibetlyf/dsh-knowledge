@@ -44,6 +44,67 @@ wiki_build    { id } | { knowledgeBaseId, limit }   # 编译 Wiki（单篇/批�
 - 云端自动 Wiki 草稿和团队日报汇总：本地日报随云端同步进入团队库，后台按日生成成员进展、阻塞和下一步；同一轮大模型调用生成关键词和 Wiki 草稿，支持手动重生成与发布标记。各终端通过云端同步拉取独立的「团队日报」只读镜像，不写入个人日报库。不依赖 OCR 或 embedding 模型。
 - 本地 SQLite 或认证的中央知识服务，多个客户端可连接同一服务。
 
+## 2.23.0 新增：网页剪藏、后台任务与审核弹窗
+
+### 网页剪藏（Defuddle 引擎）
+
+资料库中间区域**右键**即可抓取网页并保存为 Markdown：
+
+- **抓取网页并追加到当前文档…** —— 接在当前文档末尾，`---` 分隔并保留来源；
+- **抓取网页为新文件…** —— 默认存进「网页抓取」知识库、分组「网页剪藏」；
+- 只接受 http/https，禁带账号密码，最多 4 次重定向，5 MB / 25 秒上限；内网与私网地址一律拒绝（SSRF 防护）。
+
+引擎是 `defuddle` + `linkedom`，与 DSH 的 defuddle 插件同源，但作为本插件依赖独立运行。
+
+### 后台任务与进度面板
+
+耗时的抓取、解析不再阻塞界面，统一进左侧「后台任务」面板：
+
+- 每行：文件类型图标、标题、进度条、状态文字；
+- 头部徽标显示进行中数量，可折叠；完成后可单独忽略；
+- 底部汇总 OCR 队列（进行 N、排队 M）；
+- 接口：`GET /knowledge-local/v1/tasks`、`GET /knowledge-local/v1/tasks/:id`。
+
+### 自动整理（每日整理）可在界面上配置
+
+左侧 **⚙ 配置** → 「自动整理」：
+
+| 项 | 说明 |
+| --- | --- |
+| 启用 | 开关，保存即时生效，无需重启 |
+| 时间 / 时区 | 例如 `23:30` + `Asia/Shanghai` |
+| 目标知识库 | 默认「每日整理」，不存在时自动创建 |
+| 保留天数 | 缓冲区（`dream/entries.jsonl`）保留天数，默认 14 |
+
+另有两个按钮：**保存自动整理**、**立即整理**（手动触发忽略定时与失败冷却）。状态区显示今天已记录条数、上次运行日期与上次错误。
+
+实现细节：设置写入 `dream-settings.json` 覆盖 `cordis.patch.yml` 默认值；定时器每分钟读取当前设置；失败后 10 分钟冷却，不再每分钟刷错误。
+
+### 审核弹窗与一键通过
+
+AI 回写不再需要“先打开目标文档”才能看到：
+
+- 同一文档的多处候选**合并成一张卡**，展示新增/删除行；
+- 修改完成自动弹出（每 6 秒检查，仅新文档出现时弹）；关闭后右下角保留悬浮入口；
+- 卡片内「全部通过 / 全部驳回」作用于该文档；底部「**一键通过全部**」作用于所有待审；
+- 单条失败不中断，结束后汇总 `通过 N/M`。
+
+### 文档区右键菜单
+
+中间区域任意位置右键（选中文字时保留系统菜单）：
+
+- 保存（Ctrl+S）、重命名文档…、在资源管理器中打开、复制标题；
+- 抓取网页并追加 / 为新文件。
+
+「在资源管理器中打开」按三级回退：外链原文件 → 归档副本 → 明确提示纯知识文档无本地文件。
+
+### 其他改进
+
+- **PDF 按页索引**：`pdftotext` 取真实页码，正文按 `## 第 N 页` 分节；只有文字层为空的页进入 OCR（混合型 PDF 不再整份重识别）；
+- **OCR 任务重启续跑**：待识别清单写入 `ocr-jobs.json`，Host 重启后自动重新排队；
+- **整组移动**：`POST /document-groups/move` 一次搬迁整组文档并可改名；
+- **UI**：图标换成 lucide 矢量图标，统一圆角、焦点环与悬停层次；修复右侧发送按钮箭头乱码（U+FFFD）。
+
 ## 安装
 
 需要 Node.js **>=24.9.0**。不按 DSH 版本号限制安装或加载；兼容性测试作为历史记录保留，见[宿主兼容策略](docs/host-compatibility-policy.md)。
@@ -53,7 +114,7 @@ wiki_build    { id } | { knowledgeBaseId, limit }   # 编译 Wiki（单篇/批�
 仓库自带已构建的安装包，DSH 可以直接安装，不需要执行 `prepare`，也不需要 `allowBuilds`：
 
 ```bash
-dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-knowledge/main/release/dsh-knowledge-2.22.10-custom.1.tgz"
+dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-knowledge/main/release/dsh-knowledge-2.23.0-custom.0.tgz"
 ```
 
 如果已经有旧包名，先移除再安装：
@@ -61,7 +122,7 @@ dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-kno
 ```bash
 # 旧包名迁移；如果当前 Profile 安装的是 @lemoncat7/dsh-knowledge
 dsh plugin --profile web remove @lemoncat7/dsh-knowledge
-dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-knowledge/main/release/dsh-knowledge-2.22.10-custom.1.tgz"
+dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-knowledge/main/release/dsh-knowledge-2.23.0-custom.0.tgz"
 ```
 
 新包名是：
@@ -70,13 +131,23 @@ dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-kno
 @sibetlyf/dsh-knowledge
 ```
 
+### 从私有源（moma）安装
+
+私有镜像 `http://36.138.53.195:4873/` 上的包名是 **`@lyf/dsh-knowledge`**（与源码里的 `@sibetlyf/dsh-knowledge` 不同，这是历史命名，安装时以镜像上的名字为准）：
+
+```bash
+dsh plugin --profile web add @lyf/dsh-knowledge@2.23.0-custom.0 --registry http://36.138.53.195:4873/
+```
+
+> 源码 `package.json` 的 `name` 必须保持 `@sibetlyf/dsh-knowledge`，改名会导致 DSH 导入插件失败；发布到私有源时临时改名、发完立即还原。
+
 安装后确认版本：
 
 ```bash
 dsh plugin --profile web list
 ```
 
-必须显示 `2.22.10-custom.1`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
+必须显示 `2.23.0-custom.0`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
 
 ### 方式二：本地构建
 
@@ -95,13 +166,13 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 > **安装后验证**：如果 DSH 报 `Cannot find module ...\@sibetlyf\dsh-knowledge\lib\index.js`，说明安装的是源码，`lib/` 没有构建出来。执行上面的 `npm ci && npm pack` 后，先确认 tarball 内存在：
 >
 > ```powershell
-> tar -tzf .\dsh-knowledge-2.22.10-custom.1.tgz |
+> tar -tzf .\dsh-knowledge-2.23.0-custom.0.tgz |
 >   Select-String 'package/lib/index.js'
 > ```
 >
 > 有输出才安装；没有输出说明 `prepare/build` 失败或没有包含 `lib`。
 
-> 安装日志里的 `@sibetlyf/dsh-knowledge@2.22.10-custom.1` 是 `package.json` 的包名和版本，不是第二个插件。
+> 安装日志里的 `@sibetlyf/dsh-knowledge@2.23.0-custom.0` 是 `package.json` 的包名和版本，不是第二个插件。
 
 ### 方式三：GitHub 源码
 
@@ -109,7 +180,7 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 dsh plugin --profile web add github:sibetlyf/dsh-knowledge
 ```
 
-GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.22.10-custom.1`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
+GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.23.0-custom.0`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
 
 ### 修复 pnpm-workspace.yaml
 
