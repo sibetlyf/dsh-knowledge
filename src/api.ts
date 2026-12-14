@@ -78,6 +78,8 @@ export interface KnowledgeApiOptions {
   revealPath?: (input: { path: string }) => Promise<unknown>
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
+  tasks?: () => unknown
+  task?: (id: string) => unknown
   officePreviewDir?: string
   documentCleanup?: {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
@@ -1339,6 +1341,16 @@ async function dispatch(
     }
   }
 
+  if (segments[0] === 'tasks') {
+    requirePermission(actor.permissions, 'read')
+    if (options.tasks === undefined) throw httpError(501, '后台任务未启用')
+    if (method === 'GET' && segments.length === 1) return sendJson(res, 200, { tasks: options.tasks() })
+    if (method === 'GET' && segments.length === 2 && segments[1] !== undefined) {
+      const task = options.task?.(segments[1])
+      if (task === undefined) throw httpError(404, '任务不存在或已清理')
+      return sendJson(res, 200, task)
+    }
+  }
   if (segments[0] === 'web-clip' && segments.length === 1 && method === 'POST') {
     requirePermission(actor.permissions, 'write')
     if (options.webClip === undefined) throw httpError(501, '网页抓取未启用')

@@ -14,6 +14,7 @@ import { recognizeDocument, recognizePdf } from './artifacts/ocr.js'
 import { createOcrSettingsStore } from './ocr-settings.js'
 import { scanFolder } from './artifacts/folder-import.js'
 import { clipWebPage } from './web-clip.js'
+import { TaskStore } from './tasks.js'
 import { revealLocalPath } from './reveal.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
@@ -71,6 +72,8 @@ export const inject = ['llm', 'tools']
 
 /** Mount storage, hybrid retrieval, extraction, and the optional authenticated HTTP API. */
 const uploadJobs = new Map<string, { status: 'queued' | 'processing' | 'completed' | 'failed'; name: string; progress: number; result?: unknown; error?: string }>()
+/** Long-running, non-blocking work surfaced in the library progress panel. */
+const taskStore = new TaskStore()
 
 export function apply(ctx: Context, config: KnowledgeConfig): void {
   const runtime = ctx as unknown as RuntimeContextLike
@@ -973,52 +976,69 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
           revealPath: async (input: { path: string }) => revealLocalPath(input.path),
+          tasks: () => taskStore.list(),
+          task: (id: string) => taskStore.get(id),
           webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => {
-            const clip = await clipWebPage({ url: input.url })
-            const sourceLines = [
-              `> 来源：${clip.url}`,
-              ...clip.site === undefined ? [] : [`> 站点：${clip.site}`],
-              ...clip.byline === undefined ? [] : [`> 作者：${clip.byline}`],
-              ...clip.published === undefined ? [] : [`> 发布：${clip.published}`],
-            ]
-            const section = `${sourceLines.join('\n')}\n\n${clip.markdown}`
-            // Append mode: add the article to the document the user has open.
-            if (input.appendTo !== undefined) {
-              const entry = await provider.get(input.appendTo)
-              if (entry === undefined) throw Object.assign(new Error('目标文档不存在或已删除'), { status: 404 })
-              const body = entry.body.trim().length > 0 ? `${entry.body.trimEnd()}\n\n---\n\n${section}` : section
-              const updated = await provider.update(entry.id, {
-                ...entry,
-                body,
-                tags: [...new Set([...entry.tags, '网页剪藏'])],
-              }, undefined, entry.version)
-              return { entryId: updated.id, mode: 'append', title: clip.title, words: clip.wordCount }
-            }
-            const wanted = input.knowledgeBaseName ?? '网页抓取'
-            let baseId = input.knowledgeBaseId
-            if (baseId === undefined) {
-              const bases = await provider.listKnowledgeBases()
-              const found = bases.find(item => item.name === wanted)
-              baseId = found?.id ?? (await provider.createKnowledgeBase({
-                name: wanted,
-                description: '由网页抓取自动创建的目标知识库。',
-                defaultTags: ['网页剪藏'],
-                extractionInstructions: '',
-                writebackPolicy: 'conservative',
-              })).id
-            }
-            const created = await provider.create({
-              knowledgeBaseId: baseId,
-              group: input.group ?? '网页剪藏',
-              title: clip.title,
-              body: section,
-              type: 'fact',
-              tags: ['网页剪藏'],
-              scope: { kind: 'global' },
-              confidence: 0.9,
-              source: { evidence: 'explicit' },
-            })
-            return { entryId: created.id, mode: 'create', title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount }
+            const task = taskStore.create({ kind: 'web-clip', title: input.url })
+            void (async () => {
+              taskStore.update(task.id, { status: 'running', progress: 0.15, detail: '正在抓取网页…' })
+              try {
+                const clip = await clipWebPage({ url: input.url })
+                taskStore.update(task.id, { progress: 0.7, detail: '正在写入知识库…' })
+                const sourceLines = [
+                  `> 来源：${clip.url}`,
+                  ...clip.site === undefined ? [] : [`> 站点：${clip.site}`],
+                  ...clip.byline === undefined ? [] : [`> 作者：${clip.byline}`],
+                  ...clip.published === undefined ? [] : [`> 发布：${clip.published}`],
+                ]
+                const section = `${sourceLines.join('\n')}\n\n${clip.markdown}`
+                if (input.appendTo !== undefined) {
+                  const entry = await provider.get(input.appendTo)
+                  if (entry === undefined) throw new Error('目标文档不存在或已删除')
+                  const body = entry.body.trim().length > 0 ? `${entry.body.trimEnd()}\n\n---\n\n${section}` : section
+                  const updated = await provider.update(entry.id, {
+                    ...entry,
+                    body,
+                    tags: [...new Set([...entry.tags, '网页剪藏'])],
+                  }, undefined, entry.version)
+                  taskStore.update(task.id, { status: 'done', progress: 1, detail: '已追加到当前文档', result: { entryId: updated.id, mode: 'append', title: clip.title, words: clip.wordCount } })
+                  return
+                }
+                const wanted = input.knowledgeBaseName ?? '网页抓取'
+                let baseId = input.knowledgeBaseId
+                if (baseId === undefined) {
+                  const bases = await provider.listKnowledgeBases()
+                  const found = bases.find(item => item.name === wanted)
+                  baseId = found?.id ?? (await provider.createKnowledgeBase({
+                    name: wanted,
+                    description: '由网页抓取自动创建的目标知识库。',
+                    defaultTags: ['网页剪藏'],
+                    extractionInstructions: '',
+                    writebackPolicy: 'conservative',
+                  })).id
+                }
+                const created = await provider.create({
+                  knowledgeBaseId: baseId,
+                  group: input.group ?? '网页剪藏',
+                  title: clip.title,
+                  body: section,
+                  type: 'fact',
+                  tags: ['网页剪藏'],
+                  scope: { kind: 'global' },
+                  confidence: 0.9,
+                  source: { evidence: 'explicit' },
+                })
+                taskStore.update(task.id, {
+                  status: 'done',
+                  progress: 1,
+                  detail: '已保存到知识库',
+                  result: { entryId: created.id, mode: 'create', title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount },
+                })
+              } catch (error) {
+                taskStore.update(task.id, { status: 'failed', error: error instanceof Error ? error.message : String(error), detail: '抓取失败' })
+              }
+            })()
+            return { taskId: task.id, status: task.status }
           },
           ocrArtifact: async (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => {
             const settings = ocrSettings.read()

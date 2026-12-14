@@ -710,7 +710,7 @@ export function KnowledgeNativeRepo({
     }
     setClipBusy(true)
     try {
-      const result = await requestJson(apiBase, 'web-clip', undefined, {
+      const accepted = await requestJson(apiBase, 'web-clip', undefined, {
         method: 'POST',
         body: {
           url,
@@ -721,19 +721,36 @@ export function KnowledgeNativeRepo({
               ...clipDraft.group.trim().length === 0 ? {} : { group: clipDraft.group.trim() },
             },
         },
-      }) as { title?: string; words?: number; entryId?: string; knowledgeBaseId?: string; mode?: string }
-      const appended = result?.mode === 'append'
+      }) as { taskId?: string }
       setClipDraft(undefined)
-      showToast(`${appended ? '已追加到当前文档' : `已保存到「${clipDraft.baseId === '' ? '网页抓取' : bases.find(item => item.id === clipDraft.baseId)?.name ?? '知识库'}」`}：${result?.title ?? url}`)
-      setReloadToken(value => value + 1)
-      if (!appended && typeof result?.entryId === 'string') {
-        setSelection({
-          id: result.entryId,
-          title: result.title ?? url,
-          relPath: '',
-          ...result.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: result.knowledgeBaseId },
-        })
+      if (typeof accepted.taskId !== 'string') throw new Error('后台任务没有返回编号')
+      showToast('已加入后台任务，可在左侧任务面板查看进度')
+      // Poll the task; the article lands in the library when it finishes.
+      for (let attempt = 0; attempt < 240; attempt += 1) {
+        await new Promise(resolve => globalThis.setTimeout(resolve, 1000))
+        const task = await requestJson(apiBase, `tasks/${encodeURIComponent(accepted.taskId)}`, undefined)
+          .catch(() => undefined) as { status?: string; error?: string; result?: { entryId?: string; title?: string; knowledgeBaseId?: string; mode?: string; words?: number } } | undefined
+        if (task === undefined) continue
+        if (task.status === 'failed') {
+          showToast(`抓取失败：${task.error ?? '未知原因'}`, 'error')
+          return
+        }
+        if (task.status !== 'done') continue
+        const result = task.result
+        const appended = result?.mode === 'append'
+        showToast(appended ? `已追加到当前文档：${result?.title ?? url}` : `已保存到知识库：${result?.title ?? url}`)
+        setReloadToken(value => value + 1)
+        if (!appended && typeof result?.entryId === 'string') {
+          setSelection({
+            id: result.entryId,
+            title: result.title ?? url,
+            relPath: '',
+            ...result.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: result.knowledgeBaseId },
+          })
+        }
+        return
       }
+      showToast('抓取仍在后台进行，请稍后在任务面板查看', 'error')
     } catch (failure) {
       showToast(`抓取失败：${errorMessage(failure)}`, 'error')
     } finally {
@@ -837,6 +854,14 @@ export function KnowledgeNativeRepo({
   }
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [indexError, setIndexError] = useState('')
+  // 后台任务面板：抓取、上传、识别都在这里显示进度，不再阻塞界面。
+  interface RepoTask { id: string; kind: string; title: string; progress: number; status: 'queued' | 'running' | 'done' | 'failed'; detail?: string; error?: string }
+  const [tasks, setTasks] = useState<RepoTask[]>([])
+  const [tasksOpen, setTasksOpen] = useState(true)
+  const [dismissedTasks, setDismissedTasks] = useState<ReadonlySet<string>>(new Set())
+  const visibleTasks = tasks.filter(task => !dismissedTasks.has(task.id))
+  const activeTaskCount = visibleTasks.filter(task => task.status === 'queued' || task.status === 'running').length
+  const taskIcon = (kind: string): string => kind === 'web-clip' ? '🌐' : kind === 'folder-import' ? '📁' : kind === 'upload' ? '📄' : '⚙'
   const [search, setSearch] = useState('')
   const [navScope, setNavScope] = useState<'all' | 'recent' | 'artifacts'>('all')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -1015,6 +1040,10 @@ export function KnowledgeNativeRepo({
     const tick = async (): Promise<void> => {
       const state = await requestJson(apiBase, 'artifacts/status', controller.signal)
         .catch(() => undefined) as { recognition?: { active?: number; total?: number; done?: number; failed?: number; skipped?: number; pending?: number } } | undefined
+      const listing = await requestJson(apiBase, 'tasks', controller.signal)
+        .catch(() => undefined) as { tasks?: RepoTask[] } | undefined
+      if (controller.signal.aborted) return
+      if (Array.isArray(listing?.tasks)) setTasks(listing.tasks)
       if (controller.signal.aborted) return
       const recognition = state?.recognition
       if (recognition !== undefined && ((recognition.active ?? 0) > 0 || (recognition.pending ?? 0) > 0)) {
@@ -1471,6 +1500,40 @@ export function KnowledgeNativeRepo({
           </form>
         )}
         {folderNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{folderNotice}</p>}
+        {visibleTasks.length > 0 && (
+          <section className="dsh-knowledge-repo-tasks" aria-label="后台任务">
+            <button type="button" className="dsh-knowledge-repo-tasks-head" aria-expanded={tasksOpen} onClick={() => setTasksOpen(value => !value)}>
+              <span className="dsh-knowledge-repo-tasks-badge" aria-hidden="true">{activeTaskCount > 0 ? activeTaskCount : '✓'}</span>
+              <span>后台任务</span>
+              <em>{activeTaskCount > 0 ? `${activeTaskCount} 个进行中` : '已完成'}</em>
+              <i aria-hidden="true">{tasksOpen ? '▾' : '▸'}</i>
+            </button>
+            {tasksOpen && (
+              <ul>
+                {visibleTasks.map(task => (
+                  <li key={task.id} className={`is-${task.status}`}>
+                    <span className="dsh-knowledge-repo-task-icon" title={task.kind} aria-hidden="true">{taskIcon(task.kind)}</span>
+                    <div className="dsh-knowledge-repo-task-body">
+                      <span className="dsh-knowledge-repo-task-title" title={task.title}>{task.title}</span>
+                      <span className="dsh-knowledge-repo-task-bar" aria-hidden="true"><i style={{ width: `${Math.round(Math.max(0, Math.min(1, task.progress)) * 100)}%` }} /></span>
+                      <small>
+                        {task.status === 'failed' ? `失败：${task.error ?? '未知原因'}`
+                          : task.status === 'done' ? (task.detail ?? '完成')
+                            : (task.detail ?? (task.status === 'queued' ? '排队中…' : '处理中…'))}
+                      </small>
+                    </div>
+                    {(task.status === 'done' || task.status === 'failed') && (
+                      <button type="button" aria-label="忽略此任务" title="忽略" onClick={() => setDismissedTasks(current => new Set([...current, task.id]))}>×</button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {ocrProgress !== undefined && ocrProgress.pending + ocrProgress.active > 0 && (
+              <p className="dsh-knowledge-repo-task-extra">{`OCR 识别：进行 ${ocrProgress.active}，排队 ${ocrProgress.pending}`}</p>
+            )}
+          </section>
+        )}
         <div className="dsh-knowledge-repo-search">
           <input
             ref={searchInput}
