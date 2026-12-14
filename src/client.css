@@ -1965,7 +1965,7 @@ body[data-ds-dark-theme] :is(
 .dsh-knowledge-repo-session-composer textarea{border:0;background:transparent;padding:4px 5px;min-height:26px;font-size:12.5px;line-height:19px}
 .dsh-knowledge-repo-session-composer textarea:focus-visible{outline:none}
 .dsh-knowledge-repo-session-composer button{width:28px;height:28px;min-height:0;padding:0;border-radius:50%;background:var(--knowledge-accent);color:#fff;border-color:transparent;font-size:0}
-.dsh-knowledge-repo-session-composer button::after{content:"��";font-size:15px;line-height:1}
+.dsh-knowledge-repo-session-composer button::after{content:"↑";font-size:15px;line-height:1}
 .dsh-knowledge-repo-session-hint{text-align:center;padding:16px 8px}
 .dsh-knowledge-repo-attachment{margin:0 8px;padding:5px 8px;font-size:11px;color:var(--knowledge-text-secondary);background:var(--knowledge-hover);border-radius:7px}
 
