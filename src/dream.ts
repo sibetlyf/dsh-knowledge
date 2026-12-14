@@ -200,6 +200,8 @@ export interface DreamRunDependencies {
   complete(input: { system: string; user: string }): Promise<string>
   /** Creates or replaces the single document for `day`; returns its id. */
   publish(input: { title: string; day: string; body: string }): Promise<string>
+  /** 当天写入 AI 知识库的零散条目，用于场景化归并。 */
+  collectTodayKnowledge?: () => Promise<Array<{ title: string; body: string; group?: string }>>
   log(message: string): void
 }
 
@@ -229,8 +231,13 @@ export async function runDream(deps: DreamRunDependencies, force = false): Promi
   }
 
   const prompt = renderDreamPrompt(entries, day, deps.settings.maxInputChars)
+  const todayKnowledge = (await deps.collectTodayKnowledge?.().catch(() => [])) ?? []
+  const knowledgeBlock = todayKnowledge.length === 0 ? '' : [
+    '', '', '## 当天写入 AI 知识库的零散条目（请按场景归并）',
+    ...todayKnowledge.slice(0, 20).map((item, index) => `### ${index + 1}. ${item.title}${item.group === undefined ? '' : `（分组：${item.group}）`}\n${item.body.slice(0, 600)}`),
+  ].join('\n')
   try {
-    const body = await deps.complete({ system: SYSTEM, user: `日期：${day}\n\n${prompt.text}` })
+    const body = await deps.complete({ system: SYSTEM, user: `日期：${day}\n\n${prompt.text}${knowledgeBlock}` })
     const trimmed = body.trim()
     if (trimmed.length === 0) throw new Error('模型返回了空内容')
     const documentId = await deps.publish({ title: documentTitle(day), day, body: trimmed })

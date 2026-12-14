@@ -445,6 +445,22 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           return text
         },
         publish: dreamPublish,
+        collectTodayKnowledge: async () => {
+          const settings = dreamSettings()
+          const day = localClock(Date.now(), settings.timeZone).day
+          const bases = await provider.listKnowledgeBases()
+          const aiBases = bases.filter(base => /AI\s*知识库/u.test(base.name))
+          const items: Array<{ title: string; body: string; group?: string }> = []
+          for (const base of aiBases) {
+            const documents = await provider.listDocuments(base.id).catch(() => [])
+            for (const document of documents) {
+              const updated = new Date(document.updatedAt).getTime()
+              if (!Number.isFinite(updated) || localClock(updated, settings.timeZone).day !== day) continue
+              items.push({ title: document.title, body: document.content.slice(0, 800), ...document.group === undefined ? {} : { group: document.group } })
+            }
+          }
+          return items.slice(0, 20)
+        },
         log: message => runtime.logger.info(message),
       }, force)
     } finally {
