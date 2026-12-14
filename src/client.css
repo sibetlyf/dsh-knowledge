@@ -2292,4 +2292,6 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-review-modal footer button{border:1px solid var(--knowledge-border);background:var(--knowledge-control);border-radius:7px;padding:6px 14px;font-size:12.5px;cursor:pointer}
 .dsh-knowledge-repo-review-group-card{display:flex;flex-direction:column;gap:7px;border:1px solid var(--knowledge-border);border-radius:10px;padding:11px 13px}
 .dsh-knowledge-repo-review-group-card em{font-style:normal;font-size:11px;color:var(--text-muted);margin-left:auto}
-.dsh-knowledge-repo-review-fab{position:fixed;right:24px;bottom:24px;z-index:8000;border:1px solid var(--accent,#2f6fd0);background:var(--accent,#2f6fd0);color:#fff;border-radius:999px;padding:8px 15px;font-size:12.5px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.2)}
+.dsh-knowledge-repo-review-fab{position:fixed;right:24px;bottom:24px;z-index:8000;border:1px solid var(--accent,#2f6fd0);background:var(--accent,#2f6fd0);color:#fff;border-radius:999px;padding:8px 15px;font-size:12.5px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.2)}.dsh-knowledge-repo-review-modal footer{gap:8px}
+.dsh-knowledge-repo-review-modal footer button.is-primary{background:var(--accent,#2f6fd0);border-color:var(--accent,#2f6fd0);color:#fff}
+.dsh-knowledge-repo-review-modal footer button.is-primary[disabled]{opacity:.6;cursor:default}

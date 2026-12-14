@@ -957,6 +957,27 @@ export function KnowledgeNativeRepo({
       setReviewAllBusy(false)
     }
   }
+  /** 一键通过：把当前所有待审候选逐条提交，失败的不影响其余。 */
+  const approveAll = async (): Promise<void> => {
+    if (apiBase === undefined || reviewAllBusy || candidates.length === 0) return
+    setReviewAllBusy(true)
+    const total = candidates.length
+    let approved = 0
+    const failed: string[] = []
+    for (const item of candidates) {
+      try {
+        await requestJson(apiBase, `candidates/${encodeURIComponent(item.id)}/review`, undefined, { method: 'POST', body: { decision: 'approve' } })
+        approved += 1
+      } catch (failure) {
+        failed.push(`${item.title}：${errorMessage(failure)}`)
+      }
+    }
+    setReviewAllBusy(false)
+    showToast(failed.length === 0 ? `已通过全部 ${approved} 处修改` : `通过 ${approved}/${total} 处，${failed.length} 处失败`, failed.length === 0 ? 'info' : 'error')
+    await loadCandidates()
+    setReloadToken(value => value + 1)
+    if (failed.length === 0) setReviewModal(false)
+  }
   /** 合并展示一个文档的全部改动：只显示增删行。 */
   const groupChanges = (group: ReviewGroup): Array<{ type: 'add' | 'remove'; text: string }> => {
     const diff = groupDiffs[group.key]
@@ -1986,6 +2007,14 @@ export function KnowledgeNativeRepo({
             </div>
             <footer>
               <button type="button" onClick={() => setReviewModal(false)}>稍后处理</button>
+              <button
+                type="button"
+                className="is-primary"
+                disabled={reviewAllBusy || candidates.length === 0}
+                onClick={() => { void approveAll() }}
+              >
+                {reviewAllBusy ? '提交中…' : `一键通过全部（${candidates.length} 处）`}
+              </button>
             </footer>
           </div>
         </div>
