@@ -109,20 +109,21 @@ AI 回写不再需要“先打开目标文档”才能看到：
 
 需要 Node.js **>=24.9.0**。不按 DSH 版本号限制安装或加载；兼容性测试作为历史记录保留，见[宿主兼容策略](docs/host-compatibility-policy.md)。
 
-### 方式一：预构建 tarball（推荐）
+### 方式一：预构建包（推荐）
 
-仓库自带已构建的安装包，DSH 可以直接安装，不需要执行 `prepare`，也不需要 `allowBuilds`：
+仓库不再提交 10 MB 级 tarball，安装走已构建好的包（私有源见下一节）；只有源码时也可以自己打包，`lib/` 会随包带上，不需要 `prepare`：
 
 ```bash
-dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-knowledge/main/release/dsh-knowledge-2.24.2-custom.0.tgz"
+npm ci
+npm pack
+dsh plugin --profile web add .\dsh-knowledge-2.24.2-custom.0.tgz
 ```
 
-如果已经有旧包名，先移除再安装：
+旧包名迁移（曾用 `@lemoncat7/dsh-knowledge` 或 `@lyf/dsh-knowledge` 的先移除）：
 
 ```bash
-# 旧包名迁移；如果当前 Profile 安装的是 @lemoncat7/dsh-knowledge
 dsh plugin --profile web remove @lemoncat7/dsh-knowledge
-dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-knowledge/main/release/dsh-knowledge-2.24.2-custom.0.tgz"
+dsh plugin --profile web remove @lyf/dsh-knowledge
 ```
 
 新包名是：
