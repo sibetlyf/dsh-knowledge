@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { marked } from 'marked'
+import { Icon } from './ui-icons.js'
 
 /**
  * Read-only DSH session mirror for the native repository's right column.
@@ -595,7 +596,10 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
             }
           }}
         />
-        <button type="submit" disabled={disabled || text.trim().length === 0} aria-label="发送">发送</button>
+        <button type="submit" disabled={disabled || text.trim().length === 0} aria-label="发送" title="发送（Enter）">
+          <span className="dsh-knowledge-repo-send-glyph" aria-hidden="true"><Icon.send size={15} strokeWidth={2} /></span>
+          <span className="dsh-knowledge-visually-hidden">发送</span>
+        </button>
       </form>
     </aside>
   )

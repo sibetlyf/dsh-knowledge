@@ -122,6 +122,7 @@
     "defuddle": "^0.19.13",
     "fflate": "^0.8.3",
     "linkedom": "^0.18.15",
+    "lucide-react": "^1.91.0",
     "mammoth": "^1.13.0",
     "marked": "^18.0.10",
     "pdfjs-dist": "^6.5.438",

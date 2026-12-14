@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { createMarkdownEditor } from './web-note-editor.js'
 import { marked } from 'marked'
 import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
+import { Icon } from './ui-icons.js'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -999,7 +1000,13 @@ export function KnowledgeNativeRepo({
   }
   const visibleTasks = tasks.filter(task => !dismissedTasks.has(task.id))
   const activeTaskCount = visibleTasks.filter(task => task.status === 'queued' || task.status === 'running').length
-  const taskIcon = (kind: string): string => kind === 'web-clip' ? '🌐' : kind === 'folder-import' ? '📁' : kind === 'upload' ? '📄' : '⚙'
+  const taskIcon = (kind: string): ReactElement => kind === 'web-clip'
+    ? <Icon.globe />
+    : kind === 'folder-import'
+      ? <Icon.folder />
+      : kind === 'upload'
+        ? <Icon.upload />
+        : <Icon.file />
   const [search, setSearch] = useState('')
   const [navScope, setNavScope] = useState<'all' | 'recent' | 'artifacts'>('all')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -1548,7 +1555,7 @@ export function KnowledgeNativeRepo({
             aria-label="搜索文件"
             title="搜索文件"
             onClick={() => searchInput.current?.focus()}
-          >⌕</button>
+          ><Icon.search /></button>
           <button
             type="button"
             className="dsh-knowledge-repo-icon-button"
@@ -1556,7 +1563,7 @@ export function KnowledgeNativeRepo({
             title="刷新文件列表"
             disabled={listDisabled || indexState === 'loading'}
             onClick={refresh}
-          >⟳</button>
+          ><Icon.refresh /></button>
           <input
             ref={uploadInput}
             type="file"
@@ -1566,12 +1573,12 @@ export function KnowledgeNativeRepo({
           />
         </header>
         <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
-          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
-          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
-          <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
-          <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>⚙ 配置</button>
-          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
-          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
+          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}><Icon.database /> 知识库</button>
+          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}><Icon.add /> 新建</button>
+          <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}><Icon.folder /> 文件夹</button>
+          <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}><Icon.settings /> 配置</button>
+          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}><Icon.clock /> 最近</button>
+          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}><Icon.folder /> 本地产物</button>
         </nav>
         {creating && (
           <form
