@@ -619,7 +619,7 @@ export function KnowledgeNativeRepo({
       return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [])
     } catch { return new Set() }
   })
-  type RepoMenu = { kind: 'row'; row: RepoDocument; x: number; y: number } | { kind: 'base'; baseId: string; baseName: string; x: number; y: number }
+  type RepoMenu = { kind: 'row'; row: RepoDocument; x: number; y: number } | { kind: 'base'; baseId: string; baseName: string; x: number; y: number } | { kind: 'document'; x: number; y: number }
   const [rowMenu, setRowMenu] = useState<RepoMenu>()
   const openRowMenu = (row: RepoDocument, event: React.MouseEvent): void => {
     setRowMenu({ kind: 'row', row, x: event.clientX, y: event.clientY })
@@ -650,27 +650,36 @@ export function KnowledgeNativeRepo({
   // File-management dialogs: move one document, or create a knowledge base.
   const [moveDraft, setMoveDraft] = useState<{ row: RepoDocument; baseId: string; group: string; wholeGroup: boolean }>()
   const [newBaseDraft, setNewBaseDraft] = useState<{ name: string }>()
-  // 网页剪藏：抓取正文并保存为一篇 Markdown（Defuddle 引擎）。
-  const [clipDraft, setClipDraft] = useState<{ url: string; baseId: string; group: string }>()
+  // 网页剪藏：右键文档区触发；可追加到当前文档，也可另存为新文件。
+  const [clipDraft, setClipDraft] = useState<{ url: string; mode: 'append' | 'new'; baseId: string; group: string }>()
   const [clipBusy, setClipBusy] = useState(false)
   const clipPage = async (): Promise<void> => {
     if (clipDraft === undefined || apiBase === undefined || clipBusy) return
     const url = clipDraft.url.trim()
     if (url.length === 0) return
+    if (clipDraft.mode === 'append' && selection === undefined) {
+      showToast('先打开一篇文档，才能追加网页内容', 'error')
+      return
+    }
     setClipBusy(true)
     try {
       const result = await requestJson(apiBase, 'web-clip', undefined, {
         method: 'POST',
         body: {
           url,
-          ...clipDraft.baseId.length === 0 ? {} : { knowledgeBaseId: clipDraft.baseId },
-          ...clipDraft.group.trim().length === 0 ? {} : { group: clipDraft.group.trim() },
+          ...clipDraft.mode === 'append'
+            ? { appendTo: selection?.id }
+            : {
+              ...clipDraft.baseId.length === 0 ? {} : { knowledgeBaseId: clipDraft.baseId },
+              ...clipDraft.group.trim().length === 0 ? {} : { group: clipDraft.group.trim() },
+            },
         },
-      }) as { title?: string; words?: number; entryId?: string; knowledgeBaseId?: string }
+      }) as { title?: string; words?: number; entryId?: string; knowledgeBaseId?: string; mode?: string }
+      const appended = result?.mode === 'append'
       setClipDraft(undefined)
-      showToast(`已保存「${result?.title ?? url}」${typeof result?.words === 'number' ? `（约 ${result.words} 字）` : ''}`)
+      showToast(`${appended ? '已追加到当前文档' : `已保存到「${clipDraft.baseId === '' ? '网页抓取' : bases.find(item => item.id === clipDraft.baseId)?.name ?? '知识库'}」`}：${result?.title ?? url}`)
       setReloadToken(value => value + 1)
-      if (typeof result?.entryId === 'string') {
+      if (!appended && typeof result?.entryId === 'string') {
         setSelection({
           id: result.entryId,
           title: result.title ?? url,
@@ -1335,7 +1344,6 @@ export function KnowledgeNativeRepo({
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
           <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
-          <button type="button" className={clipDraft !== undefined ? 'is-active' : ''} onClick={() => { setClipDraft(current => current === undefined ? { url: '', baseId: selection?.knowledgeBaseId ?? bases[0]?.id ?? '', group: '网页剪藏' } : undefined) }}>↧ 网页</button>
           <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>⚙ 配置</button>
           <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
           <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
@@ -1402,41 +1410,6 @@ export function KnowledgeNativeRepo({
               <button type="button" disabled={importingFolder} onClick={() => { setFolderForm(false); setFolderPath(''); setFolderError('') }}>取消</button>
             </div>
             {folderError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{folderError}</p>}
-          </form>
-        )}
-        {clipDraft !== undefined && (
-          <form
-            className="dsh-knowledge-repo-new-form"
-            onSubmit={event => { event.preventDefault(); void clipPage() }}
-          >
-            <input
-              type="text"
-              aria-label="网页地址"
-              placeholder="https://example.com/article"
-              value={clipDraft.url}
-              disabled={clipBusy}
-              onChange={event => setClipDraft({ ...clipDraft, url: event.target.value })}
-              autoFocus
-            />
-            <div className="dsh-knowledge-repo-target">
-              <label>
-                <span>知识库</span>
-                <select value={clipDraft.baseId} disabled={clipBusy} onChange={event => setClipDraft({ ...clipDraft, baseId: event.target.value })}>
-                  {bases.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-                </select>
-              </label>
-              <label>
-                <span>分组</span>
-                <input type="text" value={clipDraft.group} disabled={clipBusy} placeholder="网页剪藏" onChange={event => setClipDraft({ ...clipDraft, group: event.target.value })} />
-              </label>
-            </div>
-            <p className="dsh-knowledge-repo-create-preview" role="status">
-              抓取正文并保存为 Markdown，保留来源网址；站点的导航与广告会被去掉。
-            </p>
-            <div className="dsh-knowledge-repo-create-actions">
-              <button type="submit" disabled={clipBusy || clipDraft.url.trim().length === 0}>{clipBusy ? '抓取中…' : '抓取并保存'}</button>
-              <button type="button" disabled={clipBusy} onClick={() => setClipDraft(undefined)}>取消</button>
-            </div>
           </form>
         )}
         {folderNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{folderNotice}</p>}
@@ -1553,7 +1526,16 @@ export function KnowledgeNativeRepo({
         }}
         onPointerDown={event => startColumnDrag(event, filesWidth, width => { setFilesWidth(width); storeWidth('dsh-knowledge.col-files', width) }, 'files')}
       />
-      <section className="dsh-knowledge-repo-document" aria-label="文档编辑">
+      <section
+        className="dsh-knowledge-repo-document"
+        aria-label="文档编辑"
+        onContextMenu={event => {
+          // 右键文档区：抓取网页并追加/另存，不占用编辑器自身的右键菜单。
+          if (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable="true"]') !== null) return
+          event.preventDefault()
+          setRowMenu({ kind: 'document', x: event.clientX, y: event.clientY })
+        }}
+      >
         {configView
           ? <RepoConfigPage
               form={ocrForm}
@@ -1607,7 +1589,18 @@ export function KnowledgeNativeRepo({
                 <button type="button" role="menuitem" onClick={() => openMoveDialog(rowMenu.row)}>移动到…</button>
                 <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
               </>
-              : <>
+              : rowMenu.kind === 'document'
+                ? <>
+                  <button type="button" role="menuitem" onClick={() => {
+                    setRowMenu(undefined)
+                    setClipDraft({ url: '', mode: 'append', baseId: '', group: '网页剪藏' })
+                  }}>抓取网页并追加到当前文档…</button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    setRowMenu(undefined)
+                    setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '网页抓取')?.id ?? '', group: '网页剪藏' })
+                  }}>抓取网页为新文件…</button>
+                </>
+                : <>
                 <button type="button" role="menuitem" onClick={() => {
                   setRowMenu(undefined)
                   setNavScope('all')
@@ -1665,6 +1658,36 @@ export function KnowledgeNativeRepo({
             <footer>
               <button type="submit" disabled={manageBusy || newBaseDraft.name.trim().length === 0}>{manageBusy ? '创建中…' : '创建'}</button>
               <button type="button" onClick={() => setNewBaseDraft(undefined)}>取消</button>
+            </footer>
+          </form>
+        </div>
+      )}
+      {clipDraft !== undefined && (
+        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => { if (!clipBusy) setClipDraft(undefined) }}>
+          <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void clipPage() }} onMouseDown={event => event.stopPropagation()}>
+            <h4>{clipDraft.mode === 'append' ? '抓取网页并追加到当前文档' : '抓取网页为新文件'}</h4>
+            <label>
+              <span>网页地址</span>
+              <input type="text" value={clipDraft.url} disabled={clipBusy} placeholder="https://example.com/article" autoFocus onChange={event => setClipDraft({ ...clipDraft, url: event.target.value })} />
+            </label>
+            {clipDraft.mode === 'append'
+              ? <p className="dsh-knowledge-repo-config-target">{`追加到：${selection?.title ?? '当前文档'}`}</p>
+              : <>
+                <label>
+                  <span>知识库</span>
+                  <select value={clipDraft.baseId} disabled={clipBusy} onChange={event => setClipDraft({ ...clipDraft, baseId: event.target.value })}>
+                    {bases.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span>分组</span>
+                  <input type="text" value={clipDraft.group} disabled={clipBusy} placeholder="网页剪藏" onChange={event => setClipDraft({ ...clipDraft, group: event.target.value })} />
+                </label>
+              </>}
+            <p className="dsh-knowledge-repo-config-target">抓取正文并保存为 Markdown，保留来源网址；导航与广告会被去掉。</p>
+            <footer>
+              <button type="submit" disabled={clipBusy || clipDraft.url.trim().length === 0}>{clipBusy ? '抓取中…' : '抓取'}</button>
+              <button type="button" disabled={clipBusy} onClick={() => setClipDraft(undefined)}>取消</button>
             </footer>
           </form>
         </div>

@@ -77,7 +77,7 @@ export interface KnowledgeApiOptions {
   archiveStatus?: () => unknown
   revealPath?: (input: { path: string }) => Promise<unknown>
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
-  webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string }) => Promise<unknown>
+  webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   officePreviewDir?: string
   documentCleanup?: {
     preview(input: { groups: string[]; olderThanDays: number }): Promise<unknown>
@@ -1344,6 +1344,7 @@ async function dispatch(
       ...(typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? { knowledgeBaseId: body.knowledgeBaseId.trim() } : {}),
       ...(typeof body.knowledgeBaseName === 'string' && body.knowledgeBaseName.trim() ? { knowledgeBaseName: body.knowledgeBaseName.trim() } : {}),
       ...(typeof body.group === 'string' && body.group.trim() ? { group: body.group.trim() } : {}),
+      ...(typeof body.appendTo === 'string' && body.appendTo.trim() ? { appendTo: body.appendTo.trim() } : {}),
     }))
   }
   if (segments[0] === 'folders' && segments[1] === 'import-as-base' && method === 'POST') {

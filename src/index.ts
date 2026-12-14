@@ -973,40 +973,52 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),
           ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
           revealPath: async (input: { path: string }) => revealLocalPath(input.path),
-          webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string }) => {
+          webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => {
             const clip = await clipWebPage({ url: input.url })
+            const sourceLines = [
+              `> 来源：${clip.url}`,
+              ...clip.site === undefined ? [] : [`> 站点：${clip.site}`],
+              ...clip.byline === undefined ? [] : [`> 作者：${clip.byline}`],
+              ...clip.published === undefined ? [] : [`> 发布：${clip.published}`],
+            ]
+            const section = `${sourceLines.join('\n')}\n\n${clip.markdown}`
+            // Append mode: add the article to the document the user has open.
+            if (input.appendTo !== undefined) {
+              const entry = await provider.get(input.appendTo)
+              if (entry === undefined) throw Object.assign(new Error('目标文档不存在或已删除'), { status: 404 })
+              const body = entry.body.trim().length > 0 ? `${entry.body.trimEnd()}\n\n---\n\n${section}` : section
+              const updated = await provider.update(entry.id, {
+                ...entry,
+                body,
+                tags: [...new Set([...entry.tags, '网页剪藏'])],
+              }, undefined, entry.version)
+              return { entryId: updated.id, mode: 'append', title: clip.title, words: clip.wordCount }
+            }
+            const wanted = input.knowledgeBaseName ?? '网页抓取'
             let baseId = input.knowledgeBaseId
-            if (baseId === undefined && input.knowledgeBaseName !== undefined) {
+            if (baseId === undefined) {
               const bases = await provider.listKnowledgeBases()
-              const found = bases.find(item => item.name === input.knowledgeBaseName)
+              const found = bases.find(item => item.name === wanted)
               baseId = found?.id ?? (await provider.createKnowledgeBase({
-                name: input.knowledgeBaseName,
+                name: wanted,
                 description: '由网页抓取自动创建的目标知识库。',
                 defaultTags: ['网页剪藏'],
                 extractionInstructions: '',
                 writebackPolicy: 'conservative',
               })).id
             }
-            const body = [
-              `> 来源：${clip.url}`,
-              ...clip.site === undefined ? [] : [`> 站点：${clip.site}`],
-              ...clip.byline === undefined ? [] : [`> 作者：${clip.byline}`],
-              ...clip.published === undefined ? [] : [`> 发布：${clip.published}`],
-              '',
-              clip.markdown,
-            ].join('\n')
             const created = await provider.create({
-              knowledgeBaseId: baseId ?? 'default',
+              knowledgeBaseId: baseId,
               group: input.group ?? '网页剪藏',
               title: clip.title,
-              body,
+              body: section,
               type: 'fact',
               tags: ['网页剪藏'],
               scope: { kind: 'global' },
               confidence: 0.9,
               source: { evidence: 'explicit' },
             })
-            return { entryId: created.id, title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount }
+            return { entryId: created.id, mode: 'create', title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount }
           },
           ocrArtifact: async (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => {
             const settings = ocrSettings.read()
