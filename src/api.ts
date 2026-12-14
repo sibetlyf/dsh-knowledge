@@ -79,7 +79,11 @@ export interface KnowledgeApiOptions {
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
-  rulesSettings?: { read(): { rules: string }; write(patch: { rules?: string }): { rules: string } }
+  rulesSettings?: {
+    read(): { rules: string; autoIngest: boolean }
+    write(patch: { rules?: string; autoIngest?: boolean }): { rules: string; autoIngest: boolean }
+    preview(): { policy: string; system: string; rules: string; autoIngest: boolean }
+  }
   task?: (id: string) => unknown
   officePreviewDir?: string
   documentCleanup?: {
@@ -1346,12 +1350,16 @@ async function dispatch(
     if (options.rulesSettings === undefined) throw httpError(501, '自定义规则未启用')
     if (method === 'GET') {
       requirePermission(actor.permissions, 'read')
-      return sendJson(res, 200, options.rulesSettings.read())
+      const current = options.rulesSettings.read()
+      return sendJson(res, 200, { ...current, preview: options.rulesSettings.preview() })
     }
     if (method === 'PUT') {
       requirePermission(actor.permissions, 'write')
       const body = await readObject(req)
-      return sendJson(res, 200, options.rulesSettings.write(typeof body.rules === 'string' ? { rules: body.rules } : {}))
+      return sendJson(res, 200, options.rulesSettings.write({
+        ...typeof body.rules === 'string' ? { rules: body.rules } : {},
+        ...typeof body.autoIngest === 'boolean' ? { autoIngest: body.autoIngest } : {},
+      }))
     }
   }
   if (segments[0] === 'tasks') {

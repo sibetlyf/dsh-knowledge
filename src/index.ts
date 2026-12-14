@@ -36,7 +36,7 @@ import {
 import { Config as ConfigSchema, resolveConfig, type Config as KnowledgeConfig } from './config.js'
 import { configOverridesPath, loadConfigOverrides, storeConfigOverrides, type ConfigOverrides } from './config-overrides.js'
 import { registerKnowledgeControl, type KnowledgeConnectionUpdate } from './control.js'
-import { ExtractionCoordinator } from './extraction.js'
+import { ExtractionCoordinator , describeExtractionPrompt} from './extraction.js'
 import type { ExtractionJobRecord } from './domain.js'
 import { LocalKnowledgeProvider } from './local-provider.js'
 import { registerRemoteManagementProxy } from './management-proxy.js'
@@ -467,6 +467,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     timer.unref?.()
     runtime.effect(() => () => clearInterval(timer))
     runtime.on('agent/turn-stopping', ({ agent, turn }) => {
+      // 「自动入库」关闭时，整轮不进入抽取，也不写回。
+      if (!rulesSettings.read().autoIngest) return
       if (!dreamSettings().enabled) return
       try {
         const events = typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
@@ -981,7 +983,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
           revealPath: async (input: { path: string }) => revealLocalPath(input.path),
           tasks: () => taskStore.list(),
-          rulesSettings,
+          rulesSettings: {
+            read: () => rulesSettings.read(),
+            write: (patch: { rules?: string; autoIngest?: boolean }) => rulesSettings.write(patch),
+            preview: () => {
+              const current = rulesSettings.read()
+              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest }
+            },
+          },
           task: (id: string) => taskStore.get(id),
           webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => {
             const task = taskStore.create({ kind: 'web-clip', title: input.url })

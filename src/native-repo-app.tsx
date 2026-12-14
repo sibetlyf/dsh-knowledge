@@ -1127,7 +1127,8 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean }>()
+  const [promptPreview, setPromptPreview] = useState('')
   const [rulesBusy, setRulesBusy] = useState(false)
   const [rulesNotice, setRulesNotice] = useState('')
   const loadRules = async (): Promise<void> => {
@@ -1135,7 +1136,9 @@ export function KnowledgeNativeRepo({
     try {
       const value = await requestJson(apiBase, 'rules-settings', undefined)
       const record = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
-      setRulesForm({ rules: asText(record.rules) })
+      setRulesForm({ rules: asText(record.rules), autoIngest: record.autoIngest !== false })
+      const preview = record.preview !== null && typeof record.preview === 'object' ? record.preview as Record<string, unknown> : {}
+      setPromptPreview(asText(preview.system))
     } catch (failure) {
       setRulesNotice(`读取自定义规则失败：${errorMessage(failure)}`)
     }
@@ -1145,8 +1148,9 @@ export function KnowledgeNativeRepo({
     setRulesBusy(true)
     setRulesNotice('')
     try {
-      await requestJson(apiBase, 'rules-settings', undefined, { method: 'PUT', body: { rules: rulesForm.rules } })
+      await requestJson(apiBase, 'rules-settings', undefined, { method: 'PUT', body: { rules: rulesForm.rules, autoIngest: rulesForm.autoIngest } })
       setRulesNotice('已保存，下一次抽取生效')
+      void loadRules()
     } catch (failure) {
       setRulesNotice(`保存失败：${errorMessage(failure)}`)
     } finally {
@@ -1859,6 +1863,7 @@ export function KnowledgeNativeRepo({
               rulesNotice={rulesNotice}
               onRulesChange={next => setRulesForm(next)}
               onRulesSave={() => { void saveRules() }}
+              promptPreview={promptPreview}
             />
           : selection === undefined
             ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
@@ -2125,15 +2130,16 @@ interface RepoConfigPageProps {
   onDreamChange: (next: RepoDreamForm) => void
   onDreamSave: () => void
   onDreamRun: () => void
-  rules: { rules: string } | undefined
+  rules: { rules: string; autoIngest: boolean } | undefined
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean }) => void
   onRulesSave: () => void
+  promptPreview: string
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave }: RepoConfigPageProps) {
+function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
@@ -2225,6 +2231,16 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
           </section>
           <section>
             <h4>自定义规则</h4>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>自动入库</span>
+              <input
+                type="checkbox"
+                checked={rules?.autoIngest ?? true}
+                disabled={rulesBusy || rules === undefined}
+                onChange={event => rules !== undefined && onRulesChange({ ...rules, autoIngest: event.target.checked })}
+              />
+              <em>关闭后，每次会话结束都不再自动抽取与写入；手动创建、上传、网页抓取不受影响。</em>
+            </label>
             <p className="dsh-knowledge-repo-config-target">这些规则会作为硬约束注入抽取提示词，决定什么内容能进知识库。每行一条，例如：</p>
             <ul className="dsh-knowledge-repo-config-rules-hint">
               <li>不要收录会议闲聊、临时调试输出与一次性命令</li>
@@ -2239,8 +2255,12 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
               placeholder="每行一条规则…"
               value={rules?.rules ?? ''}
               disabled={rulesBusy}
-              onChange={event => onRulesChange({ rules: event.target.value })}
+              onChange={event => onRulesChange({ rules: event.target.value, autoIngest: rules?.autoIngest ?? true })}
             />
+            <details className="dsh-knowledge-repo-prompt-preview">
+              <summary>{`查看当前生效的提示词（含默认规则，${promptPreview.length} 字符）`}</summary>
+              <pre aria-label="当前生效的抽取提示词">{promptPreview.length === 0 ? '读取中…' : promptPreview}</pre>
+            </details>
             <div className="dsh-knowledge-repo-create-actions">
               <button type="button" disabled={rulesBusy || rules === undefined} onClick={onRulesSave}>{rulesBusy ? '保存中…' : '保存规则'}</button>
               <span className="dsh-knowledge-repo-config-target">{`${(rules?.rules ?? '').length}/4000`}</span>

@@ -137,10 +137,7 @@ export function apply(ctx: ClientContext): void {
     label: () => '云端同步',
   }, CloudSyncSettings))
 
-  ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
-    name: 'conversation.chat.turnTail',
-    id: 'knowledge-writeback-status',
-  }, props => <KnowledgeWritebackStatus sessionId={String(props.sessionId)} turn={props.turn.turn} workspace={workspace} />))
+  // 回写状态不再占用主对话；结果在资料库「回写」页查看。
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({
     name: 'conversation.hero.brand.mark',
   }, props => <HeroMorningCard {...props} />))

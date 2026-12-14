@@ -2364,4 +2364,7 @@ body[data-ds-dark-theme] .dsh-knowledge-repo-review-fab{box-shadow:0 8px 22px rg
 @media (min-width:1600px){.dsh-knowledge-repo-rich{--kn-editor-font:calc(16px * var(--kn-editor-scale,1))}}/* 自定义规则区 */
 .dsh-knowledge-repo-config-rules{width:100%;min-height:120px;resize:vertical;border:1px solid var(--knowledge-border);border-radius:9px;background:var(--knowledge-surface-3,var(--knowledge-control));color:var(--text);font:inherit;font-size:12.5px;line-height:1.65;padding:9px 11px}
 .dsh-knowledge-repo-config-rules:focus-visible{outline:2px solid color-mix(in srgb,var(--knowledge-accent) 55%,transparent);outline-offset:1px}
-.dsh-knowledge-repo-config-rules-hint{margin:0 0 8px;padding-left:18px;font-size:12px;color:var(--text-muted);line-height:1.7}
+.dsh-knowledge-repo-config-rules-hint{margin:0 0 8px;padding-left:18px;font-size:12px;color:var(--text-muted);line-height:1.7}/* 当前生效提示词预览 */
+.dsh-knowledge-repo-prompt-preview{border:1px solid var(--knowledge-border);border-radius:9px;background:var(--knowledge-surface-2,var(--knowledge-control));padding:8px 10px}
+.dsh-knowledge-repo-prompt-preview summary{cursor:pointer;font-size:12px;color:var(--text-secondary)}
+.dsh-knowledge-repo-prompt-preview pre{margin:8px 0 0;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;line-height:1.6;color:var(--text)}

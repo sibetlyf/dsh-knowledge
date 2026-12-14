@@ -14,6 +14,8 @@ const MAX_RULES_CHARS = 4000
 export interface RulesSettings {
   /** Free-form rules, one per line, e.g. "不要收录会议闲聊". */
   rules: string
+  /** Whether every finished turn is considered for automatic ingestion. */
+  autoIngest: boolean
 }
 
 export interface RulesSettingsStore {
@@ -22,12 +24,15 @@ export interface RulesSettingsStore {
 }
 
 export function createRulesSettingsStore(databasePath: string | undefined, defaults: Partial<RulesSettings> = {}): RulesSettingsStore {
-  let current: RulesSettings = { rules: (defaults.rules ?? '').trim() }
+  let current: RulesSettings = { rules: (defaults.rules ?? '').trim(), autoIngest: defaults.autoIngest ?? true }
   const path = databasePath === undefined || databasePath === ':memory:' ? undefined : join(dirname(databasePath), FILE)
   if (path !== undefined) {
     try {
       const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<RulesSettings>
-      if (typeof raw.rules === 'string') current = { rules: raw.rules.slice(0, MAX_RULES_CHARS) }
+      current = {
+        rules: typeof raw.rules === 'string' ? raw.rules.slice(0, MAX_RULES_CHARS) : current.rules,
+        autoIngest: typeof raw.autoIngest === 'boolean' ? raw.autoIngest : current.autoIngest,
+      }
     } catch {
       /* first run: keep the configured defaults */
     }
@@ -35,7 +40,10 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
   return {
     read: () => ({ ...current }),
     write(patch) {
-      if (typeof patch.rules === 'string') current = { rules: patch.rules.slice(0, MAX_RULES_CHARS) }
+      current = {
+        rules: typeof patch.rules === 'string' ? patch.rules.slice(0, MAX_RULES_CHARS) : current.rules,
+        autoIngest: typeof patch.autoIngest === 'boolean' ? patch.autoIngest : current.autoIngest,
+      }
       if (path !== undefined) {
         try { writeFileSync(path, JSON.stringify(current, null, 2), { mode: 0o600 }) } catch { /* keep the in-memory value */ }
       }

@@ -681,6 +681,10 @@ function extractionSystemPrompt(policy: KnowledgeWritebackPolicy, rules = ''): s
   return `${EXTRACTION_SYSTEM_PROMPT}\n\n${policy === 'conservative' ? CONSERVATIVE_POLICY_PROMPT : PROACTIVE_POLICY_PROMPT}`
 }
 
+/** 当前生效的抽取提示词，供设置页展示（不含对话数据）。 */
+export function describeExtractionPrompt(rules = '', policy: KnowledgeWritebackPolicy = 'conservative'): string {
+  return extractionSystemPrompt(policy, rules)
+}
 function extractionRetrySystemPrompt(policy: KnowledgeWritebackPolicy, rules = ''): string {
   return `${EXTRACTION_RETRY_SYSTEM_PROMPT}\n\n${policy === 'conservative' ? CONSERVATIVE_POLICY_PROMPT : PROACTIVE_POLICY_PROMPT}`
 }
