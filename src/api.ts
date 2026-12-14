@@ -79,6 +79,7 @@ export interface KnowledgeApiOptions {
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
+  rulesSettings?: { read(): { rules: string }; write(patch: { rules?: string }): { rules: string } }
   task?: (id: string) => unknown
   officePreviewDir?: string
   documentCleanup?: {
@@ -1341,6 +1342,18 @@ async function dispatch(
     }
   }
 
+  if (segments[0] === 'rules-settings' && segments.length === 1) {
+    if (options.rulesSettings === undefined) throw httpError(501, '自定义规则未启用')
+    if (method === 'GET') {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, options.rulesSettings.read())
+    }
+    if (method === 'PUT') {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      return sendJson(res, 200, options.rulesSettings.write(typeof body.rules === 'string' ? { rules: body.rules } : {}))
+    }
+  }
   if (segments[0] === 'tasks') {
     requirePermission(actor.permissions, 'read')
     if (options.tasks === undefined) throw httpError(501, '后台任务未启用')

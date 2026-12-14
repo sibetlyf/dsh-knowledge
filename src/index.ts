@@ -19,6 +19,7 @@ import { revealLocalPath } from './reveal.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
 import { createDreamSettingsStore } from './dream-settings.js'
+import { createRulesSettingsStore } from './rules-settings.js'
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
 import { registerKnowledgeActivityControl } from './activity-control.js'
 import { registerWritebackControl } from './writeback/control.js'
@@ -334,11 +335,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   // they were written to, so an upload never loses its text silently.
   if (artifactArchiver !== undefined) void artifactArchiver.resumeRecognition?.().catch(() => undefined)
 
+  // 用户自定义抽取规则：写在设置页，注入抽取提示词。
+  const rulesSettings = createRulesSettingsStore(resolved.databasePath)
+
   const coordinator = new ExtractionCoordinator(runtime, provider, resolved, () => (
     clientSettings.writebackProvider && clientSettings.writebackModel
       ? { provider: clientSettings.writebackProvider, model: clientSettings.writebackModel }
       : undefined
-  ))
+  ), () => rulesSettings.read().rules)
   const writebackStatuses = new Map<string, WritebackStatus>()
   const writebackSources = new Map<string, WritebackWork>()
   const destination = (): string => activeConnection.backend === 'local' ? `local:${resolved.databasePath}` : `remote:${activeConnection.remoteUrl}`
@@ -977,6 +981,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           ...(artifactArchiver === undefined ? {} : { archiveStatus: () => artifactArchiver.status() }),
           revealPath: async (input: { path: string }) => revealLocalPath(input.path),
           tasks: () => taskStore.list(),
+          rulesSettings,
           task: (id: string) => taskStore.get(id),
           webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => {
             const task = taskStore.create({ kind: 'web-clip', title: input.url })
@@ -1344,9 +1349,9 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
 
 function statusFromExtractionResult(result: Awaited<ReturnType<ExtractionCoordinator['run']>>): WritebackStatus {
   if (result.status === 'unmounted') return { status: 'completed', summary: '知识库回写 · 未挂载可写知识库', retryable: false }
-  if (result.status === 'skipped') return { status: 'completed', summary: '知识库回写 · 当前回答无可提取内容', retryable: false }
+  if (result.status === 'skipped') return { status: 'completed', summary: '知识库回写 · 当前回答无可提取内容', retryable: false, empty: true }
   if (result.status === 'duplicate') return { status: 'completed', summary: '知识库回写 · 已处理', retryable: false }
-  if (result.candidateCount === 0) return { status: 'completed', summary: '知识库回写 · 无需收录', retryable: false }
+  if (result.candidateCount === 0) return { status: 'completed', summary: '知识库回写 · 无需收录', retryable: false, empty: true }
   return {
     status: 'completed',
     summary: summarizeWritebackCounts(result.bases),
@@ -1365,8 +1370,8 @@ function statusFromExtractionJob(job: ExtractionJobRecord, retryable: boolean): 
     status: 'completed', summary: job.candidateCount > 0 ? `知识库回写 · 已处理 ${job.candidateCount} 项` : '知识库回写 · 无需收录', retryable: false,
   }
   if (completion.outcome === 'unmounted') return { status: 'completed', summary: '知识库回写 · 未挂载可写知识库', retryable: false }
-  if (completion.outcome === 'skipped') return { status: 'completed', summary: '知识库回写 · 当前回答无可提取内容', retryable: false }
-  if (completion.candidateCount === 0) return { status: 'completed', summary: '知识库回写 · 无需收录', retryable: false }
+  if (completion.outcome === 'skipped') return { status: 'completed', summary: '知识库回写 · 当前回答无可提取内容', retryable: false, empty: true }
+  if (completion.candidateCount === 0) return { status: 'completed', summary: '知识库回写 · 无需收录', retryable: false, empty: true }
   const grouped = new Map<string, { name: string; directCount: number; auditCount: number }>()
   for (const destination of completion.destinations) {
     const current = grouped.get(destination.knowledgeBaseId) ?? {

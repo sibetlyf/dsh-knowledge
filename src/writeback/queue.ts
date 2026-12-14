@@ -18,6 +18,8 @@ export interface WritebackStatus {
   buffered?: boolean
   batchSize?: number
   cancelRequested?: boolean
+  /** Nothing written and nothing to ask the user: keep it out of the chat. */
+  empty?: boolean
 }
 export interface WritebackWork {
   snapshot: TurnSnapshot
@@ -102,7 +104,7 @@ export class WritebackQueue {
   }
 
   completeEmpty(sourceKey: string, sessionId: string): WritebackStatus {
-    const view: WritebackStatus = { status: 'completed', summary: '知识库回写 · 当前回答无可提取内容', retryable: false }
+    const view: WritebackStatus = { status: 'completed', summary: '知识库回写 · 当前回答无可提取内容', retryable: false, empty: true }
     this.db.prepare('INSERT OR IGNORE INTO queue_jobs(source_key,session_id,status,view,created_at) VALUES(?,?,?,?,?)').run(sourceKey, sessionId, view.status, JSON.stringify(view), Date.now())
     this.notify()
     return this.status(sourceKey)!

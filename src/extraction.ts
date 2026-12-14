@@ -3,6 +3,7 @@ import { normalizeDocumentGroup, matchDocumentGroup } from './document-groups.js
 import type { ResolvedConfig } from './config.js'
 import { inspectSensitiveContent } from './content-safety.js'
 import { contentHash, isKnowledgeType, normalizeTags, type CandidateAction, type CandidateChange, type CandidateProposal, type ExtractionJobCompletion, type ExtractionWriteDestination, type KnowledgeCandidate, type KnowledgeDraft, type KnowledgeEntry, type KnowledgeEvidence, type KnowledgeScope, type KnowledgeTextEdit, type KnowledgeType, type KnowledgeWritebackPolicy, type ResolvedKnowledgeMount } from './domain.js'
+import { renderRulesSection } from './rules-settings.js'
 import { applyKnowledgeTextEdits } from './knowledge-merge.js'
 import { lifecycleProposal } from './document-lifecycle.js'
 import { knowledgeDocumentPath } from './documents/path.js'
@@ -43,6 +44,7 @@ export class ExtractionCoordinator {
     private readonly provider: KnowledgeProvider,
     private readonly config: ResolvedConfig,
     private readonly clientRoute: () => { provider: string; model: string } | undefined = () => undefined,
+    private readonly customRules: () => string = () => '',
   ) {}
 
   async run(session: SessionLike, turn: number, parentSignal: AbortSignal): Promise<ExtractionResult> {
@@ -128,6 +130,7 @@ export class ExtractionCoordinator {
           group.writebackPolicy,
           signal,
           Object.fromEntries(await Promise.all(group.mounts.map(async mount => [mount.knowledgeBaseId, (await this.provider.listDocumentGroups(mount.knowledgeBaseId, signal)).map(item => item.name).filter(Boolean)] as const))),
+          this.customRules(),
         ))
       }
       const plan: PlannedWrite[] = saved ?? coalesceDocumentProposals(proposals).flatMap(proposal => {
@@ -358,6 +361,7 @@ async function extractWithLlm(
   writebackPolicy: KnowledgeWritebackPolicy,
   parentSignal: AbortSignal,
   documentGroups: Record<string, string[]>,
+  rules = '',
 ): Promise<CandidateProposal[]> {
   const defaultScope: KnowledgeScope = config.defaultScope === 'project' && snapshot.projectId !== undefined
     ? { kind: 'project', id: snapshot.projectId }
@@ -406,7 +410,7 @@ async function extractWithLlm(
   const output = await callStructuredModel(
     ctx, route, message, snapshot.sessionId, config.extractionMaxTokens,
     config.extractionTimeoutMs, parentSignal,
-    extractionSystemPrompt(writebackPolicy), extractionRetrySystemPrompt(writebackPolicy), 'extraction',
+    extractionSystemPrompt(writebackPolicy, rules), extractionRetrySystemPrompt(writebackPolicy, rules), 'extraction',
   )
   const parsed = parseJsonOutput(output)
   const items = Array.isArray(parsed) ? parsed : isRecord(parsed) && Array.isArray(parsed.candidates) ? parsed.candidates : []
@@ -673,11 +677,11 @@ const PROACTIVE_POLICY_PROMPT = `The global writeback policy is PROACTIVE. Captu
 Stable domain explanations may qualify when a destination's routingDescription explicitly covers that domain and the answer states them confidently. Do not retain broad background facts merely because a general-purpose base is mounted.
 Set retention.durable and retention.evidence accurately for every non-skip candidate.`
 
-function extractionSystemPrompt(policy: KnowledgeWritebackPolicy): string {
+function extractionSystemPrompt(policy: KnowledgeWritebackPolicy, rules = ''): string {
   return `${EXTRACTION_SYSTEM_PROMPT}\n\n${policy === 'conservative' ? CONSERVATIVE_POLICY_PROMPT : PROACTIVE_POLICY_PROMPT}`
 }
 
-function extractionRetrySystemPrompt(policy: KnowledgeWritebackPolicy): string {
+function extractionRetrySystemPrompt(policy: KnowledgeWritebackPolicy, rules = ''): string {
   return `${EXTRACTION_RETRY_SYSTEM_PROMPT}\n\n${policy === 'conservative' ? CONSERVATIVE_POLICY_PROMPT : PROACTIVE_POLICY_PROMPT}`
 }
 

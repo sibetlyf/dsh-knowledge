@@ -180,6 +180,8 @@ function KnowledgeWritebackStatus({
   if (state === undefined) return <div ref={container}>
     {readError && <div className="dsh-knowledge-writeback-notice" role="status">{readError}<button type="button" onClick={() => workspace.openDocument({ view: 'writeback', sessionId })}>管理回写</button></div>}
   </div>
+  // 无需收录 / 无可提取内容属于正常空结果，不占用主对话。
+  if (state.empty === true && (state.destinations ?? []).length === 0) return <div ref={container} hidden />
   const retry = (): void => client.current?.retry()
   const destinations = state.destinations ?? []
   const summary = state.summary.replace(/^知识库回写\s*·\s*/u, '')

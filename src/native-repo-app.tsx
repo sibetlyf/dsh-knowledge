@@ -1126,6 +1126,34 @@ export function KnowledgeNativeRepo({
       setDreamBusy(false)
     }
   }
+  // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
+  const [rulesForm, setRulesForm] = useState<{ rules: string }>()
+  const [rulesBusy, setRulesBusy] = useState(false)
+  const [rulesNotice, setRulesNotice] = useState('')
+  const loadRules = async (): Promise<void> => {
+    if (apiBase === undefined) return
+    try {
+      const value = await requestJson(apiBase, 'rules-settings', undefined)
+      const record = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
+      setRulesForm({ rules: asText(record.rules) })
+    } catch (failure) {
+      setRulesNotice(`读取自定义规则失败：${errorMessage(failure)}`)
+    }
+  }
+  const saveRules = async (): Promise<void> => {
+    if (rulesForm === undefined || apiBase === undefined || rulesBusy) return
+    setRulesBusy(true)
+    setRulesNotice('')
+    try {
+      await requestJson(apiBase, 'rules-settings', undefined, { method: 'PUT', body: { rules: rulesForm.rules } })
+      setRulesNotice('已保存，下一次抽取生效')
+    } catch (failure) {
+      setRulesNotice(`保存失败：${errorMessage(failure)}`)
+    } finally {
+      setRulesBusy(false)
+    }
+  }
+
   const loadOcr = async (): Promise<void> => {
     if (apiBase === undefined) return
     try {
@@ -1815,7 +1843,7 @@ export function KnowledgeNativeRepo({
               form={ocrForm}
               busy={ocrBusy}
               notice={ocrNotice}
-              onLoad={() => { if (ocrForm === undefined) void loadOcr(); if (dreamForm === undefined) void loadDream() }}
+              onLoad={() => { if (ocrForm === undefined) void loadOcr(); if (dreamForm === undefined) void loadDream(); if (rulesForm === undefined) void loadRules() }}
               onChange={next => setOcrForm(next)}
               onSave={() => { void saveOcr() }}
               onClose={() => setConfigView(false)}
@@ -1826,6 +1854,11 @@ export function KnowledgeNativeRepo({
               onDreamChange={next => setDreamForm(next)}
               onDreamSave={() => { void saveDream() }}
               onDreamRun={() => { void runDreamNow() }}
+              rules={rulesForm}
+              rulesBusy={rulesBusy}
+              rulesNotice={rulesNotice}
+              onRulesChange={next => setRulesForm(next)}
+              onRulesSave={() => { void saveRules() }}
             />
           : selection === undefined
             ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
@@ -2092,10 +2125,15 @@ interface RepoConfigPageProps {
   onDreamChange: (next: RepoDreamForm) => void
   onDreamSave: () => void
   onDreamRun: () => void
+  rules: { rules: string } | undefined
+  rulesBusy: boolean
+  rulesNotice: string
+  onRulesChange: (next: { rules: string }) => void
+  onRulesSave: () => void
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun }: RepoConfigPageProps) {
+function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
@@ -2184,6 +2222,30 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
               <button type="button" disabled={dreamBusy} onClick={onDreamRun}>立即整理</button>
             </div>
             {dreamNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{dreamNotice}</em>}
+          </section>
+          <section>
+            <h4>自定义规则</h4>
+            <p className="dsh-knowledge-repo-config-target">这些规则会作为硬约束注入抽取提示词，决定什么内容能进知识库。每行一条，例如：</p>
+            <ul className="dsh-knowledge-repo-config-rules-hint">
+              <li>不要收录会议闲聊、临时调试输出与一次性命令</li>
+              <li>只要涉及部署，就归到「部署运维」分组</li>
+              <li>前端实现细节只记项目范围，不要写成全局</li>
+            </ul>
+            <textarea
+              className="dsh-knowledge-repo-config-rules"
+              aria-label="自定义规则"
+              rows={6}
+              maxLength={4000}
+              placeholder="每行一条规则…"
+              value={rules?.rules ?? ''}
+              disabled={rulesBusy}
+              onChange={event => onRulesChange({ rules: event.target.value })}
+            />
+            <div className="dsh-knowledge-repo-create-actions">
+              <button type="button" disabled={rulesBusy || rules === undefined} onClick={onRulesSave}>{rulesBusy ? '保存中…' : '保存规则'}</button>
+              <span className="dsh-knowledge-repo-config-target">{`${(rules?.rules ?? '').length}/4000`}</span>
+            </div>
+            {rulesNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{rulesNotice}</em>}
           </section>
           <footer>
             <button type="submit" disabled={busy}>{busy ? '保存中…' : '保存配置'}</button>
