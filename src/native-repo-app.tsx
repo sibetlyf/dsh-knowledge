@@ -653,6 +653,53 @@ export function KnowledgeNativeRepo({
   // 网页剪藏：右键文档区触发；可追加到当前文档，也可另存为新文件。
   const [clipDraft, setClipDraft] = useState<{ url: string; mode: 'append' | 'new'; baseId: string; group: string }>()
   const [clipBusy, setClipBusy] = useState(false)
+  // 文档右键里的常用操作：保存、重命名、定位、复制标题。
+  const [renameDraft, setRenameDraft] = useState<{ id: string; title: string }>()
+  const [renameBusy, setRenameBusy] = useState(false)
+  const saveCurrentDocument = (): void => {
+    // The editor listens for Ctrl/Cmd+S on window, so reuse the same path.
+    globalThis.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+    showToast('已触发保存')
+  }
+  const revealSelection = async (): Promise<void> => {
+    setRowMenu(undefined)
+    if (apiBase === undefined || selection === undefined) return
+    try {
+      const path = selection.artifactId !== undefined
+        ? `artifacts/${encodeURIComponent(selection.artifactId)}/reveal`
+        : `documents/${encodeURIComponent(selection.id)}/reveal`
+      await requestJson(apiBase, path, undefined, { method: 'POST' })
+    } catch (failure) {
+      showToast(`无法定位文件：${errorMessage(failure)}`, 'error')
+    }
+  }
+  const copyTitle = async (): Promise<void> => {
+    setRowMenu(undefined)
+    if (selection === undefined) return
+    try {
+      await navigator.clipboard.writeText(selection.title)
+      showToast('已复制标题')
+    } catch {
+      showToast('浏览器拒绝写入剪贴板', 'error')
+    }
+  }
+  const applyRename = async (): Promise<void> => {
+    if (renameDraft === undefined || apiBase === undefined || renameBusy) return
+    const title = renameDraft.title.trim()
+    if (title.length === 0) return
+    setRenameBusy(true)
+    try {
+      await requestJson(apiBase, `documents/${encodeURIComponent(renameDraft.id)}/rename`, undefined, { method: 'POST', body: { title } })
+      setSelection(current => current === undefined ? current : { ...current, title })
+      setRenameDraft(undefined)
+      showToast('已重命名')
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      showToast(`重命名失败：${errorMessage(failure)}`, 'error')
+    } finally {
+      setRenameBusy(false)
+    }
+  }
   const clipPage = async (): Promise<void> => {
     if (clipDraft === undefined || apiBase === undefined || clipBusy) return
     const url = clipDraft.url.trim()
@@ -1596,6 +1643,13 @@ export function KnowledgeNativeRepo({
               </>
               : rowMenu.kind === 'document'
                 ? <>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); saveCurrentDocument() }}>保存（Ctrl+S）</button>
+                  <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => {
+                    setRowMenu(undefined)
+                    if (selection !== undefined) setRenameDraft({ id: selection.id, title: selection.title })
+                  }}>重命名文档…</button>
+                  <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => { void revealSelection() }}>在资源管理器中打开</button>
+                  <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => { void copyTitle() }}>复制标题</button>
                   <button type="button" role="menuitem" onClick={() => {
                     setRowMenu(undefined)
                     setClipDraft({ url: '', mode: 'append', baseId: '', group: '网页剪藏' })
@@ -1663,6 +1717,21 @@ export function KnowledgeNativeRepo({
             <footer>
               <button type="submit" disabled={manageBusy || newBaseDraft.name.trim().length === 0}>{manageBusy ? '创建中…' : '创建'}</button>
               <button type="button" onClick={() => setNewBaseDraft(undefined)}>取消</button>
+            </footer>
+          </form>
+        </div>
+      )}
+      {renameDraft !== undefined && (
+        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => { if (!renameBusy) setRenameDraft(undefined) }}>
+          <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void applyRename() }} onMouseDown={event => event.stopPropagation()}>
+            <h4>重命名文档</h4>
+            <label>
+              <span>标题</span>
+              <input type="text" value={renameDraft.title} maxLength={200} disabled={renameBusy} autoFocus onChange={event => setRenameDraft({ ...renameDraft, title: event.target.value })} />
+            </label>
+            <footer>
+              <button type="submit" disabled={renameBusy || renameDraft.title.trim().length === 0}>{renameBusy ? '保存中…' : '重命名'}</button>
+              <button type="button" disabled={renameBusy} onClick={() => setRenameDraft(undefined)}>取消</button>
             </footer>
           </form>
         </div>
