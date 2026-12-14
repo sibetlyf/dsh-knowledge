@@ -35,6 +35,7 @@ export interface WikiIssue {
     | 'unknown_citation'
     | 'uncovered_section'
     | 'duplicate_page'
+    | 'missing_human_sections'
     | 'slug_conflict'
     | 'empty_page'
   detail: string
@@ -126,6 +127,8 @@ export function parseWikiDraft(raw: string): { draft?: WikiDraft; issues: WikiIs
 }
 
 export interface ValidateOptions {
+  /** 要求 wiki 页面向人可读：含 当前状态 / 已定决策 / 未决问题 三节。 */
+  requireHumanSections?: boolean
   /** 本次入库可见的 chunk id 集合 */
   knownChunkIds: ReadonlySet<string>
   /** 文档本身的一级章节（用于覆盖检查） */
@@ -182,10 +185,19 @@ export function validateWikiDraft(draft: WikiDraft, opts: ValidateOptions): Wiki
   const fatal = issues.some((i) => i.code === 'structure_invalid' || i.code === 'empty_page' || i.code === 'missing_citation' || i.code === 'unknown_citation')
   const duplicateOnly = issues.length > 0 && issues.every((i) => i.code === 'duplicate_page')
 
+  const humanHeadings = ['当前状态', '已定决策', '未决问题']
+  const missingHuman = opts.requireHumanSections === true
+    ? humanHeadings.filter(h => !draft.sections.some(s => normalizeHeading(s.heading).includes(normalizeHeading(h))))
+    : []
+  if (missingHuman.length > 0) {
+    issues.push({ code: 'missing_human_sections', detail: `缺少面向读者的必要小节：${missingHuman.join('、')}（需按失忆测试补充）` })
+  }
+
   let status: WikiStatus = 'done'
   if (fatal) status = 'needs_review'
   else if (duplicateOnly) status = 'partial'
   else if (uncoveredSections.length > 0) status = 'partial'
+  else if (missingHuman.length > 0) status = 'partial'
 
   return { status, issues, uncoveredSections }
 }
