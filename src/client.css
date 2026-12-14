@@ -2345,3 +2345,20 @@ body[data-ds-dark-theme] .dsh-knowledge-repo-dialog select,
 body[data-ds-dark-theme] .dsh-knowledge-repo-new-form input,
 body[data-ds-dark-theme] .dsh-knowledge-repo-new-form select{background:var(--knowledge-surface-3);color:var(--text);border-color:var(--border)}
 body[data-ds-dark-theme] .dsh-knowledge-repo-review-fab{box-shadow:0 8px 22px rgb(0 0 0 /.45)}
+/* 正文字号：跟随窗口宽度缩放，再乘用户比例 */
+.dsh-knowledge-repo-rich{
+  --kn-editor-font:calc(clamp(14px,.48vw + 12px,16.5px) * var(--kn-editor-scale,1));
+  --kn-editor-line:1.75;
+}
+.dsh-knowledge-repo-rich :is(.bn-editor,.bn-block-content,.bn-inline-content,.bn-block-outer .bn-block,.ProseMirror,.ProseMirror p,.cm-content,.cm-line,.dsh-knowledge-repo-source-editor,textarea){
+  font-size:var(--kn-editor-font);
+  line-height:var(--kn-editor-line);
+}
+.dsh-knowledge-repo-rich :is(.bn-block-content,.ProseMirror) :is(h1){font-size:calc(var(--kn-editor-font) * 1.7)}
+.dsh-knowledge-repo-rich :is(.bn-block-content,.ProseMirror) :is(h2){font-size:calc(var(--kn-editor-font) * 1.4)}
+.dsh-knowledge-repo-rich :is(.bn-block-content,.ProseMirror) :is(h3){font-size:calc(var(--kn-editor-font) * 1.2)}
+.dsh-knowledge-repo-rich :is(.bn-editor,.ProseMirror){max-width:78ch;margin-inline:auto}
+.dsh-knowledge-repo-font-size{display:inline-flex;align-items:center;gap:4px;margin-left:auto;font-size:11px;color:var(--text-muted)}
+.dsh-knowledge-repo-font-size select{border:1px solid var(--knowledge-border);background:var(--knowledge-surface-3,var(--knowledge-control));color:var(--text);border-radius:6px;padding:2px 4px;font-size:11px}
+@media (max-width:900px){.dsh-knowledge-repo-rich{--kn-editor-font:calc(13.5px * var(--kn-editor-scale,1))}}
+@media (min-width:1600px){.dsh-knowledge-repo-rich{--kn-editor-font:calc(16px * var(--kn-editor-scale,1))}}

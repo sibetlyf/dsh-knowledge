@@ -239,6 +239,20 @@ function storeWidth(key: string, value: number): void {
   try { globalThis.localStorage?.setItem(key, String(Math.round(value))) } catch { /* private mode */ }
 }
 
+/** Editor type scale: percentage of the responsive base size, kept per machine. */
+const EDITOR_FONT_KEY = 'dsh-knowledge.editor-font'
+const EDITOR_FONT_STEPS = [90, 100, 110, 125, 140] as const
+function readEditorFont(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(EDITOR_FONT_KEY)
+    const value = raw === null || raw === undefined ? Number.NaN : Number(raw)
+    return (EDITOR_FONT_STEPS as readonly number[]).includes(value) ? value : 100
+  } catch { return 100 }
+}
+function storeEditorFont(value: number): void {
+  try { globalThis.localStorage?.setItem(EDITOR_FONT_KEY, String(value)) } catch { /* private mode */ }
+}
+
 /** Drag a column boundary; the document column keeps the remaining space. */
 function startColumnDrag(event: { clientX: number; preventDefault(): void }, start: number, apply: (width: number) => void, side: 'files' | 'rail'): void {
   event.preventDefault()
@@ -2194,6 +2208,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const editorHost = useRef<HTMLDivElement | null>(null)
   const [sourceMode, setSourceMode] = useState(false)
   const [editorError, setEditorError] = useState('')
+  const [editorFont, setEditorFont] = useState<number>(() => readEditorFont())
   const [editorUnavailable, setEditorUnavailable] = useState(false)
   const [univerUrl, setUniverUrl] = useState<string>()
   const [univerError, setUniverError] = useState('')
@@ -2778,7 +2793,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         </div>
       )}
       {state === 'ready' && (
-        <div className="dsh-knowledge-repo-rich" onKeyDown={event => {
+        <div className="dsh-knowledge-repo-rich" style={{ ['--kn-editor-scale' as string]: String(editorFont / 100) }} onKeyDown={event => {
           if (event.key === 's' && (event.ctrlKey || event.metaKey)) {
             event.preventDefault()
             void save()
@@ -2790,6 +2805,22 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             </button>
             {!sourceMode && !readOnly && <span data-editor-engine={editorEngine}>{editorEngine === 'blocknote-cdn' ? 'BlockNote (CDN)' : editorEngine === 'blocknote' ? 'BlockNote' : '内置编辑器'} · 可编辑</span>}
             {!sourceMode && !readOnly && editorEngine !== 'tiptap' && <button type="button" className="dsh-knowledge-repo-engine" onClick={() => setPreferBundled(value => !value)}>{preferBundled ? '改用 CDN 版' : '改用内置版'}</button>}
+            <label className="dsh-knowledge-repo-font-size" title="正文字号（跟随窗口宽度自动调整，这里再按比例微调）">
+              <span aria-hidden="true">A</span>
+              <select
+                aria-label="正文字号"
+                value={editorFont}
+                onChange={event => {
+                  const next = Number(event.target.value)
+                  setEditorFont(next)
+                  storeEditorFont(next)
+                }}
+              >
+                {EDITOR_FONT_STEPS.map(step => (
+                  <option key={step} value={step}>{step === 100 ? '标准' : `${step}%`}</option>
+                ))}
+              </select>
+            </label>
           </div>
           {editorError && <p className="dsh-knowledge-repo-error" role="alert">{editorError}</p>}
           {htmlDocument ? (
