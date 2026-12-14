@@ -2268,4 +2268,18 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-tasks li.is-failed .dsh-knowledge-repo-task-bar i{background:#b53434}
 .dsh-knowledge-repo-task-body small{color:var(--text-muted);font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-knowledge-repo-tasks li>button{border:0;background:transparent;cursor:pointer;color:var(--text-muted);font-size:13px;line-height:1;padding:0 2px}
-.dsh-knowledge-repo-task-extra{margin:0;padding:0 9px 7px;font-size:11px;color:var(--text-muted)}
+.dsh-knowledge-repo-task-extra{margin:0;padding:0 9px 7px;font-size:11px;color:var(--text-muted)}/* 全局待审核页 */
+.dsh-knowledge-repo-review-page{display:flex;flex-direction:column;gap:14px;padding:18px 22px;overflow:auto;flex:1;min-height:0}
+.dsh-knowledge-repo-review-page>header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.dsh-knowledge-repo-review-page h3{margin:0 0 4px;font-size:17px}
+.dsh-knowledge-repo-review-page>header p{margin:0;font-size:12.5px;color:var(--text-muted)}
+.dsh-knowledge-repo-review-page>header button{border:1px solid var(--knowledge-border);background:transparent;border-radius:7px;padding:5px 12px;font-size:12px;cursor:pointer}
+.dsh-knowledge-repo-review-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;max-width:860px}
+.dsh-knowledge-repo-review-list li{display:flex;flex-direction:column;gap:6px;border:1px solid var(--knowledge-border);border-radius:11px;padding:12px 14px;background:var(--knowledge-surface,var(--surface))}
+.dsh-knowledge-repo-review-list-head{display:flex;align-items:center;gap:8px;font-size:13px}
+.dsh-knowledge-repo-review-kind{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--surface-2);color:var(--text-muted)}
+.dsh-knowledge-repo-review-kind.is-create{background:rgba(31,157,106,.14);color:#137a4e}
+.dsh-knowledge-repo-review-kind.is-conflict{background:rgba(181,52,52,.14);color:#b53434}
+.dsh-knowledge-repo-review-list-actions{display:flex;gap:8px}
+.dsh-knowledge-repo-review-list-actions button{border:1px solid var(--knowledge-border);border-radius:7px;padding:5px 12px;font-size:12px;cursor:pointer;background:var(--knowledge-control)}
+.dsh-knowledge-repo-review-list-actions button:first-child{background:var(--accent,#2f6fd0);border-color:var(--accent,#2f6fd0);color:#fff}

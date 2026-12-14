@@ -859,6 +859,45 @@ export function KnowledgeNativeRepo({
   const [tasks, setTasks] = useState<RepoTask[]>([])
   const [tasksOpen, setTasksOpen] = useState(true)
   const [dismissedTasks, setDismissedTasks] = useState<ReadonlySet<string>>(new Set())
+  // 全局待审核：不再要求先打开那篇目标文档。
+  interface PendingCandidate { id: string; title: string; action: string; targetId: string; reason?: string }
+  const [candidates, setCandidates] = useState<PendingCandidate[]>([])
+  const [reviewAllView, setReviewAllView] = useState(false)
+  const [reviewAllBusy, setReviewAllBusy] = useState(false)
+  const loadCandidates = async (): Promise<void> => {
+    if (apiBase === undefined) return
+    try {
+      const value = await requestJson(apiBase, 'candidates?status=pending&limit=50', undefined)
+      const items = asArray(value).filter(item => item !== null && typeof item === 'object') as Array<Record<string, unknown>>
+      setCandidates(items.map(item => {
+        const draft = item.draft as Record<string, unknown> | undefined
+        return {
+          id: asText(item.id),
+          title: asText(draft?.title) || asText(item.title) || '未命名变更',
+          action: asText(item.action) || 'update',
+          targetId: asText(item.targetId),
+          ...(asText(item.reason).length === 0 ? {} : { reason: asText(item.reason) }),
+        }
+      }).filter(item => item.id.length > 0))
+    } catch {
+      /* an unreachable service must not break the library */
+    }
+  }
+  useEffect(() => { void loadCandidates() }, [apiBase])
+  const reviewAll = async (id: string, decision: 'approve' | 'reject'): Promise<void> => {
+    if (apiBase === undefined || reviewAllBusy) return
+    setReviewAllBusy(true)
+    try {
+      await requestJson(apiBase, `candidates/${encodeURIComponent(id)}/review`, undefined, { method: 'POST', body: { decision } })
+      setCandidates(current => current.filter(item => item.id !== id))
+      showToast(decision === 'approve' ? '已通过并写入' : '已驳回')
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      showToast(`审核失败：${errorMessage(failure)}`, 'error')
+    } finally {
+      setReviewAllBusy(false)
+    }
+  }
   const visibleTasks = tasks.filter(task => !dismissedTasks.has(task.id))
   const activeTaskCount = visibleTasks.filter(task => task.status === 'queued' || task.status === 'running').length
   const taskIcon = (kind: string): string => kind === 'web-clip' ? '🌐' : kind === 'folder-import' ? '📁' : kind === 'upload' ? '📄' : '⚙'
@@ -1431,6 +1470,9 @@ export function KnowledgeNativeRepo({
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
           <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
+          <button type="button" className={reviewAllView ? 'is-active' : ''} onClick={() => { setReviewAllView(value => !value); void loadCandidates() }}>
+            {`✔ 待审核${candidates.length > 0 ? ` ${candidates.length}` : ''}`}
+          </button>
           <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>⚙ 配置</button>
           <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
           <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
@@ -1651,7 +1693,34 @@ export function KnowledgeNativeRepo({
         className="dsh-knowledge-repo-document"
         aria-label="文档编辑"
       >
-        {configView
+        {reviewAllView
+          ? <div className="dsh-knowledge-repo-review-page">
+            <header>
+              <div>
+                <h3>{`待审核的 AI 修改${candidates.length > 0 ? ` · ${candidates.length}` : ''}`}</h3>
+                <p>所有知识库的待确认变更。通过后立即写入对应文档，驳回则不修改。</p>
+              </div>
+              <button type="button" onClick={() => setReviewAllView(false)}>返回文件</button>
+            </header>
+            {candidates.length === 0
+              ? <p className="dsh-knowledge-repo-hint" role="status">当前没有待审核的修改。</p>
+              : <ul className="dsh-knowledge-repo-review-list">
+                {candidates.map(item => (
+                  <li key={item.id}>
+                    <div className="dsh-knowledge-repo-review-list-head">
+                      <span className={`dsh-knowledge-repo-review-kind is-${item.action}`}>{item.action === 'create' ? '新建' : item.action === 'conflict' ? '冲突' : '更新'}</span>
+                      <strong>{item.title}</strong>
+                    </div>
+                    {item.reason !== undefined && <p className="dsh-knowledge-repo-review-reason">{item.reason}</p>}
+                    <div className="dsh-knowledge-repo-review-list-actions">
+                      <button type="button" disabled={reviewAllBusy} onClick={() => { void reviewAll(item.id, 'approve') }}>通过并写入</button>
+                      <button type="button" disabled={reviewAllBusy} onClick={() => { void reviewAll(item.id, 'reject') }}>驳回</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>}
+          </div>
+          : configView
           ? <RepoConfigPage
               form={ocrForm}
               busy={ocrBusy}
