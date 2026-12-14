@@ -133,13 +133,13 @@ dsh plugin --profile web add "https://raw.githubusercontent.com/sibetlyf/dsh-kno
 
 ### 从私有源（moma）安装
 
-私有镜像 `http://36.138.53.195:4873/` 上的包名是 **`@lyf/dsh-knowledge`**（与源码里的 `@sibetlyf/dsh-knowledge` 不同，这是历史命名，安装时以镜像上的名字为准）：
+私有镜像 `http://36.138.53.195:4873/` 上的包名与源码一致，统一为 **`@sibetlyf/dsh-knowledge`**：
 
 ```bash
-dsh plugin --profile web add @lyf/dsh-knowledge@2.23.0-custom.0 --registry http://36.138.53.195:4873/
+dsh plugin --profile web add @sibetlyf/dsh-knowledge@2.23.0-custom.0 --registry http://36.138.53.195:4873/
 ```
 
-> 源码 `package.json` 的 `name` 必须保持 `@sibetlyf/dsh-knowledge`，改名会导致 DSH 导入插件失败；发布到私有源时临时改名、发完立即还原。
+> 早期曾以 `@lyf/dsh-knowledge` 发布过，该名称已从私有源删除；如仍装着旧名，先 `dsh plugin --profile web remove @lyf/dsh-knowledge` 再按上面命令安装。包名与 `package.json` 的 `name` 必须一致，否则 DSH 启动会报 `failed to import`。
 
 安装后确认版本：
 
