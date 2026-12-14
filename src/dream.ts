@@ -212,11 +212,13 @@ export interface DreamRunResult {
 }
 
 /** Run tonight's consolidation once. Safe to call repeatedly: state guards re-runs. */
-export async function runDream(deps: DreamRunDependencies): Promise<DreamRunResult> {
+export async function runDream(deps: DreamRunDependencies, force = false): Promise<DreamRunResult> {
   const now = deps.now()
   const { day } = localClock(now, deps.settings.timeZone)
   const state = await deps.store.state()
-  if (!dreamDue(now, deps.settings, state)) return { status: 'skipped', day, reason: 'not due' }
+  // A manual run ignores the clock and the failure cooldown; the same-day
+  // document is updated in place, so running twice never duplicates it.
+  if (!force && !dreamDue(now, deps.settings, state)) return { status: 'skipped', day, reason: 'not due' }
 
   const entries = await deps.store.readDay(day)
   if (entries.length === 0) {

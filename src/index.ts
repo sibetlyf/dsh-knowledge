@@ -411,7 +411,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return updated.id
   }
   let dreamRunning = false
-  const runDreamNow = async (): Promise<unknown> => {
+  const runDreamNow = async (force = false): Promise<unknown> => {
     if (dreamStore === undefined) throw Object.assign(new Error('当前知识库没有可写的本地目录'), { status: 409 })
     if (dreamRunning) throw Object.assign(new Error('每日整理正在运行'), { status: 409 })
     dreamRunning = true
@@ -438,7 +438,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         },
         publish: dreamPublish,
         log: message => runtime.logger.info(message),
-      })
+      }, force)
     } finally {
       dreamRunning = false
     }
@@ -1135,7 +1135,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             return
           }
           if (req.method === 'POST') {
-            const result = await runDreamNow()
+            const result = await runDreamNow(true)
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(result))
             return
           }
