@@ -859,17 +859,20 @@ export function KnowledgeNativeRepo({
   const [tasks, setTasks] = useState<RepoTask[]>([])
   const [tasksOpen, setTasksOpen] = useState(true)
   const [dismissedTasks, setDismissedTasks] = useState<ReadonlySet<string>>(new Set())
-  // 全局待审核：不再要求先打开那篇目标文档。
-  interface PendingCandidate { id: string; title: string; action: string; targetId: string; reason?: string }
+  // 全局待审核：同一文档的多条候选合并为一条，修改结束弹出。
+  interface PendingCandidate { id: string; title: string; action: string; targetId: string; reason?: string; body: string }
+  interface ReviewGroup { key: string; targetId: string; title: string; action: string; ids: string[]; reasons: string[]; body: string }
   const [candidates, setCandidates] = useState<PendingCandidate[]>([])
-  const [reviewAllView, setReviewAllView] = useState(false)
+  const [reviewModal, setReviewModal] = useState(false)
   const [reviewAllBusy, setReviewAllBusy] = useState(false)
-  const loadCandidates = async (): Promise<void> => {
+  const [groupDiffs, setGroupDiffs] = useState<Record<string, { before: string; after: string }>>({})
+  const knownGroups = useRef<Set<string>>(new Set())
+  const loadCandidates = async (autoOpen = false): Promise<void> => {
     if (apiBase === undefined) return
     try {
-      const value = await requestJson(apiBase, 'candidates?status=pending&limit=50', undefined)
+      const value = await requestJson(apiBase, 'candidates?status=pending&limit=100', undefined)
       const items = asArray(value).filter(item => item !== null && typeof item === 'object') as Array<Record<string, unknown>>
-      setCandidates(items.map(item => {
+      const mapped = items.map(item => {
         const draft = item.draft as Record<string, unknown> | undefined
         return {
           id: asText(item.id),
@@ -877,26 +880,101 @@ export function KnowledgeNativeRepo({
           action: asText(item.action) || 'update',
           targetId: asText(item.targetId),
           ...(asText(item.reason).length === 0 ? {} : { reason: asText(item.reason) }),
+          body: asText(draft?.body),
         }
-      }).filter(item => item.id.length > 0))
+      }).filter(item => item.id.length > 0)
+      setCandidates(mapped)
+      const keys = new Set(mapped.map(item => item.targetId.length > 0 ? item.targetId : `new:${item.title}`))
+      // 只在出现新的待审文档时自动弹窗，避免每次轮询都打扰。
+      if (autoOpen && [...keys].some(key => !knownGroups.current.has(key)) && keys.size > 0) setReviewModal(true)
+      knownGroups.current = keys
     } catch {
       /* an unreachable service must not break the library */
     }
   }
   useEffect(() => { void loadCandidates() }, [apiBase])
-  const reviewAll = async (id: string, decision: 'approve' | 'reject'): Promise<void> => {
+  // 轮询：AI 修改结束后自动弹出审核面板。
+  useEffect(() => {
+    if (apiBase === undefined) return undefined
+    const timer = globalThis.setInterval(() => { void loadCandidates(true) }, 6000)
+    return () => globalThis.clearInterval(timer)
+  }, [apiBase])
+  const reviewGroups = useMemo<ReviewGroup[]>(() => {
+    const map = new Map<string, ReviewGroup>()
+    for (const item of candidates) {
+      const key = item.targetId.length > 0 ? item.targetId : `new:${item.title}`
+      const existing = map.get(key)
+      if (existing === undefined) {
+        map.set(key, {
+          key,
+          targetId: item.targetId,
+          title: item.title,
+          action: item.action,
+          ids: [item.id],
+          reasons: item.reason === undefined ? [] : [item.reason],
+          body: item.body,
+        })
+        continue
+      }
+      existing.ids.push(item.id)
+      if (item.reason !== undefined) existing.reasons.push(item.reason)
+      if (item.body.length > existing.body.length) existing.body = item.body
+      if (item.action === 'create') existing.action = 'create'
+    }
+    return [...map.values()]
+  }, [candidates])
+  // 打开面板时读取各文档的当前正文，用来展示改动前后。
+  useEffect(() => {
+    if (!reviewModal || apiBase === undefined) return undefined
+    let cancelled = false
+    void (async () => {
+      const next: Record<string, { before: string; after: string }> = {}
+      for (const group of reviewGroups) {
+        if (group.targetId.length === 0) continue
+        const loaded = await requestJson(apiBase, `docs/${encodeURIComponent(group.targetId)}/text`, undefined)
+          .catch(() => undefined)
+        if (cancelled) return
+        const before = loaded === undefined ? '' : normalizeDocumentText(loaded)?.body ?? ''
+        next[group.key] = { before, after: group.body }
+      }
+      if (!cancelled) setGroupDiffs(next)
+    })()
+    return () => { cancelled = true }
+  }, [apiBase, reviewModal, reviewGroups])
+  const reviewGroupAction = async (group: ReviewGroup, decision: 'approve' | 'reject'): Promise<void> => {
     if (apiBase === undefined || reviewAllBusy) return
     setReviewAllBusy(true)
     try {
-      await requestJson(apiBase, `candidates/${encodeURIComponent(id)}/review`, undefined, { method: 'POST', body: { decision } })
-      setCandidates(current => current.filter(item => item.id !== id))
-      showToast(decision === 'approve' ? '已通过并写入' : '已驳回')
+      for (const id of group.ids) {
+        await requestJson(apiBase, `candidates/${encodeURIComponent(id)}/review`, undefined, { method: 'POST', body: { decision } })
+      }
+      showToast(decision === 'approve' ? `已通过「${group.title}」的 ${group.ids.length} 处修改` : `已驳回「${group.title}」的修改`)
+      await loadCandidates()
       setReloadToken(value => value + 1)
     } catch (failure) {
       showToast(`审核失败：${errorMessage(failure)}`, 'error')
     } finally {
       setReviewAllBusy(false)
     }
+  }
+  /** 合并展示一个文档的全部改动：只显示增删行。 */
+  const groupChanges = (group: ReviewGroup): Array<{ type: 'add' | 'remove'; text: string }> => {
+    const diff = groupDiffs[group.key]
+    if (diff === undefined) return []
+    const before = new Set(diff.before.split('\n').map(line => line.trim()))
+    const after = new Set(diff.after.split('\n').map(line => line.trim()))
+    const rows: Array<{ type: 'add' | 'remove'; text: string }> = []
+    for (const line of diff.after.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed.length === 0 || before.has(trimmed)) continue
+      rows.push({ type: 'add', text: trimmed })
+    }
+    for (const line of diff.before.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed.length === 0 || after.has(trimmed)) continue
+      rows.push({ type: 'remove', text: trimmed })
+    }
+    return rows.slice(0, 60)
   }
   const visibleTasks = tasks.filter(task => !dismissedTasks.has(task.id))
   const activeTaskCount = visibleTasks.filter(task => task.status === 'queued' || task.status === 'running').length
@@ -1470,9 +1548,6 @@ export function KnowledgeNativeRepo({
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}>▤ 知识库</button>
           <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}>＋ 新建</button>
           <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}>▤ 文件夹</button>
-          <button type="button" className={reviewAllView ? 'is-active' : ''} onClick={() => { setReviewAllView(value => !value); void loadCandidates() }}>
-            {`✔ 待审核${candidates.length > 0 ? ` ${candidates.length}` : ''}`}
-          </button>
           <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}>⚙ 配置</button>
           <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}>◷ 最近</button>
           <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}>▱ 本地产物</button>
@@ -1693,34 +1768,7 @@ export function KnowledgeNativeRepo({
         className="dsh-knowledge-repo-document"
         aria-label="文档编辑"
       >
-        {reviewAllView
-          ? <div className="dsh-knowledge-repo-review-page">
-            <header>
-              <div>
-                <h3>{`待审核的 AI 修改${candidates.length > 0 ? ` · ${candidates.length}` : ''}`}</h3>
-                <p>所有知识库的待确认变更。通过后立即写入对应文档，驳回则不修改。</p>
-              </div>
-              <button type="button" onClick={() => setReviewAllView(false)}>返回文件</button>
-            </header>
-            {candidates.length === 0
-              ? <p className="dsh-knowledge-repo-hint" role="status">当前没有待审核的修改。</p>
-              : <ul className="dsh-knowledge-repo-review-list">
-                {candidates.map(item => (
-                  <li key={item.id}>
-                    <div className="dsh-knowledge-repo-review-list-head">
-                      <span className={`dsh-knowledge-repo-review-kind is-${item.action}`}>{item.action === 'create' ? '新建' : item.action === 'conflict' ? '冲突' : '更新'}</span>
-                      <strong>{item.title}</strong>
-                    </div>
-                    {item.reason !== undefined && <p className="dsh-knowledge-repo-review-reason">{item.reason}</p>}
-                    <div className="dsh-knowledge-repo-review-list-actions">
-                      <button type="button" disabled={reviewAllBusy} onClick={() => { void reviewAll(item.id, 'approve') }}>通过并写入</button>
-                      <button type="button" disabled={reviewAllBusy} onClick={() => { void reviewAll(item.id, 'reject') }}>驳回</button>
-                    </div>
-                  </li>
-                ))}
-              </ul>}
-          </div>
-          : configView
+        {configView
           ? <RepoConfigPage
               form={ocrForm}
               busy={ocrBusy}
@@ -1897,6 +1945,55 @@ export function KnowledgeNativeRepo({
             </footer>
           </form>
         </div>
+      )}
+      {reviewModal && (
+        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setReviewModal(false)}>
+          <div className="dsh-knowledge-repo-dialog dsh-knowledge-repo-review-modal" onMouseDown={event => event.stopPropagation()} role="dialog" aria-modal="true">
+            <header className="dsh-knowledge-repo-review-modal-head">
+              <h4>{`待审核的 AI 修改 · ${reviewGroups.length} 个文档`}</h4>
+              <button type="button" aria-label="关闭" onClick={() => setReviewModal(false)}>×</button>
+            </header>
+            <div className="dsh-knowledge-repo-review-modal-body">
+              {reviewGroups.length === 0
+                ? <p className="dsh-knowledge-repo-hint" role="status">当前没有待审核的修改。</p>
+                : reviewGroups.map(group => {
+                  const changes = groupChanges(group)
+                  return (
+                    <article key={group.key} className="dsh-knowledge-repo-review-group-card">
+                      <div className="dsh-knowledge-repo-review-list-head">
+                        <span className={`dsh-knowledge-repo-review-kind is-${group.action}`}>{group.action === 'create' ? '新建' : group.action === 'conflict' ? '冲突' : '更新'}</span>
+                        <strong>{group.title}</strong>
+                        <em>{`${group.ids.length} 处修改`}</em>
+                      </div>
+                      {group.reasons.length > 0 && <p className="dsh-knowledge-repo-review-reason">{group.reasons[0]}</p>}
+                      {changes.length === 0
+                        ? <p className="dsh-knowledge-repo-config-target">{group.body.length === 0 ? '（没有可预览的正文）' : '（与当前正文暂无差异，或为新建文档）'}</p>
+                        : <div className="dsh-knowledge-repo-review-diff">
+                          {changes.map((row, index) => (
+                            <div key={index} className={row.type === 'add' ? 'is-add' : 'is-remove'}>
+                              <span className="dsh-knowledge-repo-review-marker">{row.type === 'add' ? '+' : '−'}</span>
+                              <span>{row.text}</span>
+                            </div>
+                          ))}
+                        </div>}
+                      <div className="dsh-knowledge-repo-review-list-actions">
+                        <button type="button" disabled={reviewAllBusy} onClick={() => { void reviewGroupAction(group, 'approve') }}>全部通过</button>
+                        <button type="button" disabled={reviewAllBusy} onClick={() => { void reviewGroupAction(group, 'reject') }}>全部驳回</button>
+                      </div>
+                    </article>
+                  )
+                })}
+            </div>
+            <footer>
+              <button type="button" onClick={() => setReviewModal(false)}>稍后处理</button>
+            </footer>
+          </div>
+        </div>
+      )}
+      {!reviewModal && reviewGroups.length > 0 && (
+        <button type="button" className="dsh-knowledge-repo-review-fab" onClick={() => setReviewModal(true)}>
+          {`${reviewGroups.length} 个文档待审核`}
+        </button>
       )}
       {sessionPane?.({ file: sessionFile, apiBase })}
     </div>

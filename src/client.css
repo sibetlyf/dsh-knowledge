@@ -2282,4 +2282,14 @@ body.dsh-knowledge-column-dragging *{cursor:col-resize !important}
 .dsh-knowledge-repo-review-kind.is-conflict{background:rgba(181,52,52,.14);color:#b53434}
 .dsh-knowledge-repo-review-list-actions{display:flex;gap:8px}
 .dsh-knowledge-repo-review-list-actions button{border:1px solid var(--knowledge-border);border-radius:7px;padding:5px 12px;font-size:12px;cursor:pointer;background:var(--knowledge-control)}
-.dsh-knowledge-repo-review-list-actions button:first-child{background:var(--accent,#2f6fd0);border-color:var(--accent,#2f6fd0);color:#fff}
+.dsh-knowledge-repo-review-list-actions button:first-child{background:var(--accent,#2f6fd0);border-color:var(--accent,#2f6fd0);color:#fff}/* 审核弹窗：同一文档合并成一张卡 */
+.dsh-knowledge-repo-review-modal{left:50%;top:8%;transform:translateX(-50%);width:min(720px,94vw);max-height:82vh;gap:0;padding:0;overflow:hidden}
+.dsh-knowledge-repo-review-modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--knowledge-border)}
+.dsh-knowledge-repo-review-modal-head h4{margin:0;font-size:14.5px}
+.dsh-knowledge-repo-review-modal-head>button{border:0;background:transparent;font-size:18px;line-height:1;cursor:pointer;color:var(--text-muted)}
+.dsh-knowledge-repo-review-modal-body{display:flex;flex-direction:column;gap:12px;padding:14px 18px;overflow:auto;min-height:0}
+.dsh-knowledge-repo-review-modal footer{padding:10px 18px;border-top:1px solid var(--knowledge-border);display:flex;justify-content:flex-end}
+.dsh-knowledge-repo-review-modal footer button{border:1px solid var(--knowledge-border);background:var(--knowledge-control);border-radius:7px;padding:6px 14px;font-size:12.5px;cursor:pointer}
+.dsh-knowledge-repo-review-group-card{display:flex;flex-direction:column;gap:7px;border:1px solid var(--knowledge-border);border-radius:10px;padding:11px 13px}
+.dsh-knowledge-repo-review-group-card em{font-style:normal;font-size:11px;color:var(--text-muted);margin-left:auto}
+.dsh-knowledge-repo-review-fab{position:fixed;right:24px;bottom:24px;z-index:8000;border:1px solid var(--accent,#2f6fd0);background:var(--accent,#2f6fd0);color:#fff;border-radius:999px;padding:8px 15px;font-size:12.5px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.2)}
