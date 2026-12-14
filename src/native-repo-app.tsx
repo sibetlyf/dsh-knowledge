@@ -765,6 +765,93 @@ export function KnowledgeNativeRepo({
   const [ocrBusy, setOcrBusy] = useState(false)
   const [ocrNotice, setOcrNotice] = useState('')
   const [ocrForm, setOcrForm] = useState<{ enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number }>()
+  // 自动整理设置：控制接口与 OCR 设置同源，独立读写。
+  interface DreamForm {
+    enabled: boolean
+    time: string
+    timeZone: string
+    baseName: string
+    maxInputChars: number
+    retentionDays: number
+    todayTurns?: number
+    lastRunDay?: string
+    lastError?: string
+  }
+  const [dreamForm, setDreamForm] = useState<DreamForm>()
+  const [dreamBusy, setDreamBusy] = useState(false)
+  const [dreamNotice, setDreamNotice] = useState('')
+  const loadDream = async (): Promise<void> => {
+    try {
+      const response = await fetch('/knowledge-control/v1/dream', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'x-dsh-knowledge-client': 'management-web', accept: 'application/json' },
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const record = await response.json() as Record<string, unknown>
+      const state = record.state !== null && typeof record.state === 'object' ? record.state as Record<string, unknown> : {}
+      setDreamForm({
+        enabled: record.enabled === true,
+        time: asText(record.time) || '23:30',
+        timeZone: asText(record.timeZone) || 'Asia/Shanghai',
+        baseName: asText(record.baseName) || '每日整理',
+        maxInputChars: asCount(record.maxInputChars) || 40000,
+        retentionDays: asCount(record.retentionDays) || 14,
+        todayTurns: asCount(record.todayTurns),
+        lastRunDay: asText(state.lastRunDay),
+        lastError: asText(state.lastError),
+      })
+    } catch (failure) {
+      setDreamNotice(`读取自动整理设置失败：${errorMessage(failure)}`)
+    }
+  }
+  const saveDream = async (): Promise<void> => {
+    if (dreamForm === undefined || dreamBusy) return
+    setDreamBusy(true)
+    setDreamNotice('')
+    try {
+      const response = await fetch('/knowledge-control/v1/dream', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          enabled: dreamForm.enabled,
+          time: dreamForm.time,
+          timeZone: dreamForm.timeZone,
+          baseName: dreamForm.baseName,
+          maxInputChars: dreamForm.maxInputChars,
+          retentionDays: dreamForm.retentionDays,
+        }),
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      setDreamNotice('已保存，下一次定时检查生效')
+    } catch (failure) {
+      setDreamNotice(`保存失败：${errorMessage(failure)}`)
+    } finally {
+      setDreamBusy(false)
+    }
+  }
+  const runDreamNow = async (): Promise<void> => {
+    if (dreamBusy) return
+    setDreamBusy(true)
+    setDreamNotice('正在整理…')
+    try {
+      const response = await fetch('/knowledge-control/v1/dream', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'x-dsh-knowledge-client': 'management-web' },
+      })
+      const payload = await response.json().catch(() => ({})) as { status?: string; reason?: string; day?: string }
+      if (!response.ok) throw new Error(payload.reason ?? `HTTP ${response.status}`)
+      setDreamNotice(payload.status === 'written' ? `已生成 ${payload.day ?? ''} 的整理文档` : `未生成：${payload.reason ?? payload.status ?? '无内容'}`)
+      void loadDream()
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      setDreamNotice(`整理失败：${errorMessage(failure)}`)
+    } finally {
+      setDreamBusy(false)
+    }
+  }
   const loadOcr = async (): Promise<void> => {
     if (apiBase === undefined) return
     try {
@@ -1402,11 +1489,17 @@ export function KnowledgeNativeRepo({
               form={ocrForm}
               busy={ocrBusy}
               notice={ocrNotice}
-              onLoad={() => { if (ocrForm === undefined) void loadOcr() }}
+              onLoad={() => { if (ocrForm === undefined) void loadOcr(); if (dreamForm === undefined) void loadDream() }}
               onChange={next => setOcrForm(next)}
               onSave={() => { void saveOcr() }}
               onClose={() => setConfigView(false)}
               baseName={base?.name}
+              dream={dreamForm}
+              dreamBusy={dreamBusy}
+              dreamNotice={dreamNotice}
+              onDreamChange={next => setDreamForm(next)}
+              onDreamSave={() => { void saveDream() }}
+              onDreamRun={() => { void runDreamNow() }}
             />
           : selection === undefined
             ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
@@ -1526,6 +1619,18 @@ interface NativeDocumentPaneProps {
  * preview for binary sources, with explicit loading / conflict / error states.
  */
 
+interface RepoDreamForm {
+  enabled: boolean
+  time: string
+  timeZone: string
+  baseName: string
+  maxInputChars: number
+  retentionDays: number
+  todayTurns?: number
+  lastRunDay?: string
+  lastError?: string
+}
+
 interface RepoConfigPageProps {
   form: { enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number } | undefined
   busy: boolean
@@ -1535,10 +1640,16 @@ interface RepoConfigPageProps {
   onSave: () => void
   onClose: () => void
   baseName?: string | undefined
+  dream: RepoDreamForm | undefined
+  dreamBusy: boolean
+  dreamNotice: string
+  onDreamChange: (next: RepoDreamForm) => void
+  onDreamSave: () => void
+  onDreamRun: () => void
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName }: RepoConfigPageProps) {
+function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
@@ -1593,6 +1704,40 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
               <input type="number" min={1} value={form.maxPages} onChange={event => patch({ maxPages: Number(event.target.value) || 20 })} />
               <em>PDF 并行识别的页数上限，0 表示不限。</em>
             </label>
+          </section>
+          <section>
+            <h4>自动整理</h4>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>启用</span>
+              <input type="checkbox" checked={dream?.enabled ?? false} onChange={event => dream !== undefined && onDreamChange({ ...dream, enabled: event.target.checked })} />
+              <em>每天到点把当天会话整理成一篇文档</em>
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>时间</span>
+              <input type="time" value={dream?.time ?? '23:30'} onChange={event => dream !== undefined && onDreamChange({ ...dream, time: event.target.value })} />
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>时区</span>
+              <input type="text" value={dream?.timeZone ?? 'Asia/Shanghai'} onChange={event => dream !== undefined && onDreamChange({ ...dream, timeZone: event.target.value })} />
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>目标知识库</span>
+              <input type="text" value={dream?.baseName ?? '每日整理'} onChange={event => dream !== undefined && onDreamChange({ ...dream, baseName: event.target.value })} />
+            </label>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>保留天数</span>
+              <input type="number" min={1} value={dream?.retentionDays ?? 14} onChange={event => dream !== undefined && onDreamChange({ ...dream, retentionDays: Number(event.target.value) || 14 })} />
+            </label>
+            <p className="dsh-knowledge-repo-config-target">
+              {`今天已记录 ${dream?.todayTurns ?? 0} 条会话`}
+              {dream?.lastRunDay ? ` · 上次运行：${dream.lastRunDay}` : ' · 尚未运行'}
+              {dream?.lastError ? ` · 上次错误：${dream.lastError}` : ''}
+            </p>
+            <div className="dsh-knowledge-repo-create-actions">
+              <button type="button" disabled={dreamBusy || dream === undefined} onClick={onDreamSave}>{dreamBusy ? '处理中…' : '保存自动整理'}</button>
+              <button type="button" disabled={dreamBusy} onClick={onDreamRun}>立即整理</button>
+            </div>
+            {dreamNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{dreamNotice}</em>}
           </section>
           <footer>
             <button type="submit" disabled={busy}>{busy ? '保存中…' : '保存配置'}</button>

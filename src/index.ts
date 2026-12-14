@@ -16,6 +16,7 @@ import { scanFolder } from './artifacts/folder-import.js'
 import { revealLocalPath } from './reveal.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
+import { createDreamSettingsStore } from './dream-settings.js'
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
 import { registerKnowledgeActivityControl } from './activity-control.js'
 import { registerWritebackControl } from './writeback/control.js'
@@ -354,14 +355,15 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   const dreamStore = resolved.databasePath === undefined || resolved.databasePath === ':memory:'
     ? undefined
     : new DreamStore(dirname(resolved.databasePath))
-  const dreamSettings = {
+  const dreamSettingsStore = createDreamSettingsStore(resolved.databasePath, {
     enabled: resolved.dreamEnabled,
     time: resolved.dreamTime,
     timeZone: resolved.dreamTimeZone,
     baseName: resolved.dreamBaseName,
     maxInputChars: resolved.dreamMaxInputChars,
     retentionDays: resolved.dreamRetentionDays,
-  }
+  })
+  const dreamSettings = () => dreamSettingsStore.read()
   const dreamRoute = async (): Promise<{ provider: string; model: string } | undefined> => {
     const configuredProvider = resolved.dreamProvider || clientSettings.writebackProvider
     const configuredModel = resolved.dreamModel || clientSettings.writebackModel
@@ -380,9 +382,9 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   }
   const dreamPublish = async (input: { title: string; day: string; body: string }): Promise<string> => {
     const bases = await provider.listKnowledgeBases()
-    let base = bases.find(item => item.name === dreamSettings.baseName)
+    let base = bases.find(item => item.name === dreamSettings().baseName)
     base ??= await provider.createKnowledgeBase({
-      name: dreamSettings.baseName,
+      name: dreamSettings().baseName,
       description: '每晚由知识库插件自动整理当天会话，一天一篇精简笔记。',
       defaultTags: ['每日整理'],
       extractionInstructions: '合并同一天的多次会话；只保留事实、决定与未决问题。',
@@ -418,7 +420,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       if (route === undefined) throw Object.assign(new Error('没有可用的模型路由，无法生成每日整理'), { status: 409 })
       return await runDream({
         store: dreamStore,
-        settings: dreamSettings,
+        settings: dreamSettings(),
         now: () => Date.now(),
         async complete({ system, user }) {
           let text = ''
@@ -441,14 +443,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       dreamRunning = false
     }
   }
-  if (dreamStore !== undefined && dreamSettings.enabled) {
+  if (dreamStore !== undefined) {
     const store = dreamStore
     const tick = (): void => {
-      const { day } = localClock(Date.now(), dreamSettings.timeZone)
+      const { day } = localClock(Date.now(), dreamSettings().timeZone)
       void store.state().then(state => {
         if (state.lastRunDay === day) return
-        const [hour = '23', minute = '30'] = dreamSettings.time.split(':')
-        const { minutes } = localClock(Date.now(), dreamSettings.timeZone)
+        const [hour = '23', minute = '30'] = dreamSettings().time.split(':')
+        const { minutes } = localClock(Date.now(), dreamSettings().timeZone)
         if (minutes < Number(hour) * 60 + Number(minute)) return
         void runDreamNow().catch(error => runtime.logger.warn(`dsh-knowledge: 每日整理失败: ${error instanceof Error ? error.message : String(error)}`))
       }).catch(() => {})
@@ -457,14 +459,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     timer.unref?.()
     runtime.effect(() => () => clearInterval(timer))
     runtime.on('agent/turn-stopping', ({ agent, turn }) => {
-      if (!dreamSettings.enabled) return
+      if (!dreamSettings().enabled) return
       try {
         const events = typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
         const text = collectTurnText(events, turn)
         if (text.user.length === 0 && text.assistant.length === 0) return
         const at = Date.now()
         const entry: DreamEntry = {
-          day: localClock(at, dreamSettings.timeZone).day,
+          day: localClock(at, dreamSettings().timeZone).day,
           sessionId: String(agent.session.id),
           turn,
           user: cleanSessionText(text.user, 4000),
@@ -1102,17 +1104,34 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               return
             }
             const state = await dreamStore.state()
-            const day = localClock(Date.now(), dreamSettings.timeZone).day
+            const day = localClock(Date.now(), dreamSettings().timeZone).day
             const entries = await dreamStore.readDay(day)
+            const current = dreamSettings()
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify({
-              enabled: dreamSettings.enabled,
-              time: dreamSettings.time,
-              timeZone: dreamSettings.timeZone,
-              baseName: dreamSettings.baseName,
+              enabled: current.enabled,
+              time: current.time,
+              timeZone: current.timeZone,
+              baseName: current.baseName,
+              maxInputChars: current.maxInputChars,
+              retentionDays: current.retentionDays,
               today: day,
               todayTurns: entries.length,
               state,
             }))
+            return
+          }
+          if (req.method === 'PUT') {
+            const chunks: Buffer[] = []
+            for await (const chunk of req) chunks.push(Buffer.from(chunk))
+            const body = chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+            const patch: Parameters<typeof dreamSettingsStore.write>[0] = {}
+            if (typeof body.enabled === 'boolean') patch.enabled = body.enabled
+            if (typeof body.time === 'string') patch.time = body.time
+            if (typeof body.timeZone === 'string') patch.timeZone = body.timeZone
+            if (typeof body.baseName === 'string') patch.baseName = body.baseName
+            if (typeof body.maxInputChars === 'number') patch.maxInputChars = body.maxInputChars
+            if (typeof body.retentionDays === 'number') patch.retentionDays = body.retentionDays
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(dreamSettingsStore.write(patch)))
             return
           }
           if (req.method === 'POST') {
@@ -1120,7 +1139,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(result))
             return
           }
-          res.writeHead(405, { allow: 'GET, POST' }).end()
+          res.writeHead(405, { allow: 'GET, POST, PUT' }).end()
         } catch (error) {
           sendControlError(res, error)
         }
