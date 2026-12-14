@@ -147,6 +147,21 @@ export class DreamStore {
     await writeFile(this.bufferPath, `${existing}${line}`, 'utf8')
   }
 
+  /** 文档 id → 已并入整理的 updatedAt，用于避免重复收集同一版本。 */
+  public async consolidated(): Promise<Record<string, string>> {
+    const raw = await readFile(join(this.directory, 'consolidated.json'), 'utf8').catch(() => '{}')
+    try { return JSON.parse(raw) as Record<string, string> } catch { return {} }
+  }
+
+  public async recordConsolidated(items: Array<{ id: string; updatedAt: string }>): Promise<void> {
+    const current = await this.consolidated()
+    for (const item of items) current[item.id] = item.updatedAt
+    await mkdir(this.directory, { recursive: true })
+    const temporary = `${this.directory}/consolidated.json.tmp`
+    await writeFile(temporary, JSON.stringify(current, null, 2), 'utf8')
+    await rename(temporary, join(this.directory, 'consolidated.json'))
+  }
+
   public async readDay(day: string): Promise<DreamEntry[]> {
     const raw = await readFile(this.bufferPath, 'utf8').catch(() => '')
     const entries: DreamEntry[] = []
@@ -201,7 +216,9 @@ export interface DreamRunDependencies {
   /** Creates or replaces the single document for `day`; returns its id. */
   publish(input: { title: string; day: string; body: string }): Promise<string>
   /** 当天写入 AI 知识库的零散条目，用于场景化归并。 */
-  collectTodayKnowledge?: () => Promise<Array<{ title: string; body: string; group?: string }>>
+  collectTodayKnowledge?: () => Promise<Array<{ id: string; updatedAt: string; title: string; body: string; group?: string }>>
+  /** 记录已并入当天整理的条目，之后不再重复收集。 */
+  markConsolidated?: (items: Array<{ id: string; updatedAt: string }>) => Promise<void>
   log(message: string): void
 }
 
@@ -242,6 +259,7 @@ export async function runDream(deps: DreamRunDependencies, force = false): Promi
     if (trimmed.length === 0) throw new Error('模型返回了空内容')
     const documentId = await deps.publish({ title: documentTitle(day), day, body: trimmed })
     await deps.store.setState({ lastRunDay: day, lastRunAt: now })
+    await deps.markConsolidated?.(todayKnowledge.map(item => ({ id: item.id, updatedAt: item.updatedAt }))).catch(() => {})
     await deps.store.prune(deps.settings.retentionDays, day).catch(() => {})
     deps.log(`dsh-knowledge: dream ${day} wrote ${trimmed.length} chars from ${prompt.sessions} sessions`)
     return { status: 'written', day, sessions: prompt.sessions, turns: prompt.turns, documentId }
