@@ -556,6 +556,12 @@ export function isTextSelection(selection: { sourcePath?: string | undefined; ti
 /** Inject the click-to-edit bridge into an HTML document rendered in the frame. */
 function htmlEditableDocument(html: string, token: string): string {
   const bridge = [
+    '<style data-html-fit-style>'
+    + 'html,body{max-width:100%;overflow-x:hidden}body{box-sizing:border-box}'
+    + 'img,video,svg,canvas{max-width:100%;height:auto}'
+    + 'table{max-width:100%;table-layout:auto;word-break:break-word}'
+    + 'pre,code{white-space:pre-wrap;word-break:break-word;max-width:100%}'
+    + '</style>',
     '<style data-html-visual-editor>[contenteditable="true"]{cursor:text;outline:1px dashed transparent;outline-offset:3px}[contenteditable="true"]:hover{outline-color:rgba(47,111,208,.6)}[contenteditable="true"]:focus{outline:2px solid #2f6fd0;background:rgba(47,111,208,.06)}</style>',
     '<script data-html-visual-editor>',
     `(() => {
@@ -565,6 +571,29 @@ function htmlEditableDocument(html: string, token: string): string {
       const serialize = () => { const clone = document.documentElement.cloneNode(true); clone.querySelectorAll("[data-html-visual-editor]").forEach((el) => el.remove()); clone.querySelectorAll("[contenteditable]").forEach((el) => el.removeAttribute("contenteditable")); clone.querySelectorAll("[spellcheck]").forEach((el) => el.removeAttribute("spellcheck")); return "<!doctype html>\\n" + clone.outerHTML };
       const send = () => parent.postMessage({ type: "dsh-knowledge-html-edit", token, html: serialize() }, "*");
       document.addEventListener("DOMContentLoaded", enable); enable();
+  // 宽表格与超宽内容自动缩放到容器宽度（最多缩到 55%），避免撑出页面。
+  const fitWidth = () => {
+    const viewport = document.documentElement.clientWidth || window.innerWidth;
+    if (viewport <= 0) return;
+    document.body.style.zoom = "";
+    const bodyWidth = document.body.scrollWidth;
+    if (bodyWidth > viewport + 4) {
+      const ratio = Math.max(0.55, viewport / bodyWidth);
+      document.body.style.zoom = String(ratio);
+      return;
+    }
+    for (const table of document.querySelectorAll("table")) {
+      table.style.zoom = "";
+      const parentWidth = (table.parentElement && table.parentElement.clientWidth) || viewport;
+      if (table.scrollWidth > parentWidth + 4) {
+        table.style.zoom = String(Math.max(0.55, parentWidth / table.scrollWidth));
+      }
+    }
+  };
+  document.addEventListener("DOMContentLoaded", fitWidth);
+  window.addEventListener("resize", fitWidth);
+  new MutationObserver(() => requestAnimationFrame(fitWidth)).observe(document.documentElement, { childList: true, subtree: true });
+  setTimeout(fitWidth, 60);
       new MutationObserver(enable).observe(document.documentElement, { childList: true, subtree: true });
       document.addEventListener("input", send, true);
       document.addEventListener("click", (event) => { const interactive = event.target.closest && event.target.closest("a,button"); if (interactive) event.preventDefault() }, true);
