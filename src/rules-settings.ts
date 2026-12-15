@@ -8,6 +8,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { MODEL_FEATURES, type ModelFeature, type ModelRoute } from './models/route.js'
+import { DEFAULT_FORGETTING_POLICY, sanitizeForgettingPolicy, type ForgettingPolicy } from './memory/forgetting.js'
 
 const FILE = 'rules-settings.json'
 const MAX_RULES_CHARS = 4000
@@ -40,6 +41,8 @@ export interface RulesSettings {
   wikiConcurrency: number
   /** Per-feature model route overrides (extract / wiki / skill-propose / skill-judge / embed / rerank / image). */
   featureRoutes: Partial<Record<ModelFeature, ModelRoute>>
+  /** 自动遗忘与时间置信度衰减策略 */
+  forgetting: ForgettingPolicy
 }
 
 export interface RulesSettingsStore {
@@ -83,6 +86,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
     wikiModel: initWikiModel,
     wikiConcurrency: clampConcurrency(defaults.wikiConcurrency, 3),
     featureRoutes: defaultRoutes,
+    forgetting: sanitizeForgettingPolicy(defaults.forgetting ?? DEFAULT_FORGETTING_POLICY),
   }
   const path = databasePath === undefined || databasePath === ':memory:' ? undefined : join(dirname(databasePath), FILE)
   if (path !== undefined) {
@@ -102,13 +106,14 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         wikiModel,
         wikiConcurrency: clampConcurrency(raw.wikiConcurrency, current.wikiConcurrency),
         featureRoutes: loadedRoutes,
+        forgetting: sanitizeForgettingPolicy(raw.forgetting ?? current.forgetting),
       }
     } catch {
       /* first run: keep the configured defaults */
     }
   }
   return {
-    read: () => ({ ...current, featureRoutes: { ...current.featureRoutes } }),
+    read: () => ({ ...current, featureRoutes: { ...current.featureRoutes }, forgetting: { ...current.forgetting } }),
     write(patch) {
       let nextRoutes = patch.featureRoutes !== undefined
         ? sanitizeFeatureRoutes(patch.featureRoutes)
@@ -135,11 +140,14 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         wikiModel: nextWikiModel,
         wikiConcurrency: patch.wikiConcurrency === undefined ? current.wikiConcurrency : clampConcurrency(patch.wikiConcurrency, current.wikiConcurrency),
         featureRoutes: nextRoutes,
+        forgetting: patch.forgetting !== undefined
+          ? sanitizeForgettingPolicy({ ...current.forgetting, ...patch.forgetting })
+          : current.forgetting,
       }
       if (path !== undefined) {
         try { writeFileSync(path, JSON.stringify(current, null, 2), { mode: 0o600 }) } catch { /* keep the in-memory value */ }
       }
-      return { ...current, featureRoutes: { ...current.featureRoutes } }
+      return { ...current, featureRoutes: { ...current.featureRoutes }, forgetting: { ...current.forgetting } }
     },
   }
 }

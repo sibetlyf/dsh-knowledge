@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { nowIso } from '../domain.js'
+import { computeTimeConfidence, DEFAULT_FORGETTING_POLICY, sanitizeForgettingPolicy, type ConfidenceFreshness, type ForgettingPolicy } from '../memory/forgetting.js'
 
 export type SceneStatus = 'proto' | 'active' | 'dormant' | 'merged'
 export type MemoryKind = 'profile' | 'preference' | 'episodic' | 'constraint'
@@ -40,6 +41,12 @@ export interface MemoryItemRecord {
   summary: string
   detail: string
   confidence: number
+  /** 经时间衰减与命中强化后的实时有效置信度（0.05 ~ 1.0） */
+  effectiveConfidence: number
+  /** 距上次命中/更新的天数 */
+  ageDays: number
+  /** 新鲜度分档：pinned / fresh / aging / fading / expired */
+  freshness: ConfidenceFreshness
   hitCount: number
   status: MemoryStatus
   supersededBy?: string
@@ -360,12 +367,24 @@ export class TrinityStore {
     if (filter.query && filter.query.trim().length > 0) {
       const qTokens = normalizeTokens(filter.query)
       items = items
-        .map(item => ({ item, score: jaccardSimilarity(qTokens, normalizeTokens(`${item.summary} ${item.detail}`)) }))
-        .filter(x => x.score > 0.05 || itemMatchesSubstring(x.item, filter.query!))
-        .sort((a, b) => b.score - a.score)
+        .map(item => {
+          const lexical = jaccardSimilarity(qTokens, normalizeTokens(`${item.summary} ${item.detail}`))
+          const weighted = lexical * (0.65 + 0.35 * item.effectiveConfidence)
+          return { item, lexical, weighted }
+        })
+        .filter(x => x.lexical > 0.05 || itemMatchesSubstring(x.item, filter.query!))
+        .sort((a, b) => b.weighted - a.weighted || b.item.effectiveConfidence - a.item.effectiveConfidence)
         .map(x => x.item)
     }
     return items.slice(0, limit)
+  }
+
+  /** 命中召回时强化续命：刷新 last_used_at 并递增 hit_count，拉长艾宾浩斯半衰期。 */
+  touchMemories(ids: readonly string[]): void {
+    if (ids.length === 0) return
+    const ts = nowIso()
+    const stmt = this.db.prepare('UPDATE memory_items SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ? AND status = \'active\'')
+    for (const id of ids) stmt.run(ts, id)
   }
 
   /** 写入或智能合并记忆（同义判重提权，冲突则 supersede 旧条） */
@@ -515,16 +534,28 @@ export class TrinityStore {
 
   // ==================== 4. Sleep-Dream 自动合并与反熵增沉淀 ====================
 
-  runSleepConsolidation(): SleepConsolidationReport {
+  runSleepConsolidation(policyInput?: Partial<ForgettingPolicy>): SleepConsolidationReport {
     const ts = nowIso()
-    // 1) 归档超过 30 天未使用的非红线 episodic 记忆
-    const cutoff = new Date(Date.now() - 30 * 86_400_000).toISOString()
-    const archivedRes = this.db.prepare(`
-      UPDATE memory_items
-      SET status = 'archived', updated_at = ?
-      WHERE status = 'active' AND kind = 'episodic' AND last_used_at < ?
-    `).run(ts, cutoff)
-    const archivedMemories = Number(archivedRes.changes ?? 0)
+    const policy = sanitizeForgettingPolicy(policyInput ?? DEFAULT_FORGETTING_POLICY)
+    // 1) 基于时间衰减动态置信度的艾宾浩斯自动遗忘：非红线记忆跌破阈值自动软归档
+    let archivedMemories = 0
+    if (policy.enabled) {
+      const activeMems = this.db.prepare("SELECT * FROM memory_items WHERE status = 'active' AND kind IN ('episodic', 'preference')").all() as SqlRow[]
+      const archiveStmt = this.db.prepare("UPDATE memory_items SET status = 'archived', updated_at = ? WHERE id = ?")
+      for (const row of activeMems) {
+        const evaluated = computeTimeConfidence({
+          baseConfidence: Number(row.confidence ?? 0.7),
+          lastUsedAt: String(row.last_used_at ?? row.updated_at ?? ts),
+          hitCount: Number(row.hit_count ?? 1),
+          kind: String(row.kind) as MemoryKind,
+          policy,
+        })
+        if (evaluated.shouldForget) {
+          archiveStmt.run(ts, String(row.id))
+          archivedMemories += 1
+        }
+      }
+    }
 
     // 2) 检查 proto 候选场景是否达到晋升门槛（hitCount >= 3）
     const promotedScenes: string[] = []
@@ -706,19 +737,33 @@ export class TrinityStore {
     }
   }
 
-  private rowToMemory(row: SqlRow): MemoryItemRecord {
+  private rowToMemory(row: SqlRow, policy?: Partial<ForgettingPolicy>): MemoryItemRecord {
+    const kind = String(row.kind) as MemoryKind
+    const confidence = Number(row.confidence ?? 0.7)
+    const hitCount = Number(row.hit_count ?? 1)
+    const lastUsedAt = String(row.last_used_at)
+    const decayed = computeTimeConfidence({
+      baseConfidence: confidence,
+      lastUsedAt,
+      hitCount,
+      kind,
+      ...(policy ? { policy } : {}),
+    })
     return {
       id: String(row.id),
       sceneId: String(row.scene_id ?? 'scene:general'),
-      kind: String(row.kind) as MemoryKind,
+      kind,
       summary: String(row.summary),
       detail: String(row.detail ?? ''),
-      confidence: Number(row.confidence ?? 0.7),
-      hitCount: Number(row.hit_count ?? 1),
+      confidence,
+      effectiveConfidence: decayed.effectiveConfidence,
+      ageDays: decayed.ageDays,
+      freshness: decayed.freshness,
+      hitCount,
       status: String(row.status ?? 'active') as MemoryStatus,
       ...(typeof row.superseded_by === 'string' ? { supersededBy: row.superseded_by } : {}),
       ...(typeof row.source_session_id === 'string' ? { sourceSessionId: row.source_session_id } : {}),
-      lastUsedAt: String(row.last_used_at),
+      lastUsedAt,
       updatedAt: String(row.updated_at),
     }
   }

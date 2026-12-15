@@ -120,6 +120,11 @@ function memoryRecallTool(provider: KnowledgeProvider): ToolDefinitionLike {
         }
       }
 
+      // 命中即强化续命：重置年龄并拉长半衰期
+      if (annotated.length > 0) {
+        provider.trinity.touchMemories(annotated.map(({ item }) => item.id))
+      }
+
       return JSON.stringify({
         total: annotated.length,
         items: annotated.map(({ item, explorationState }) => ({
@@ -127,6 +132,10 @@ function memoryRecallTool(provider: KnowledgeProvider): ToolDefinitionLike {
           sceneId: item.sceneId,
           kind: item.kind,
           summary: item.summary,
+          confidence: item.effectiveConfidence,
+          baseConfidence: item.confidence,
+          ageDays: item.ageDays,
+          freshness: item.freshness,
           explorationState,
           updatedAt: item.updatedAt,
         })),

@@ -85,9 +85,9 @@ export interface KnowledgeApiOptions {
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
   rulesSettings?: {
-    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }
-    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }
-    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }
+    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }
+    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }
+    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }
   }
   task?: (id: string) => unknown
   officePreviewDir?: string
@@ -1377,6 +1377,7 @@ async function dispatch(
         ...typeof body.wikiModel === 'string' ? { wikiModel: body.wikiModel } : {},
         ...typeof body.wikiConcurrency === 'number' ? { wikiConcurrency: body.wikiConcurrency } : {},
         ...(body.featureRoutes !== null && typeof body.featureRoutes === 'object' ? { featureRoutes: body.featureRoutes as Record<string, { provider: string; model: string }> } : {}),
+        ...(body.forgetting !== null && typeof body.forgetting === 'object' ? { forgetting: body.forgetting as { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } } : {}),
       }))
     }
   }

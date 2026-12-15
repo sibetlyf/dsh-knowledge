@@ -9,6 +9,7 @@ import type { KnowledgeProvider } from './provider.js'
 import type { AgentLike } from './runtime.js'
 import { recallHitKey } from './recall-ledger.js'
 import { knowledgeDocumentPath } from './documents/path.js'
+import { computeTimeConfidence } from './memory/forgetting.js'
 import { mapConcurrent } from './async-pool.js'
 import { SessionReferences } from './session-references.js'
 import { compareNames } from './collation.js'
@@ -343,7 +344,8 @@ export function assembleSearchContext(input: {
     }
     const passage = hit.passage ?? selectKnowledgePassage(hit.entry.body, input.query)
     const heading = passage.heading ? ` · section=${JSON.stringify(passage.heading)}` : ''
-    const head = `\n\n- [${hit.mount.base.name}] ${knowledgeDocumentPath(hit.entry)} — ${hit.entry.title}${hit.entry.documentState === 'open' ? '' : ` · finalized:${hit.entry.documentState}`}\n  version=${hit.entry.version}${heading} · lines=${passage.startLine}-${passage.endLine} · offset=${passage.offset} · endOffset=${passage.endOffset} · totalChars=${passage.totalChars} · truncated=${passage.truncated} · handle: ${hit.handle}\n  `
+    const tc = computeTimeConfidence({ baseConfidence: hit.entry.confidence, lastUsedAt: hit.entry.updatedAt, kind: 'document' })
+    const head = `\n\n- [${hit.mount.base.name}] ${knowledgeDocumentPath(hit.entry)} — ${hit.entry.title}${hit.entry.documentState === 'open' ? '' : ` · finalized:${hit.entry.documentState}`}\n  version=${hit.entry.version}${heading} · confidence=${tc.effectiveConfidence.toFixed(2)}(${tc.freshness},${Math.round(tc.ageDays)}d) · lines=${passage.startLine}-${passage.endLine} · offset=${passage.offset} · endOffset=${passage.endOffset} · totalChars=${passage.totalChars} · truncated=${passage.truncated} · handle: ${hit.handle}\n  `
     const tail = `\n  Read this location: knowledge_search(mode=read, handle=${hit.handle}, offset=${passage.offset}, expectedVersion=${hit.entry.version})` + (hit.citation ? `\n  Knowledge citation: ${citationMarkdown(hit.citation)}` : '')
     const room = remaining - head.length - tail.length
     if (room < 80) { omitted += 1; continue }
@@ -371,10 +373,11 @@ export function formatKnowledgeEntry(
   const length = Math.max(500, Math.min(Math.trunc(maxChars), 20_000))
   const end = Math.min(body.length, start + length)
   const scope = entry.scope.kind === 'global' ? 'global' : `project:${entry.scope.id}`
+  const tc = computeTimeConfidence({ baseConfidence: entry.confidence, lastUsedAt: entry.updatedAt, kind: 'document' })
   const header = [
     `# ${entry.title}`,
     '',
-    `Source: ${mount.base.name}/${knowledgeDocumentPath(entry)} · type=${entry.type} · scope=${scope} · documentState=${entry.documentState} · version=${entry.version}`,
+    `Source: ${mount.base.name}/${knowledgeDocumentPath(entry)} · type=${entry.type} · scope=${scope} · documentState=${entry.documentState} · version=${entry.version} · confidence=${tc.effectiveConfidence.toFixed(2)}(${tc.freshness},${Math.round(tc.ageDays)}d)`,
     citation ? `Knowledge citation: ${citationMarkdown(citation)}` : '',
     citation ? 'When using this evidence, append （来源：the exact link above） immediately after the supported sentence/paragraph. Do not move citations to a separate source list.' : '',
     entry.finalizationNote ? `Final conclusion: ${entry.finalizationNote}` : '',

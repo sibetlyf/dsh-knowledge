@@ -200,3 +200,41 @@ test('Obsidian Wiki 归档与双向链接 / 反链 / 孤立页图谱计算', asy
     await provider.close()
   }
 })
+
+test('时间衰减动态置信度：随时间衰减、命中续命、红线永不遗忘与自动归档', async () => {
+  const { computeTimeConfidence } = await import('../lib/memory/forgetting.js')
+  const now = Date.now()
+  const day = 86_400_000
+
+  // 1) 新鲜 vs 60天老记忆
+  const fresh = computeTimeConfidence({ baseConfidence: 0.8, lastUsedAt: now - 1 * day, hitCount: 1, kind: 'episodic', now })
+  const old = computeTimeConfidence({ baseConfidence: 0.8, lastUsedAt: now - 90 * day, hitCount: 1, kind: 'episodic', now })
+  assert.ok(fresh.effectiveConfidence > 0.75 && fresh.freshness === 'fresh')
+  assert.ok(old.effectiveConfidence < 0.25 && old.shouldForget === true)
+
+  // 2) 高命中强化续命：同样 90 天，命中 10 次后半衰期拉长、不轻易遗忘
+  const reinforced = computeTimeConfidence({ baseConfidence: 0.8, lastUsedAt: now - 90 * day, hitCount: 10, kind: 'episodic', now })
+  assert.ok(reinforced.effectiveConfidence > old.effectiveConfidence)
+
+  // 3) 红线 constraint 永不衰减、永不遗忘
+  const pinned = computeTimeConfidence({ baseConfidence: 0.9, lastUsedAt: now - 365 * day, hitCount: 1, kind: 'constraint', now })
+  assert.equal(pinned.effectiveConfidence, 0.9)
+  assert.equal(pinned.freshness, 'pinned')
+  assert.equal(pinned.shouldForget, false)
+
+  // 4) Sleep-Dream 依据时间置信度自动归档过旧 episodic，保留红线
+  const provider = new LocalKnowledgeProvider(':memory:')
+  try {
+    const mOld = provider.trinity.saveMemory({ kind: 'episodic', summary: '临时排查日志', confidence: 0.7 }).item
+    const mRule = provider.trinity.saveMemory({ kind: 'constraint', summary: '红线：禁止硬编码密钥', confidence: 0.9 }).item
+    const oldIso = new Date(now - 120 * day).toISOString()
+    provider.db.prepare('UPDATE memory_items SET last_used_at = ?, updated_at = ? WHERE id IN (?, ?)').run(oldIso, oldIso, mOld.id, mRule.id)
+
+    const report = provider.trinity.runSleepConsolidation({ enabled: true, halfLifeDays: 30, forgetThreshold: 0.25 })
+    assert.ok(report.archivedMemories >= 1)
+    assert.equal(provider.trinity.getMemory(mOld.id)?.status, 'archived')
+    assert.equal(provider.trinity.getMemory(mRule.id)?.status, 'active')
+  } finally {
+    await provider.close()
+  }
+})

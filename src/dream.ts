@@ -271,7 +271,8 @@ export async function runDream(deps: DreamRunDependencies, force = false, scope:
   const entries = all ? await deps.store.readAll() : await deps.store.readDay(day)
   if (all && entries.length === 0) return { status: 'skipped', day, reason: 'no entries' }
   if (entries.length === 0) {
-    if (!all && scope.day === undefined) await deps.store.setState({ ...state, lastRunDay: day, lastRunAt: now })
+    // 当天还没有任何对话条目时不能记 lastRunDay：否则当天的自动整理会被永久跳过
+    // （例如早上提前触发过一次空运行，19:00 真正到期时就不会再跑）。
     deps.log(`dsh-knowledge: dream ${day} had no conversation text`)
     return { status: 'skipped', day, reason: 'no entries' }
   }

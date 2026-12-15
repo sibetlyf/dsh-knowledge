@@ -667,8 +667,10 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         const dueAt = Number(hour) * 60 + Number(minute)
         const today = state.lastRunDay !== day && !done.has(day) && minutes >= dueAt
         // 漏掉的日期（例如当晚 DSH 没开）在下次启动后补整理，一天一篇。
+        // doneDays 是唯一权威的完成标记：即使旧状态里 lastRunDay 被误写（空运行/早期版本），
+        // 只要当天没真正产出整理，也会在下次触发时补上。
         const days = await store.days()
-        const missing = days.filter(d => d < day && d !== state.lastRunDay && !done.has(d)).sort().slice(-3)
+        const missing = days.filter(d => d < day && !done.has(d)).sort().slice(-3)
         if (!today && missing.length === 0) return
         for (const missed of missing) {
           await runDreamNow(false, { day: missed }).catch(error => runtime.logger.warn(`dsh-knowledge: 补整理 ${missed} 失败: ${error instanceof Error ? error.message : String(error)}`))
@@ -1298,14 +1300,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           tasks: () => taskStore.list(),
           rulesSettings: {
             read: () => rulesSettings.read(),
-            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }) => {
+            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } }) => {
               const saved = rulesSettings.write(patch as Parameters<typeof rulesSettings.write>[0])
               if (patch.wikiConcurrency !== undefined) wikiBuildQueue?.setConcurrency(saved.wikiConcurrency)
               return saved
             },
             preview: () => {
               const current = rulesSettings.read()
-              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, featureRoutes: current.featureRoutes }
+              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, featureRoutes: current.featureRoutes, forgetting: current.forgetting }
             },
           },
           getSessionRoute: () => lastMainSessionRoute,
@@ -1743,7 +1745,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   if (managementProvider !== undefined) {
     const sleepTimer = setInterval(() => {
       try {
-        managementProvider.trinity.runSleepConsolidation()
+        managementProvider.trinity.runSleepConsolidation(rulesSettings.read().forgetting)
       } catch (error) {
         runtime.logger.warn(`dsh-knowledge: sleep consolidation failed: ${error instanceof Error ? error.message : String(error)}`)
       }

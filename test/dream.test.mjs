@@ -139,3 +139,29 @@ test('a failed model call leaves the day unrecorded so the next tick retries', a
   assert.equal((await store.state()).lastRunDay, undefined)
   assert.match((await store.state()).lastError, /模型超时/u)
 })
+
+test('an empty run does not stamp lastRunDay, so a later run the same day still fires', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kn-dream-empty-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new DreamStore(root)
+  const at = Date.parse('2026-12-15T07:57:00+08:00')
+  const deps = {
+    store,
+    settings: { enabled: true, time: '19:00', timeZone: shanghai, baseName: '每日整理', maxInputChars: 10_000, retentionDays: 14 },
+    now: () => Date.now(),
+    async complete() { return '# 每日整理' },
+    async publish() { return 'doc-1' },
+    log() {},
+  }
+  // 模拟早上（未到 19:00）手动触发了一次空运行。
+  const early = await runDream({ ...deps, now: () => at }, true)
+  assert.equal(early.status, 'skipped')
+  assert.equal(early.reason, 'no entries')
+  assert.equal((await store.state()).lastRunDay, undefined, 'empty run must not block the day')
+  await store.append({ day: '2026-12-15', sessionId: 's1', turn: 1, user: '早上的对话', assistant: '回答', at: at + 3600_000 })
+  const evening = Date.parse('2026-12-15T19:01:00+08:00')
+  const later = await runDream({ ...deps, now: () => evening })
+  assert.equal(later.status, 'written')
+  assert.equal((await store.state()).lastRunDay, '2026-12-15')
+  assert.ok((await store.state()).doneDays.includes('2026-12-15'))
+})

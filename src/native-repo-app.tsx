@@ -1160,7 +1160,7 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }> }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }>()
   const [availableWikiModels, setAvailableWikiModels] = useState<Array<{ provider: string; model: string }>>([])
   const [promptPreview, setPromptPreview] = useState('')
   const [rulesBusy, setRulesBusy] = useState(false)
@@ -1183,6 +1183,11 @@ export function KnowledgeNativeRepo({
           featureRoutes[k] = { provider: v.provider, model: v.model }
         }
       }
+      const rawForgetting = record.forgetting !== null && typeof record.forgetting === 'object'
+        ? record.forgetting as { enabled?: unknown; halfLifeDays?: unknown; forgetThreshold?: unknown }
+        : {}
+      const halfLife = Number(rawForgetting.halfLifeDays)
+      const threshold = Number(rawForgetting.forgetThreshold)
       setRulesForm({
         rules: asText(record.rules),
         autoIngest: record.autoIngest !== false,
@@ -1191,6 +1196,11 @@ export function KnowledgeNativeRepo({
         wikiModel: asText(record.wikiModel),
         wikiConcurrency: Number.isFinite(concurrencyNum) && concurrencyNum >= 1 ? Math.min(6, Math.round(concurrencyNum)) : 3,
         featureRoutes,
+        forgetting: {
+          enabled: rawForgetting.enabled !== false,
+          halfLifeDays: Number.isFinite(halfLife) && halfLife >= 3 ? Math.min(365, Math.round(halfLife)) : 30,
+          forgetThreshold: Number.isFinite(threshold) && threshold >= 0.05 ? Math.min(0.8, Math.round(threshold * 100) / 100) : 0.25,
+        },
       })
       const availRecord = avail !== null && typeof avail === 'object' ? avail as { models?: Array<{ provider: string; model: string }> } : {}
       setAvailableWikiModels(Array.isArray(availRecord.models) ? availRecord.models : [])
@@ -1258,6 +1268,7 @@ export function KnowledgeNativeRepo({
           wikiModel: rulesForm.wikiModel,
           wikiConcurrency: rulesForm.wikiConcurrency,
           featureRoutes: rulesForm.featureRoutes,
+          forgetting: rulesForm.forgetting,
         },
       })
       setRulesNotice('已保存，下一次抽取与 Wiki 编译生效')
@@ -2258,11 +2269,11 @@ interface RepoConfigPageProps {
   onDreamRun: (day: string, all?: boolean) => void
   dreamDay: string
   onDreamDayChange: (day: string) => void
-  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }> } | undefined
+  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } } | undefined
   availableWikiModels: ReadonlyArray<{ provider: string; model: string }>
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }> }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }) => void
   onRulesSave: () => void
   promptPreview: string
   ruleProposals: Array<{ id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }>
@@ -2454,6 +2465,46 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
                   {[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={String(n)}>{`并发 ${n}`}</option>)}
                 </select>
               </div>
+            </div>
+            <label className="dsh-knowledge-repo-config-row">
+              <span>自动遗忘与时间置信度衰减</span>
+              <span className="dsh-knowledge-repo-config-target">随时间按艾宾浩斯半衰期衰减置信度；每次命中自动续命；跌破阈值自动软归档（红线约束永不遗忘）。</span>
+            </label>
+            <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr 1fr', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={rules?.forgetting?.enabled ?? true}
+                  disabled={rulesBusy || rules === undefined}
+                  onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, enabled: event.target.checked } })}
+                />
+                <span>开启自动遗忘</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <span>基准半衰期(天)</span>
+                <input
+                  type="number"
+                  min={3}
+                  max={365}
+                  value={rules?.forgetting?.halfLifeDays ?? 30}
+                  disabled={rulesBusy || rules === undefined}
+                  style={{ width: 72 }}
+                  onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, halfLifeDays: Math.max(3, Math.min(365, Number(event.target.value) || 30)) } })}
+                />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <span>归档置信度阈值</span>
+                <input
+                  type="number"
+                  min={0.05}
+                  max={0.8}
+                  step={0.05}
+                  value={rules?.forgetting?.forgetThreshold ?? 0.25}
+                  disabled={rulesBusy || rules === undefined}
+                  style={{ width: 72 }}
+                  onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, forgetThreshold: Math.max(0.05, Math.min(0.8, Number(event.target.value) || 0.25)) } })}
+                />
+              </label>
             </div>
             <label className="dsh-knowledge-repo-config-row">
               <span>Wiki Schema</span>
