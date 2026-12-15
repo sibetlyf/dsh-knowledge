@@ -9,7 +9,7 @@ import type { SessionLike } from '../runtime.js'
 import { extractPaperMetadata, type PaperMetadata } from './paper.js'
 import type { KnowledgeWriteEvent } from '../knowledge-events.js'
 import { countPdfPages } from '../pdf-parser.js'
-import { extractPdfPages, pagesToMarkdown, pagesWithoutText } from './pdf-pages.js'
+import { extractPdfDocument, pagesToMarkdown, pagesWithoutText } from './pdf-pages.js'
 import {
   collectTurnArtifacts,
   type ArtifactCandidate,
@@ -467,13 +467,15 @@ export class ArtifactArchiver {
     // pages without a text layer are sent to recognition.
     let missingPages: number[] | undefined
     if (input.extension === 'pdf') {
-      const pages = await extractPdfPages(input.bytes)
-      if (pages !== undefined && pages.some(page => page.text.trim().length > 0)) {
-        missingPages = pagesWithoutText(pages)
+      // PDF.js 逐页文本（真实页数 / 标题）+ 可选 poppler 保留排版；两者都不可用时保留内置扫描器结果。
+      const document = await extractPdfDocument(input.bytes)
+      if (document !== undefined) {
+        missingPages = pagesWithoutText(document.pages)
+        const markdown = pagesToMarkdown(document.pages)
         content = {
           kind: 'pdf',
-          text: pagesToMarkdown(pages).slice(0, this.options.maxContentChars),
-          truncated: false,
+          text: markdown.slice(0, this.options.maxContentChars),
+          truncated: markdown.length > this.options.maxContentChars,
         }
       }
     }

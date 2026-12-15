@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { extractOfficeText, officeKind } from './artifacts/office-text.js'
 import { extractPdfText } from './pdf-parser.js'
+import { extractPdfDocument, pagesToMarkdown } from './artifacts/pdf-pages.js'
 import { imageMimeType, ocrImage, type OcrConfig } from './ocr.js'
 
 export interface LinkedSourceInput {
@@ -57,7 +58,12 @@ export async function readLinkedSource(input: LinkedSourceInput): Promise<Linked
   if (['md', 'markdown', 'mdx', 'txt', 'text', 'log', 'csv', 'tsv', 'json'].includes(extension)) {
     text = bytes.toString('utf8')
   } else if (extension === 'pdf') {
-    text = extractPdfText(bytes.subarray(0, MAX_BYTES))
+    // PDF.js 为主（逐页、真实页数、标题）；poppler 可用时保留排版；都不可用再回退内置扫描器。
+    const limited = bytes.subarray(0, MAX_BYTES)
+    const document = await extractPdfDocument(limited)
+    text = document !== undefined && document.pages.some(page => page.text.trim().length > 0)
+      ? pagesToMarkdown(document.pages)
+      : extractPdfText(limited)
   } else if (officeKind(extension) !== undefined) {
     text = extractOfficeText(extension, bytes, maxChars)
   } else if (imageMimeType(extension) !== undefined) {
