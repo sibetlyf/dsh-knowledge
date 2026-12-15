@@ -5,7 +5,7 @@ import { CloudSyncManager } from './cloud-sync.js'
 import { NoteVault } from './notes/vault.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
@@ -338,7 +338,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
 
   // 用户自定义抽取规则：写在设置页，注入抽取提示词。
   const rulesSettings = createRulesSettingsStore(resolved.databasePath)
+  /** 把当前 Wiki Schema 落到 <knowledgeDir>/wiki/schema.md，便于直接查看与 git 管理。 */
+  const writeWikiSchemaFile = (): void => {
+    if (resolved.databasePath === undefined || resolved.databasePath === ':memory:') return
+    try {
+      const dir = join(dirname(resolved.databasePath), 'wiki')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'schema.md'), rulesSettings.read().wikiSchema, 'utf8')
+    } catch { /* best effort */ }
+  }
   setWikiSchemaProvider(() => rulesSettings.read().wikiSchema)
+  writeWikiSchemaFile()
 
   const coordinator = new ExtractionCoordinator(runtime, provider, resolved, () => (
     clientSettings.writebackProvider && clientSettings.writebackModel
@@ -435,12 +445,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       }
       return text
     }
+    let compiledAny = false
     try {
       for (const entry of pending.slice(0, 3)) {
         try {
           const result = await provider.buildWikiForEntry(entry.id, { callModel, maxPages: 6, budgetTokens: 8000 })
           if (result.status === 'done' || result.status === 'partial') {
             wikiAuto.set(entry.id, { version: entry.version })
+            compiledAny = true
             saveWikiAuto()
           } else {
             wikiAuto.set(entry.id, { version: wikiAuto.get(entry.id)?.version ?? 0, failedAt: Date.now() })
@@ -448,6 +460,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         } catch (error) {
           wikiAuto.set(entry.id, { version: wikiAuto.get(entry.id)?.version ?? 0, failedAt: Date.now() })
           runtime.logger.warn(`dsh-knowledge: 自动 Wiki 编译失败（${entry.id}）: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      if (compiledAny && provider.buildWikiEntities !== undefined) {
+        try {
+          await provider.buildWikiEntities({ callModel, limit: 4 })
+          runtime.logger.info('dsh-knowledge: 实体页编译完成')
+        } catch (error) {
+          runtime.logger.warn(`dsh-knowledge: 实体页编译失败: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
     } finally { wikiCompiling = false }
@@ -1386,6 +1406,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             if (proposal === undefined) throw Object.assign(new Error('规则建议不存在或已处理'), { status: 404 })
             if (body.decision === 'approve') {
               rulesSettings.write({ rules: proposal.rules, wikiSchema: proposal.wikiSchema })
+              writeWikiSchemaFile()
               ruleProposals.delete(proposal.id)
               return send(200, { status: 'approved', rulesSettings: rulesSettings.read() })
             }

@@ -2004,6 +2004,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         ...(signal === undefined ? {} : { enabled: true }),
       },
     )
+    await this.projectWikiFiles().catch(() => undefined)
     return { status: run.status, pages: run.pages, tokensEst: run.tokensEst, reason: run.reason }
   }
   // ── 技能库（skill library）：候选 / 激活 / 投影 / 回滚 ────────────────
@@ -2085,6 +2086,19 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   /** 下线技能（不删历史） */
   deprecateSkill(name: string): boolean {
     return this.skillStore().deprecate(name)
+  }
+
+  /** 把 Wiki 页、index.md、log.md 落到 <knowledgeDir>/wiki/ 目录（Markdown 文件层）。 */
+  async projectWikiFiles(): Promise<void> {
+    if (this.dbPath === '' || this.dbPath === ':memory:') return
+    const dir = join(dirname(this.dbPath), 'wiki')
+    await mkdir(dir, { recursive: true })
+    const pages = this.wikiServiceInstance().wiki.listAllPages()
+    for (const page of pages) {
+      await writeFile(join(dir, `${page.slug}.md`), page.contentMd, 'utf8').catch(() => undefined)
+    }
+    await writeFile(join(dir, 'index.md'), this.wikiIndexMarkdown(), 'utf8').catch(() => undefined)
+    await writeFile(join(dir, 'log.md'), this.wikiLogMarkdown(), 'utf8').catch(() => undefined)
   }
 
   /** Wiki 索引（index.md）：面向内容的目录，由 LLM 维护 */
@@ -2438,6 +2452,62 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   }
 
   /** 将对话中的高价值综合分析/对比归档到 Wiki（Karpathy LLM Wiki Query → Archive 闭环）。 */
+  /** 跨文档实体页：跨多页出现的实体合成为实体页。 */
+  async buildWikiEntities(
+    options: { callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>; kbId?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<{ entities: number; pages: number }> {
+    signal?.throwIfAborted()
+    const wiki = this.wikiServiceInstance().wiki
+    const all = wiki.listAllPages()
+    const targetKb = options.kbId ?? all[0]?.kbId ?? DEFAULT_KNOWLEDGE_BASE_ID
+    const pages = all.filter(page => page.kbId === targetKb && (page.status === 'done' || page.status === 'partial') && !page.slug.startsWith('entity-'))
+    if (pages.length < 2) return { entities: 0, pages: 0 }
+    const listing = pages.slice(0, 80).map(page => `- ${page.slug} | ${page.title} | ${page.summary.slice(0, 100)}`).join('\n')
+    let raw = ''
+    try {
+      raw = await options.callModel({
+        system: 'You extract cross-document entities. Output strict JSON only: {"entities":[{"name":"实体名","slug":"english-or-pinyin-slug","pages":["page-slug"]}]}. Only include entities that appear in at least two pages. At most 6 entities.',
+        user: `Existing Wiki pages:\n${listing}`,
+        maxTokens: 1200,
+      })
+    } catch { return { entities: 0, pages: 0 } }
+    const cleaned = raw.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '').trim()
+    let entities: Array<{ name?: unknown; slug?: unknown; pages?: unknown }> = []
+    try { const parsed = JSON.parse(cleaned) as { entities?: unknown }; if (Array.isArray(parsed.entities)) entities = parsed.entities as typeof entities } catch { return { entities: 0, pages: 0 } }
+    const known = new Map(pages.map(page => [page.slug, page]))
+    const existingSlugs = new Set(wiki.listSlugs(targetKb))
+    let written = 0
+    for (const entity of entities.slice(0, options.limit ?? 4)) {
+      const name = typeof entity.name === 'string' ? entity.name.trim() : ''
+      const rawSlug = typeof entity.slug === 'string' ? entity.slug.trim() : ''
+      const related = Array.isArray(entity.pages) ? entity.pages.filter((slug): slug is string => typeof slug === 'string' && known.has(slug)) : []
+      if (name.length === 0 || rawSlug.length === 0 || related.length < 2) continue
+      const slug = `entity-${rawSlug.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 40)}`
+      const sources = related.slice(0, 6).map(sourceSlug => { const page = known.get(sourceSlug)!; return `## [[${sourceSlug}]] ${page.title}\n${page.contentMd.slice(0, 700)}` }).join('\n\n')
+      let body = ''
+      try {
+        body = await options.callModel({
+          system: 'You write a wiki entity page for a human reader. Output markdown only with frontmatter --- title: … summary: … links: [slug1, slug2] ---. Required sections: ## 当前状态, ## 已定决策, ## 未决问题, ## 相关页面 (links to source pages as [[slug]]). Merge facts from multiple sources, flag contradictions, keep it short. Do not invent facts. No code fences.',
+          user: `实体：${name}\n来源页：${related.map(s => `[[${s}]]`).join(', ')}\n\n${sources}`,
+          maxTokens: 1400,
+        })
+      } catch { continue }
+      const trimmed = body.trim()
+      if (trimmed.length === 0) continue
+      const sections = related.map(sourceSlug => ({ heading: `来源：${known.get(sourceSlug)!.title}`, body: `见 [[${sourceSlug}]]。`, citations: [] as string[] }))
+      wiki.upsertPage({
+        kbId: targetKb,
+        draft: { slug, title: `实体：${name}`, summary: `跨文档实体页：${name}（${related.length} 个来源）`, sections: [{ heading: '综合', body: trimmed, citations: [] }, ...sections], links: related },
+        status: 'done', issues: [], pipelineVersion: 1, promptHash: 'entity:v1', changeKind: 'manual',
+      })
+      this.appendWikiLog('build', `实体页：${name}`, `entity page [[${slug}]] from ${related.length} pages`)
+      if (!existingSlugs.has(slug)) written += 1
+    }
+    await this.projectWikiFiles().catch(() => undefined)
+    return { entities: written, pages: pages.length }
+  }
+
   async archiveWikiAnswer(
     input: {
       kbId?: string
@@ -2481,6 +2551,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       changeKind: 'manual',
     })
     this.appendWikiLog('query', title, `archived as [[${slug}]]`)
+    await this.projectWikiFiles().catch(() => undefined)
     if (input.sessionId) {
       const turn = input.turn ?? 1
       const writeNodeId = `writeback:wiki:${slug}`

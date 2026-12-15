@@ -146,6 +146,8 @@ export interface KnowledgeProvider {
   rollbackSkill?(name: string, version: number): Promise<{ name: string; version: number; path?: string }>
   promoteSkill?(name: string): Promise<{ name: string; version: number; path?: string }>
   deprecateSkill?(name: string): boolean
+  /** 跨文档实体页：从现有 Wiki 页中识别跨页实体并合并成实体页（可选能力） */
+  buildWikiEntities?(options: { callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>; kbId?: string; limit?: number }, signal?: AbortSignal): Promise<{ entities: number; pages: number }>
   /** 列出某知识库的 Wiki 页（可选能力） */
   listWikiPages?(kbId: string): WikiPageRecord[]
   /** 从 Wiki 页生成技能候选（可选能力；模型由调用方注入） */
