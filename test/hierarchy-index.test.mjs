@@ -60,3 +60,31 @@ test('hierarchy index builds L0/L1 files and retries failed jobs', async t => {
   assert.match(state.last.error, /boom/)
   await broken.stop()
 })
+
+test('optional semantic summaries are used and cached by input', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'knowledge-hierarchy-semantic-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  let calls = 0
+  const provider = {
+    listKnowledgeBases: async () => [{ id: 'b1', name: '测试库', description: '测试描述' }],
+    listDocuments: async () => [{
+      id: 'd1', knowledgeBaseId: 'b1', group: '项目A', title: '部署手册', content: '首次部署需要初始化数据库。',
+      relPath: 'a.md', entryCount: 1, contentHash: 'x', documentState: 'open', createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    }],
+  }
+  const index = new HierarchyIndex({
+    root, provider, debounceMs: 1,
+    summarize: async ({ kind, title }) => { calls += 1; return `${kind === 'abstract' ? '摘要' : '概览'}：${title}` },
+  })
+  t.after(async () => { await index.stop() })
+  await index.start()
+  await index.flush()
+  assert.ok(calls > 0)
+  const overview = await readFile(join(root, 'hierarchy', hierarchySegment('b1'), hierarchySegment('项目A'), '.overview.md'), 'utf8')
+  assert.match(overview, /概览：测试库 \/ 项目A/)
+  assert.match(overview, /文档清单/)
+  const before = calls
+  index.enqueue(['b1'], 'again')
+  await index.flush()
+  assert.equal(calls, before, 'unchanged input should be served from semantic cache')
+})

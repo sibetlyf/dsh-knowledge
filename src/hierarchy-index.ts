@@ -13,6 +13,7 @@
  * 变更入队，失败按指数退避重试并持久化，Host 重启后继续。
  */
 import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { KnowledgeDocument } from './domain.js'
 import type { KnowledgeProvider } from './provider.js'
@@ -55,6 +56,7 @@ export function firstMeaningfulSentence(content: string, maxChars = 120): string
 
 export class HierarchyIndex {
   private state: HierarchyState = { pending: {} }
+  private semanticCache: Record<string, string> = {}
   private timer: ReturnType<typeof setTimeout> | undefined
   private running = false
   private stopped = true
@@ -64,15 +66,54 @@ export class HierarchyIndex {
     provider: KnowledgeProvider
     log?: (message: string) => void
     debounceMs?: number
+    /** 可选的语义摘要（由 DSH 原生 LLM 路由提供）；失败或未提供时回退到确定性摘要。 */
+    summarize?: (input: { kind: 'abstract' | 'overview'; title: string; lines: string[] }) => Promise<string | undefined>
   }) {}
 
   private get root(): string { return join(this.options.root, HIERARCHY_DIR) }
   private get statePath(): string { return join(this.root, 'jobs.json') }
+  private get semanticPath(): string { return join(this.root, 'semantic.json') }
   private baseDir(baseId: string): string { return join(this.root, hierarchySegment(baseId)) }
+
+  /** 语义摘要缓存：输入（标题+条目摘要）不变时不再重复调用 LLM。 */
+  private async loadSemantic(): Promise<void> {
+    try {
+      const parsed = JSON.parse(await readFile(this.semanticPath, 'utf8')) as Record<string, string>
+      if (parsed !== null && typeof parsed === 'object') this.semanticCache = parsed
+    } catch { this.semanticCache = {} }
+  }
+
+  private async persistSemantic(): Promise<void> {
+    try {
+      await mkdir(this.root, { recursive: true })
+      await writeFile(this.semanticPath, JSON.stringify(this.semanticCache), 'utf8')
+    } catch { /* best effort */ }
+  }
+
+  private async semantic(kind: 'abstract' | 'overview', title: string, lines: string[], budget: { remaining: number }): Promise<string | undefined> {
+    if (this.options.summarize === undefined || budget.remaining <= 0) return undefined
+    const hash = createHash('sha256').update(JSON.stringify(lines)).digest('hex').slice(0, 16)
+    const key = `${kind}:${title}:${hash}`
+    const cached = this.semanticCache[key]
+    if (cached !== undefined) return cached
+    budget.remaining -= 1
+    try {
+      const text = (await this.options.summarize({ kind, title, lines }))?.trim()
+      if (text === undefined || text.length === 0) return undefined
+      this.semanticCache[key] = text
+      // 只在缓存增长时落盘，避免频繁写入。
+      if (Object.keys(this.semanticCache).length % 8 === 0) void this.persistSemantic()
+      return text
+    } catch (error) {
+      this.options.log?.(`dsh-knowledge: L0/L1 语义摘要失败（${title}）: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
+    }
+  }
 
   async start(): Promise<void> {
     this.stopped = false
     await this.load()
+    await this.loadSemantic()
     // 首次启动：把所有启用知识库排进队列，保证索引与当前数据一致。
     try {
       const bases = await this.options.provider.listKnowledgeBases()
@@ -88,6 +129,7 @@ export class HierarchyIndex {
     this.stopped = true
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
+    if (Object.keys(this.semanticCache).length > 0) await this.persistSemantic()
   }
 
   async load(): Promise<void> {
@@ -215,29 +257,55 @@ export class HierarchyIndex {
       else list.push(document)
     }
     const groupLines: string[] = []
+    const semanticBudget = { remaining: 6 }
     for (const [group, items] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b, 'zh-CN'))) {
       const sorted = [...items].sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'))
       const groupDir = join(dir, hierarchySegment(group))
-      const abstract = `# ${base.name} / ${group}\n\n${sorted.length} 篇文档：${sorted.slice(0, 12).map(item => item.title).join('、')}${sorted.length > 12 ? ' 等' : ''}。\n`
+      const summaryLines = sorted.map(item => `${item.title}: ${firstMeaningfulSentence(item.content, 200) || '（无正文摘要）'}`)
+      const semanticAbstract = await this.semantic('abstract', `${base.name} / ${group}`, summaryLines, semanticBudget)
+      const abstract = semanticAbstract === undefined
+        ? `# ${base.name} / ${group}\n\n${sorted.length} 篇文档：${sorted.slice(0, 12).map(item => item.title).join('、')}${sorted.length > 12 ? ' 等' : ''}。\n`
+        : `# ${base.name} / ${group}\n\n${semanticAbstract}\n\n> 语义摘要（DSH 模型）· ${sorted.length} 篇文档\n`
       await this.writeIfChanged(join(groupDir, ABSTRACT_FILE), abstract)
-      const overview = [
-        `# ${group} · 概览`,
-        '',
-        ...sorted.map(item => `- **${item.title}** — ${firstMeaningfulSentence(item.content) || '（无正文摘要）'}（${item.updatedAt.slice(0, 10)}）`),
-        '',
-      ].join('\n')
+      const semanticOverview = await this.semantic('overview', `${base.name} / ${group}`, summaryLines, semanticBudget)
+      const overview = semanticOverview === undefined
+        ? [
+          `# ${group} · 概览`,
+          '',
+          ...sorted.map(item => `- **${item.title}** — ${firstMeaningfulSentence(item.content) || '（无正文摘要）'}（${item.updatedAt.slice(0, 10)}）`),
+          '',
+        ].join('\n')
+        : [
+          `# ${group} · 概览`,
+          '',
+          semanticOverview,
+          '',
+          '## 文档清单',
+          ...sorted.map(item => `- **${item.title}**（${item.updatedAt.slice(0, 10)}）`),
+          '',
+        ].join('\n')
       await this.writeIfChanged(join(groupDir, OVERVIEW_FILE), overview)
       groupLines.push(`- ${group}（${sorted.length}）：${sorted.slice(0, 6).map(item => item.title).join('、')}${sorted.length > 6 ? ' 等' : ''}`)
     }
     const updated = documents.map(item => item.updatedAt).sort().at(-1)?.slice(0, 10) ?? ''
     const description = base.description.trim()
-    const baseAbstract = [
-      `# ${base.name}`,
-      '',
-      `${documents.length} 篇文档，${groups.size} 个分组${updated.length > 0 ? `，最近更新 ${updated}` : ''}。`,
-      ...description.length === 0 ? [] : [description.slice(0, 200)],
-      '',
-    ].join('\n')
+    const semanticBaseAbstract = await this.semantic('abstract', base.name, groupLines.length > 0 ? groupLines : [description || base.name], semanticBudget)
+    const baseAbstract = semanticBaseAbstract === undefined
+      ? [
+        `# ${base.name}`,
+        '',
+        `${documents.length} 篇文档，${groups.size} 个分组${updated.length > 0 ? `，最近更新 ${updated}` : ''}。`,
+        ...description.length === 0 ? [] : [description.slice(0, 200)],
+        '',
+      ].join('\n')
+      : [
+        `# ${base.name}`,
+        '',
+        semanticBaseAbstract,
+        '',
+        `> 语义摘要（DSH 模型）· ${documents.length} 篇文档，${groups.size} 个分组${updated.length > 0 ? `，最近更新 ${updated}` : ''}。`,
+        '',
+      ].join('\n')
     await this.writeIfChanged(join(dir, ABSTRACT_FILE), baseAbstract)
     const baseOverview = [
       `# ${base.name} · 概览`,

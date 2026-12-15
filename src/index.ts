@@ -243,7 +243,39 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   const provider: KnowledgeProvider = providerRouter.provider
   // L0/L1 分层索引：文件/文档入库或修改后后台重建，失败按退避重试并持久化任务。
   const hierarchyIndex = managementProvider !== undefined && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
-    ? new HierarchyIndex({ root: dirname(resolved.databasePath), provider: managementProvider, log: message => runtime.logger.info(message) })
+    ? new HierarchyIndex({
+        root: dirname(resolved.databasePath),
+        provider: managementProvider,
+        log: message => runtime.logger.info(message),
+        // 语义摘要直接用 DSH 原生配置的模型（runtime.llm 的 provider/model 列表），不另配外部模型。
+        summarize: async ({ kind, title, lines }) => {
+          let route: { provider: string; model: string } | undefined
+          try {
+            for (const candidate of runtime.llm.listProviders()) {
+              const models = await runtime.llm.listModels(candidate.id)
+              const first = models[0]
+              if (first !== undefined) { route = { provider: candidate.id, model: first.id }; break }
+            }
+          } catch { return undefined }
+          if (route === undefined) return undefined
+          const system = kind === 'abstract'
+            ? '你是知识库索引编辑。根据给定条目写一句中文摘要（≤120 字），概括这个集合覆盖的主题与用途；只输出摘要正文，不要标题、列表或代码围栏。'
+            : '你是知识库索引编辑。根据给定条目写结构化概览：先一句总体概括，再用无序列表逐条归纳（每条≤60字，合并相近主题，最多 10 条）；只输出正文，不要一级标题或代码围栏。'
+          const user = `集合：${title}\n条目：\n${lines.slice(0, 40).map((line, index) => `${index + 1}. ${line.slice(0, 400)}`).join('\n')}`
+          let text = ''
+          try {
+            for await (const chunk of runtime.llm.stream({
+              provider: route.provider, model: route.model, system,
+              messages: [{ id: randomBytes(8).toString('hex'), role: 'user', source: { kind: 'plugin', plugin: 'dsh-knowledge:hierarchy' }, content: [{ type: 'text', text: user }] }],
+              temperature: 0.2, maxTokens: 500,
+            })) {
+              if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+            }
+          } catch { return undefined }
+          const trimmed = text.trim()
+          return trimmed.length === 0 ? undefined : trimmed.slice(0, 1500)
+        },
+      })
     : undefined
   if (hierarchyIndex !== undefined && managementProvider !== undefined) {
     managementProvider.hierarchyIndexInstance = hierarchyIndex
