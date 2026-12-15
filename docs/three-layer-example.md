@@ -70,7 +70,7 @@ Schema 就是 `wiki/schema.md`，可在 **⚙ 配置 → Wiki Schema** 编辑，
 | 级别 | 内容 | 在哪 |
 | --- | --- | --- |
 | **L0 系统索引** | 有哪些知识库、各覆盖什么主题（挂载的库名 + 描述 + 标签）与场景路由 | 每次会话注入的 system prompt |
-| **L2 摘要** | 文档标题、摘要、标签、命中片段 | `knowledge_base_search` / `knowledge_search` |
-| **L3 原文** | 整篇文档或指定段落 | `knowledge_read`（显式请求，带行号） |
+| **L1 摘要** | 文档标题、摘要、标签、命中片段 | `knowledge_base_search` / `knowledge_search` |
+| **L2 原文** | 整篇文档或指定段落 | `knowledge_read`（显式请求，带行号） |
 
 检索顺序：先看 L0（system 里的库索引）选库 → 再看 L1 摘要/命中片段 → 最后按需 L2 读原文，避免上下文爆炸。
