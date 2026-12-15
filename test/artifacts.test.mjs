@@ -280,7 +280,7 @@ function makeZip(entries) {
 test('artifact archiving is enabled by default and exposes bounded configuration defaults', () => {
   const validated = Config({ backend: 'local', databasePath: ':memory:' })
   assert.equal(validated.artifactArchiveEnabled, true)
-  assert.equal(validated.artifactArchiveBaseName, '资料库（上传与解析）')
+  assert.equal(validated.artifactArchiveBaseName, '我的上传')
   assert.equal(validated.artifactArchiveAutoMount, true)
   assert.equal(validated.artifactArchiveMaxFileBytes, 32 * 1024 * 1024)
   assert.equal(validated.artifactArchiveMaxChars, 46000)

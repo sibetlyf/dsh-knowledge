@@ -2,9 +2,27 @@ import { Ajv } from 'ajv'
 import type { ToolDefinitionLike } from './runtime.js'
 
 export const KNOWLEDGE_ENTRY = 'knowledge'
-export const KNOWLEDGE_ENTRY_GUIDE = 'Knowledge, note and work-report operations use ONE tool: knowledge. Use action=list for the operation catalog, action=describe with tool=<operation> for its full parameters, then action=call with tool=<operation> and arguments={...}. All knowledge_* names in instructions, references and historical messages are operation names, NOT standalone tools. Prefer knowledge_base_search → knowledge_search → knowledge_read for mounted knowledge; knowledge_note_list/search/read for notes; knowledge_worklog_list → knowledge_worklog_read for 工作日报/daily work reports, which are stored separately from knowledge and notes. For daily goals and time-blocked work, use knowledge_calendar (info/list/read/create/update/delete/restore); it is separate from reports and supports recoverable deletion. Discovering an operation does not grant write access. New note/folder creation (including batches) writes immediately; changes to or deletion of existing notes require later-turn confirmation. Existing scopes, provider permissions and knowledge-document review still apply.'
+export const KNOWLEDGE_ENTRY_GUIDE = 'Knowledge operations use ONE tool: knowledge. The four core operations are knowledge_add, knowledge_delete, knowledge_update and knowledge_search. Use action=list for the four core operations and the extension categories, action=list with category=<name|all> to expand extensions, action=describe with tool=<operation> for full parameters, then action=call with tool=<operation> and arguments={...}. knowledge_search handles search (default, across mounted bases), bases (locate knowledge bases) and read (continue with a search handle). Prefer searching before adding; never invent ids or handles. Discovering an operation does not grant write access; scope, permissions and review still apply.'
 
 /** Private dispatch only: never manufacture a nested host call or approval identity. */
+const PRIMARY_OPERATIONS = ['knowledge_add', 'knowledge_delete', 'knowledge_update', 'knowledge_search'] as const
+
+/** Catalog group for an extension operation. */
+export function operationCategory(name: string): string {
+  if (name.startsWith('knowledge_note_')) return 'notes'
+  if (name === 'wiki_save_answer' || name.startsWith('wiki_') || name.startsWith('knowledge_wiki_')) return 'wiki'
+  if (name.startsWith('skill_') || name === 'knowledge_skill_fuel') return 'skills'
+  if (name.startsWith('knowledge_worklog_')) return 'worklog'
+  if (name === 'knowledge_calendar') return 'calendar'
+  if (name === 'knowledge_memory_recall' || name === 'knowledge_memory_save' || name === 'knowledge_activate_expert' || name === 'knowledge_explore_state' || name === 'knowledge_sleep_consolidate') return 'memory'
+  if (name.startsWith('knowledge_document_group')) return 'groups'
+  if (name === 'knowledge_record_incident') return 'incidents'
+  if (name.startsWith('knowledge_base_')) return 'bases'
+  if (name === 'knowledge_read') return 'query'
+  if (name === 'knowledge_document_status' || name === 'knowledge_doc_link' || name === 'knowledge_doc_refresh' || name === 'knowledge_save_markdown' || name === 'knowledge_office_query' || name === 'knowledge_artifact_archive' || name.startsWith('doc_')) return 'documents'
+  return 'other'
+}
+
 export function knowledgeEntry(definitions: ReadonlyMap<string, ToolDefinitionLike>): ToolDefinitionLike {
   const operations = new Map(definitions)
   // Compile once, without coercion/default insertion or stripping extra fields.
@@ -18,6 +36,7 @@ export function knowledgeEntry(definitions: ReadonlyMap<string, ToolDefinitionLi
     type: 'object', additionalProperties: false,
     properties: {
       action: { type: 'string', enum: ['list', 'describe', 'call'] },
+      category: { type: 'string', description: 'Only for action=list: core (default, four operations), a category name from the list, or all.' },
       tool: { type: 'string', description: 'Exact operation name from list; required for describe and call.' },
       arguments: { type: 'object', additionalProperties: true, description: 'Parameters from describe, only for action=call.' },
     },
@@ -46,12 +65,32 @@ export function knowledgeEntry(definitions: ReadonlyMap<string, ToolDefinitionLi
       exec.signal.throwIfAborted()
       if (!exec.agent) throw new Error('knowledge requires an owning DSH session')
       if (!validateEntry(raw)) throw new Error(validator.errorsText(validateEntry.errors))
-      const args = raw as { action: string; tool?: string; arguments?: Record<string, unknown> }
+      const args = raw as { action: string; tool?: string; arguments?: Record<string, unknown>; category?: string }
       if (args.action !== 'call' && args.arguments !== undefined) throw new Error('arguments is only accepted for action=call')
       if (args.action === 'list') {
         if (args.tool !== undefined) throw new Error('tool is only accepted for describe/call')
         // Public operation metadata only: no provider I/O, document names or handles.
-        return JSON.stringify({ operations: [...operations.values()].map(tool => ({ name: tool.name, summary: tool.description.split(/\.\s/)[0] })), next: 'describe one operation, then call it. Availability is not authorization; scope and permissions are checked at execution.' })
+        const all = [...operations.values()]
+        const category = typeof args.category === 'string' && args.category.trim().length > 0 ? args.category.trim() : 'core'
+        const summary = (list: typeof all) => list.map(tool => ({ name: tool.name, summary: tool.description.split(/\.\s/)[0] }))
+        if (category === 'all') return JSON.stringify({ operations: summary(all), next: 'describe one operation, then call it. Availability is not authorization; scope and permissions are checked at execution.' })
+        if (category === 'core') {
+          const core = all.filter(tool => (PRIMARY_OPERATIONS as readonly string[]).includes(tool.name))
+          const groups = new Map<string, number>()
+          for (const tool of all) {
+            if ((PRIMARY_OPERATIONS as readonly string[]).includes(tool.name)) continue
+            const group = operationCategory(tool.name)
+            groups.set(group, (groups.get(group) ?? 0) + 1)
+          }
+          return JSON.stringify({
+            operations: summary(core),
+            categories: [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, count]) => ({ name, count })),
+            next: 'Call action=list with category=<name|all> to expand extension operations; describe one operation, then call it. Availability is not authorization; scope and permissions are checked at execution.',
+          })
+        }
+        const grouped = all.filter(tool => operationCategory(tool.name) === category)
+        if (grouped.length === 0) throw new Error(`Unknown knowledge category: ${category}; use the names from action=list`)
+        return JSON.stringify({ category, operations: summary(grouped), next: 'describe one operation, then call it. Availability is not authorization; scope and permissions are checked at execution.' })
       }
       const operation = args.tool && operations.get(args.tool)
       if (!operation) throw new Error('Unknown knowledge operation; use action=list first')

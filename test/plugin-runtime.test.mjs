@@ -194,7 +194,7 @@ test('plugin gates completed-turn extraction and keeps knowledge surface message
   assert.deepEqual([...tools.keys()], ['knowledge'])
   const toolExec = { agent: { session }, signal: new AbortController().signal }
   const operation = name => ({ execute: (arguments_, exec) => tools.get('knowledge').execute({ action: 'call', tool: name, arguments: arguments_ }, exec) })
-  const directory = JSON.parse(await tools.get('knowledge').execute({ action: 'list' }, toolExec))
+  const directory = JSON.parse(await tools.get('knowledge').execute({ action: 'list', category: 'all' }, toolExec))
   assert.deepEqual(directory.operations.map(item => item.name).sort(), [
     'knowledge_base_create',
     'knowledge_base_search',
@@ -426,7 +426,7 @@ test('content write-back is not exposed to the main agent tool surface', async (
   assert.equal(tools.has('knowledge_write'), false)
   assert.deepEqual([...tools.keys()], ['knowledge'])
   const exec = { agent: { session: { id: 'discovery', header: {}, snapshotEvents: () => [] } }, signal: new AbortController().signal }
-  const directory = JSON.parse(await tools.get('knowledge').execute({ action: 'list' }, exec))
+  const directory = JSON.parse(await tools.get('knowledge').execute({ action: 'list', category: 'all' }, exec))
   assert.deepEqual(directory.operations.map(item => item.name).sort(), [
     'knowledge_base_create', 'knowledge_base_search', 'knowledge_base_update', 'knowledge_calendar', 'knowledge_document_group_assign', 'knowledge_document_groups', 'knowledge_document_status', 'knowledge_note_confirm', 'knowledge_note_create',
     'knowledge_note_delete', 'knowledge_note_list', 'knowledge_note_move', 'knowledge_note_preview', 'knowledge_note_read',

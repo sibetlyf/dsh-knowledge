@@ -154,7 +154,12 @@ export function registerKnowledgeCatalog(
         resolveKnowledgeMounts(provider, context.agent, context.signal),
         provider.getSettings(context.signal),
       ])
-      const baseCatalog = formatMountCatalog(mounts, Math.min(config.recallMaxChars, 6000), settings.writebackPolicy)
+      const l0ByBase = new Map<string, string>()
+      for (const mount of mounts) {
+        const abstract = await provider.hierarchyAbstract?.(mount.knowledgeBaseId).catch(() => undefined)
+        if (abstract !== undefined && abstract.trim().length > 0) l0ByBase.set(mount.knowledgeBaseId, abstract)
+      }
+      const baseCatalog = formatMountCatalog(mounts, Math.min(config.recallMaxChars, 6000), settings.writebackPolicy, l0ByBase)
       const sessionId = context.agent.session.id
       const text = provider.trinity !== undefined
         ? provider.trinity.getOrFreezeSessionL0(sessionId, baseCatalog)

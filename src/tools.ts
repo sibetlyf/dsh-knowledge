@@ -360,27 +360,35 @@ function knowledgeCrudTools(provider: KnowledgeProvider): ToolDefinitionLike[] {
 function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): ToolDefinitionLike {
   return {
     name: 'knowledge_search',
-    description: 'Second-stage knowledge retrieval. Search one exact knowledge base returned by knowledge_base_search. The base must still be mounted for recall in THIS session. Returns ranked snippets and short session-bound references in handle; call knowledge_read with that exact handle. Never invent or reconstruct references. If a reference is unavailable, search again and read before retrying a mutation.',
+    description: 'Query knowledge in one call. mode=search (default): find relevant context across mounted bases, or one base when base is given; returns ranked snippets with session-bound handles. mode=bases: locate mounted knowledge bases by topic. mode=read: read more of a document using a handle returned by search (offset/maxChars). Never invent handles; if a reference is unavailable, search again.',
     parameters: {
-      type: 'object',
-      additionalProperties: false,
+      type: 'object', additionalProperties: false,
       properties: {
-        query: { type: 'string', description: 'What to find. Prefer focused words from the current user request.' },
-        base: { type: 'string', description: 'Exact mounted knowledge-base id or name returned by knowledge_base_search.' },
-        limit: { type: 'integer', description: 'Maximum ranked results, default 8 and maximum 20.' },
+        mode: { type: 'string', enum: ['search', 'bases', 'read'], description: 'search (default) returns matched snippets across mounted bases; bases locates knowledge bases; read reads a prior search handle.' },
+        query: { type: 'string', description: 'mode=search/bases: what to find.' },
+        base: { type: 'string', description: 'Optional for mode=search: exact mounted knowledge-base id or name; omit to search all mounted bases.' },
+        limit: { type: 'integer', description: 'Max results for search/bases, default 8 and maximum 20.' },
+        handle: { type: 'string', description: 'mode=read: exact handle returned by mode=search.' },
+        offset: { type: 'integer', description: 'mode=read: character offset, default 0.' },
+        maxChars: { type: 'integer', description: 'mode=read: characters to return, default 12000 and maximum 20000.' },
+        expectedVersion: { type: 'integer', description: 'mode=read: version from search; mismatch is rejected.' },
       },
-      required: ['query', 'base'],
+      required: [],
     },
     output: textOutput,
     isConcurrencySafe: () => true,
     async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
-      const agent = requireAgent(exec)
       const args = asRecord(raw)
+      const mode = typeof args.mode === 'string' ? args.mode : (args.handle !== undefined && args.query === undefined ? 'read' : 'search')
+      if (mode === 'bases') return String(await searchKnowledgeBaseTool(provider).execute(args, exec))
+      if (mode === 'read') return String(await readTool(provider, codec).execute(args, exec))
+      if (mode !== 'search') throw new Error('mode must be search, bases or read')
+      const agent = requireAgent(exec)
       const query = requireNonEmptyString(args.query, 'query', 6000)
-      const base = requireNonEmptyString(args.base, 'base', 200)
       const limit = optionalInteger(args.limit, 'limit', 1, 20) ?? 8
       const recordUsage = usageRecorder(provider, agent)
-      const mounts = selectMounts(await resolveRecallMounts(provider, agent, exec.signal), base)
+      const allMounts = await resolveRecallMounts(provider, agent, exec.signal)
+      const mounts = args.base === undefined ? allMounts : selectMounts(allMounts, requireNonEmptyString(args.base, 'base', 200))
       if (mounts.length === 0) return 'No knowledge bases are mounted for recall in this session.'
       const hits = await searchMountedKnowledge(provider, agent, mounts, query, limit, codec, exec.signal)
       const result = formatSearchResults(query, hits)
@@ -389,7 +397,6 @@ function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): T
     },
   }
 }
-
 function readTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): ToolDefinitionLike {
   return {
     name: 'knowledge_read',

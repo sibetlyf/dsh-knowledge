@@ -56,7 +56,7 @@ links: []
 
 test('目录里出现 wiki 与文档编辑操作', async t => {
   const f = await fixture(t)
-  const listed = JSON.parse(await f.entry.execute({ action: 'list' }, f.exec))
+  const listed = JSON.parse(await f.entry.execute({ action: 'list', category: 'all' }, f.exec))
   const names = listed.operations.map(item => item.name)
   for (const name of ['wiki_search', 'wiki_read', 'doc_read', 'doc_apply_edit']) {
     assert.ok(names.includes(name), `缺少操作 ${name}`)

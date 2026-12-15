@@ -40,6 +40,7 @@ import { registerKnowledgeControl, type KnowledgeConnectionUpdate } from './cont
 import { ExtractionCoordinator , describeExtractionPrompt} from './extraction.js'
 import type { ExtractionJobRecord } from './domain.js'
 import { LocalKnowledgeProvider } from './local-provider.js'
+import { HierarchyIndex } from './hierarchy-index.js'
 import { registerRemoteManagementProxy } from './management-proxy.js'
 import type { KnowledgeProvider } from './provider.js'
 import { KnowledgeProviderRouter } from './provider-router.js'
@@ -240,6 +241,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   const initial = connectionProvider(initialConnection)
   const providerRouter = new KnowledgeProviderRouter(initial.provider, { owned: initial.owned })
   const provider: KnowledgeProvider = providerRouter.provider
+  // L0/L1 分层索引：文件/文档入库或修改后后台重建，失败按退避重试并持久化任务。
+  const hierarchyIndex = managementProvider !== undefined && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
+    ? new HierarchyIndex({ root: dirname(resolved.databasePath), provider: managementProvider, log: message => runtime.logger.info(message) })
+    : undefined
+  if (hierarchyIndex !== undefined && managementProvider !== undefined) {
+    managementProvider.hierarchyIndexInstance = hierarchyIndex
+    managementProvider.onDocumentsChanged = ids => hierarchyIndex.enqueue(ids)
+    void hierarchyIndex.start()
+    runtime.effect(() => () => { void hierarchyIndex.stop() })
+  }
+
   let activeConnection = initialConnection
   let connectionChanging = false
   let journalRuntime: JournalRuntime | undefined
@@ -1177,7 +1189,24 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                     writebackPolicy: 'conservative',
                   })).id
                 }
-                const created = await provider.create({
+                // 自动入库优先更新：同一来源网址已有文档时原地更新，不重复新建。
+                let saved: Awaited<ReturnType<typeof provider.create>> | undefined
+                const existingDocs = await provider.listDocuments(baseId).catch(() => [])
+                const existingDoc = existingDocs.find(doc => doc.content.includes(`> 来源：${clip.url}`))
+                if (existingDoc !== undefined) {
+                  const current = await provider.get(existingDoc.id)
+                  if (current !== undefined) {
+                    saved = await provider.update(current.id, {
+                      ...current,
+                      knowledgeBaseId: baseId,
+                      group: input.group ?? current.group ?? '网页剪藏',
+                      title: clip.title,
+                      body: section,
+                      tags: [...new Set([...current.tags, '网页剪藏'])],
+                    }, undefined, current.version)
+                  }
+                }
+                const created = saved ?? await provider.create({
                   knowledgeBaseId: baseId,
                   group: input.group ?? '网页剪藏',
                   title: clip.title,
@@ -1191,8 +1220,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                 taskStore.update(task.id, {
                   status: 'done',
                   progress: 1,
-                  detail: '已保存到知识库',
-                  result: { entryId: created.id, mode: 'create', title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount },
+                  detail: saved === undefined ? '已保存到知识库' : '已更新知识库中的原文',
+                  result: { entryId: created.id, mode: saved === undefined ? 'create' : 'update', title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount },
                 })
               } catch (error) {
                 taskStore.update(task.id, { status: 'failed', error: error instanceof Error ? error.message : String(error), detail: '抓取失败' })

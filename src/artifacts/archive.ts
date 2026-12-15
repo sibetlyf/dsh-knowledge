@@ -503,6 +503,12 @@ export class ArtifactArchiver {
       ? { entryId: '', bytes: input.bytes, media: ocrMedia, extension: input.extension, ...missingPages === undefined ? {} : { pages: missingPages } }
       : undefined
     let reuse = previous !== undefined && previous.knowledgeBaseId === baseId ? previous : undefined
+    // 自动入库优先更新：同一知识库/分组里已有同名文档时更新它，而不是新增副本。
+    let reusedEntry: KnowledgeEntry | undefined
+    if (reuse === undefined && previous === undefined) {
+      const byTitle = await this.findReusableByTitle(baseId, draft.title, draft.group).catch(() => undefined)
+      if (byTitle !== undefined) reusedEntry = byTitle
+    }
     if (reuse === undefined && previous !== undefined && paper !== undefined) {
       // Migrate an earlier PDF artifact into the paper base instead of creating a
       // second document for the same path.
@@ -528,7 +534,7 @@ export class ArtifactArchiver {
         action = 'updated'
       }
     }
-    entry ??= await this.createOrRecover(draft)
+    entry ??= reusedEntry ?? await this.createOrRecover(draft)
     this.verifiedEntries.add(entry.id)
 
     const timestamp = this.now().toISOString()
@@ -720,6 +726,17 @@ export class ArtifactArchiver {
     if (this.verifiedEntries.size >= 5000) this.verifiedEntries.clear()
     this.verifiedEntries.add(entryId)
     return true
+  }
+
+  /** 按知识库 + 标题 + 分组查找可复用的已有文档（供自动入库“更新优先”使用）。 */
+  private async findReusableByTitle(baseId: string, title: string, group: string | undefined): Promise<KnowledgeEntry | undefined> {
+    const index = await this.options.provider.listDocumentIndex({ knowledgeBaseIds: [baseId], query: title, limit: 20 })
+    const wantedGroup = (group ?? '').trim()
+    const match = index.items.find(item => item.title === title && (wantedGroup.length === 0 || (item.group ?? '').trim() === wantedGroup))
+    if (match === undefined) return undefined
+    const current = await this.options.provider.get(match.id)
+    if (current === undefined || current.status !== 'active' || current.documentState !== 'open') return undefined
+    return current
   }
 
   private async createOrRecover(draft: KnowledgeDraft): Promise<KnowledgeEntry> {

@@ -54,6 +54,7 @@ import {
   type TokenPermission,
 } from './domain.js'
 import type { KnowledgeProvider } from './provider.js'
+import type { HierarchyIndex } from './hierarchy-index.js'
 import { markdownHash, renderKnowledgeMarkdown } from './documents/markdown.js'
 import { knowledgeDocumentPath } from './documents/path.js'
 import { KnowledgeDocumentStore } from './documents/store.js'
@@ -568,6 +569,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return selected.map(current => this.setEntryGroup(current, canonical))
     })
     for (const entry of entries) await this.syncKnowledgeEntryQueued(entry.id)
+    this.notifyDocumentsChanged(knowledgeBaseId)
     return entries
   }
 
@@ -582,6 +584,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.db.prepare('UPDATE knowledge_entries SET title=?,version=?,updated_at=? WHERE id=?').run(name, updated.version, updated.updatedAt, id)
     this.writeVersion(updated, 'update')
     await this.syncKnowledgeEntryQueued(id)
+    this.notifyDocumentsChanged(updated.knowledgeBaseId)
     return updated
   }
 
@@ -892,6 +895,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     await this.documentsReady
     const entry = this.transaction(() => this.insertEntry(draft))
     await this.syncKnowledgeEntryQueued(entry.id)
+    this.notifyDocumentsChanged(entry.knowledgeBaseId)
     return entry
   }
 
@@ -972,6 +976,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return this.updateEntry(id, draft, 'update')
     })
     await this.syncKnowledgeEntryQueued(entry.id)
+    this.notifyDocumentsChanged(entry.knowledgeBaseId)
     return entry
   }
 
@@ -980,6 +985,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     await this.documentsReady
     const entry = this.transaction(() => this.finalizeEntry(id, state, note))
     await this.syncKnowledgeEntryQueued(entry.id)
+    this.notifyDocumentsChanged(entry.knowledgeBaseId)
     return entry
   }
 
@@ -1043,6 +1049,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   async moveDocument(id: string, knowledgeBaseId: string): Promise<KnowledgeEntry> {
     this.assertOpen()
     await this.documentsReady
+    const previousBaseId = (await this.get(id))?.knowledgeBaseId
     let changed = false
     const entry = this.transaction(() => {
       const row = this.db.prepare(`SELECT ${ENTRY_COLUMNS} FROM knowledge_entries WHERE id=?`).get(id) as SqlRow | undefined
@@ -1069,6 +1076,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return updated
     })
     if (changed) await this.syncKnowledgeEntryQueued(entry.id)
+    if (changed) this.notifyDocumentsChanged(previousBaseId, entry.knowledgeBaseId)
     return entry
   }
 
@@ -1087,6 +1095,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       await this.assignDocumentGroup(targetKnowledgeBaseId, [id], target)
       moved += 1
     }
+    this.notifyDocumentsChanged(knowledgeBaseId, targetKnowledgeBaseId)
     return { moved }
   }
 
@@ -1156,6 +1165,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       if (result.changes === 0) throw notFound('knowledge entry', id)
     })
     if (current !== undefined) await this.syncKnowledgeEntryQueued(current.id)
+    this.notifyDocumentsChanged(current?.knowledgeBaseId)
   }
 
   async listNotes(request: NoteListRequest = {}): Promise<NoteNode[]> {
@@ -2027,6 +2037,21 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   }
 
   private dbPath = ''
+
+  /** L0/L1 分层索引（由插件挂载）；内容变更后入队重建。 */
+  hierarchyIndexInstance?: HierarchyIndex
+  onDocumentsChanged?: (knowledgeBaseIds: string[]) => void
+
+  private notifyDocumentsChanged(...ids: Array<string | undefined>): void {
+    try {
+      const clean = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+      if (clean.length > 0) this.onDocumentsChanged?.(clean)
+    } catch { /* index refresh must never break writes */ }
+  }
+
+  async hierarchyAbstract(knowledgeBaseId: string): Promise<string | undefined> {
+    return this.hierarchyIndexInstance?.baseAbstract(knowledgeBaseId)
+  }
 
   listSkills(status?: 'candidate' | 'active' | 'rejected' | 'deprecated'): ReturnType<SkillStore['list']> {
     return this.skillStore().list(status)

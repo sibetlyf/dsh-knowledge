@@ -35,10 +35,16 @@ test('one public registration, complete lazy catalog and no document/provider di
   f.provider.resolveMounts = () => { throw new Error('discovery must not perform provider I/O') }
   const listed = await f.entry.execute({ action: 'list' }, f.exec)
   assert.doesNotMatch(listed, /PRIVATE BODY|private title/)
-  const operations = JSON.parse(listed).operations
+  const catalog = JSON.parse(listed)
+  assert.deepEqual(catalog.operations.map(item => item.name).sort(), ['knowledge_add', 'knowledge_delete', 'knowledge_search', 'knowledge_update'])
+  assert.ok(Array.isArray(catalog.categories) && catalog.categories.length > 0)
+  const expandedCatalog = JSON.parse(await f.entry.execute({ action: 'list', category: 'all' }, f.exec))
+  const operations = expandedCatalog.operations
   // 22 原有 + wiki_search/wiki_read/doc_read/doc_apply_edit/wiki_build + skill_list/harvest/apply/rollback
   assert.equal(operations.length, 31)
   assert.ok(operations.every(item => !('parameters' in item)))
+  const wikiCatalog = JSON.parse(await f.entry.execute({ action: 'list', category: 'wiki' }, f.exec))
+  assert.ok(wikiCatalog.operations.some(item => item.name === 'wiki_search'))
   let expanded = 0
   for (const operation of operations) {
     const details = await f.entry.execute({ action: 'describe', tool: operation.name }, f.exec)

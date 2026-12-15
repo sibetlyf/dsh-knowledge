@@ -148,6 +148,8 @@ export interface KnowledgeProvider {
   deprecateSkill?(name: string): boolean
   /** 跨文档实体页：从现有 Wiki 页中识别跨页实体并合并成实体页（可选能力） */
   buildWikiEntities?(options: { callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>; kbId?: string; limit?: number }, signal?: AbortSignal): Promise<{ entities: number; pages: number }>
+  /** L0 摘要（知识库级 .abstract.md）；system prompt 注入使用（可选能力） */
+  hierarchyAbstract?(knowledgeBaseId: string): Promise<string | undefined>
   /** 列出某知识库的 Wiki 页（可选能力） */
   listWikiPages?(kbId: string): WikiPageRecord[]
   /** 从 Wiki 页生成技能候选（可选能力；模型由调用方注入） */

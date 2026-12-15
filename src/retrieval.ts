@@ -178,6 +178,7 @@ export function formatMountCatalog(
   mounts: ResolvedKnowledgeMount[],
   maxChars: number,
   _writebackPolicy: KnowledgeWritebackPolicy,
+  l0?: ReadonlyMap<string, string>,
 ): string {
   if (mounts.length === 0) return ''
   let output = [
@@ -207,7 +208,9 @@ export function formatMountCatalog(
       mount.excludeTags.length > 0 ? `excluded tags: ${mount.excludeTags.join(', ')}` : '',
     ].filter(Boolean).join('; ')
     const permissions = [mount.recallEnabled ? 'recall' : '', mount.writeMode !== 'none' ? `write:${mount.writeMode}` : ''].filter(Boolean).join(', ') || 'metadata-only'
-    const item = `\n- ${mount.base.name} [${mount.knowledgeBaseId}] (${permissions}): ${description}${filters ? ` (${filters})` : ''}`
+    const abstract = l0?.get(mount.knowledgeBaseId)
+    const abstractLine = abstract === undefined ? '' : ` · L0: ${compact(abstract.split('\n').find(line => line.trim().length > 0 && !line.startsWith('# ')) ?? '').slice(0, 160)}`
+    const item = `\n- ${mount.base.name} [${mount.knowledgeBaseId}] (${permissions}): ${description}${filters ? ` (${filters})` : ''}${abstractLine}`
     if (output.length + item.length > maxChars) break
     output += item
     shown++
