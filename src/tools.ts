@@ -110,8 +110,6 @@ export function registerKnowledgeTools(
   register(wikiSearchTool(provider))
   register(wikiReadTool(provider))
   register(wikiIndexTool(provider))
-  register(wikiSearchTool(provider, 'knowledge_wiki_search'))
-  register(wikiReadTool(provider, 'knowledge_wiki_read'))
   register(docLinkTool(provider))
   register(saveMarkdownTool(provider))
   if (archive !== undefined) register(artifactArchiveTool(archive))
