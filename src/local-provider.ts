@@ -73,6 +73,7 @@ import { fuseThreeWayCandidates, OpenVikingRetrievalAdapter } from './retrieval/
 import type { WikiPageRecord } from './wiki/store.js'
 import { linkedSourceMarkdown, readLinkedSource, type LinkedSourceInput, type LinkedSourceResult } from './linked-source.js'
 import type { OcrConfig } from './ocr.js'
+import { recognizePdf } from './artifacts/ocr.js'
 import { enqueueDocumentProjection } from './documents/projection-queue.js'
 import { applyKnowledgeTextEdits, mergeKnowledgeBodies } from './knowledge-merge.js'
 import { normalizeFinalizationChange } from './document-lifecycle.js'
@@ -155,6 +156,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.db.exec('CREATE TABLE IF NOT EXISTS writeback_receipts (source_key TEXT NOT NULL, proposal_hash TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(source_key, proposal_hash));')
     this.backfillArtifactSources()
     this.documentsReady = this.enqueueDocumentSync(() => this.syncAllDocuments())
+    if (this.dbPath !== ':memory:') this.scheduleLinkedOcr(1500)
   }
 
   /** Artifact docs already carry entryId; expose their original/blob path as a managed source. */
@@ -1824,10 +1826,13 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   async linkSource(input: LinkedSourceInput): Promise<LinkedSourceResult> {
     this.assertOpen()
     await this.documentsReady
-    const file = await readLinkedSource({ ...input, ...(this.options.ocr === undefined ? {} : { ocr: this.options.ocr }) })
+    await this.ensureLinkedOcrState()
+    const ocrConfig = this.linkedOcrConfig() ?? this.options.ocr
+    const file = await readLinkedSource({ ...input, ...(ocrConfig === undefined ? {} : { ocr: ocrConfig }) })
     const knowledgeBaseId = input.knowledgeBaseId?.trim() || DEFAULT_KNOWLEDGE_BASE_ID
     const existing = this.db.prepare('SELECT entry_id FROM knowledge_document_sources WHERE source_path=?').get(file.path) as SqlRow | undefined
-    const body = linkedSourceMarkdown(file, file.path)
+    const cachedOcr = this.linkedOcrState.cache[file.sha256]
+    const body = linkedSourceMarkdown(file, file.path) + (cachedOcr === undefined || cachedOcr.trim().length === 0 ? '' : `\n\n${cachedOcr}`)
     let entryId: string
     let refreshed = false
     if (existing !== undefined) {
@@ -1876,6 +1881,9 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       entryId, 'linked', file.path, file.sha256, file.mtimeMs, file.size,
       file.extension, input.fuelRole ?? 'none', '[]', null, nowIso(),
     )
+    if (file.pdfMissingPages !== undefined && file.pdfMissingPages.length > 0 && this.linkedOcrConfig() !== undefined) {
+      void this.enqueueLinkedOcr(entryId, file.path, file.sha256, file.pdfMissingPages).catch(() => undefined)
+    }
     const entry = await this.get(entryId)
     return {
       entryId,
@@ -1955,19 +1963,24 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (source === undefined || source.storage_mode !== 'linked' || typeof source.source_path !== 'string') {
       throw new Error('这个知识文档不是外链文件')
     }
-    const file = await readLinkedSource({ path: source.source_path, maxChars: 46_000, ...(this.options.ocr === undefined ? {} : { ocr: this.options.ocr }) })
+    await this.ensureLinkedOcrState()
+    const ocrConfig = this.linkedOcrConfig() ?? this.options.ocr
+    const file = await readLinkedSource({ path: source.source_path, maxChars: 46_000, ...(ocrConfig === undefined ? {} : { ocr: ocrConfig }) })
     const entry = await this.get(entryId)
     if (entry === undefined) throw new Error(`外链文档 ${entryId} 已不存在`)
     await this.update(entry.id, {
       knowledgeBaseId: entry.knowledgeBaseId,
       group: entry.group ?? '外链文档',
       title: entry.title,
-      body: linkedSourceMarkdown(file, file.path),
+      body: linkedSourceMarkdown(file, file.path) + (this.linkedOcrState.cache[file.sha256] === undefined ? '' : `\n\n${this.linkedOcrState.cache[file.sha256]}`),
       type: entry.type,
       tags: [...new Set([...entry.tags, 'linked-source', file.extension])],
       scope: entry.scope,
       confidence: entry.confidence,
     }, undefined, entry.version)
+    if (file.pdfMissingPages !== undefined && file.pdfMissingPages.length > 0 && this.linkedOcrConfig() !== undefined) {
+      void this.enqueueLinkedOcr(entryId, file.path, file.sha256, file.pdfMissingPages).catch(() => undefined)
+    }
     this.db.prepare('UPDATE knowledge_document_sources SET source_sha256=?,source_mtime_ms=?,source_size=?,last_parsed_at=? WHERE entry_id=?')
       .run(file.sha256, file.mtimeMs, file.size, nowIso(), entryId)
     return {
@@ -2069,6 +2082,94 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   }
 
   private dbPath = ''
+
+  /** 动态 OCR 配置（设置页 ocr-settings 的实时值）；缺省回退构造参数。 */
+  ocrConfigProvider?: () => (OcrConfig & { maxPages?: number }) | undefined
+  private linkedOcrState: { jobs: Record<string, { entryId: string; sourcePath: string; sha256: string; pages: number[]; attempts: number; nextAt: number }>; cache: Record<string, string> } = { jobs: {}, cache: {} }
+  private linkedOcrStateLoaded = false
+  private linkedOcrTimer: ReturnType<typeof setTimeout> | undefined
+  private linkedOcrRunning = false
+
+  private linkedOcrFilePath(): string | undefined {
+    return this.dbPath === '' || this.dbPath === ':memory:' ? undefined : `${this.dbPath}.linked-ocr.json`
+  }
+  private async ensureLinkedOcrState(): Promise<void> {
+    if (this.linkedOcrStateLoaded) return
+    this.linkedOcrStateLoaded = true
+    const file = this.linkedOcrFilePath()
+    if (file === undefined) return
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8')) as Partial<typeof this.linkedOcrState>
+      if (parsed !== null && typeof parsed === 'object') {
+        this.linkedOcrState = { jobs: parsed.jobs ?? {}, cache: parsed.cache ?? {} }
+      }
+    } catch { /* first run */ }
+  }
+  private async persistLinkedOcrState(): Promise<void> {
+    const file = this.linkedOcrFilePath()
+    if (file === undefined) return
+    try { await writeFile(file, JSON.stringify(this.linkedOcrState), 'utf8') } catch { /* best effort */ }
+  }
+  private linkedOcrConfig(): (OcrConfig & { maxPages?: number }) | undefined {
+    const config = this.ocrConfigProvider?.() ?? this.options.ocr
+    return config !== undefined && config.enabled && typeof config.apiKey === 'string' && config.apiKey.trim().length > 0 ? config : undefined
+  }
+  /** 后台 OCR：只识别外链 PDF 中缺少文字层的页（缺字页列表由解析结果给出），完成后追加到条目正文。 */
+  async enqueueLinkedOcr(entryId: string, sourcePath: string, sha256: string, pages: readonly number[]): Promise<void> {
+    const clean = [...new Set(pages.filter(page => Number.isInteger(page) && page > 0))].sort((a, b) => a - b)
+    if (clean.length === 0) return
+    await this.ensureLinkedOcrState()
+    const previous = this.linkedOcrState.jobs[entryId]
+    const merged = previous !== undefined && previous.sha256 === sha256 ? [...new Set([...previous.pages, ...clean])].sort((a, b) => a - b) : clean
+    this.linkedOcrState.jobs[entryId] = { entryId, sourcePath, sha256, pages: merged, attempts: previous !== undefined && previous.sha256 === sha256 ? previous.attempts : 0, nextAt: Date.now() }
+    await this.persistLinkedOcrState()
+    this.scheduleLinkedOcr(300)
+  }
+  private scheduleLinkedOcr(delay: number): void {
+    if (this.closed) return
+    if (this.linkedOcrTimer !== undefined) clearTimeout(this.linkedOcrTimer)
+    this.linkedOcrTimer = setTimeout(() => { this.linkedOcrTimer = undefined; void this.pumpLinkedOcr() }, Math.max(0, delay))
+    this.linkedOcrTimer.unref?.()
+  }
+  private async pumpLinkedOcr(): Promise<void> {
+    if (this.linkedOcrRunning || this.closed) return
+    this.linkedOcrRunning = true
+    try {
+      await this.ensureLinkedOcrState()
+      const now = Date.now()
+      const due = Object.values(this.linkedOcrState.jobs).filter(job => job.nextAt <= now)
+      if (due.length === 0) {
+        const next = Object.values(this.linkedOcrState.jobs).map(job => job.nextAt).sort((a, b) => a - b)[0]
+        if (next !== undefined) this.scheduleLinkedOcr(Math.max(1000, next - Date.now()))
+        return
+      }
+      const config = this.linkedOcrConfig()
+      if (config === undefined) { this.scheduleLinkedOcr(60_000); return }
+      for (const job of due.slice(0, 2)) {
+        try {
+          const bytes = await readFile(job.sourcePath)
+          const options = { baseUrl: config.baseUrl, apiKey: config.apiKey ?? '', model: config.model, timeoutMs: config.timeoutMs, ...config.maxPages === undefined ? {} : { maxPages: config.maxPages } }
+          const selected = config.maxPages !== undefined && config.maxPages > 0 ? job.pages.slice(0, config.maxPages) : job.pages
+          const text = await recognizePdf(bytes, options, undefined, selected)
+          if (text === undefined || text.trim().length === 0) throw new Error('OCR 未识别到文字')
+          const block = `## OCR 识别文字\n\n${text.trim()}`
+          const current = await this.get(job.entryId)
+          if (current !== undefined && current.status === 'active' && current.documentState === 'open') {
+            await this.update(current.id, { ...current, body: `${current.body.trimEnd()}\n\n${block}`, tags: [...new Set([...current.tags, 'ocr'])] }, undefined, current.version)
+          }
+          const cached = this.linkedOcrState.cache[job.sha256]
+          this.linkedOcrState.cache[job.sha256] = cached === undefined ? block : `${cached}\n\n${block}`
+          delete this.linkedOcrState.jobs[job.entryId]
+          await this.persistLinkedOcrState()
+        } catch {
+          job.attempts += 1
+          job.nextAt = Date.now() + Math.min(10 * 60_000, 30_000 * 2 ** Math.min(job.attempts, 5))
+          await this.persistLinkedOcrState().catch(() => undefined)
+        }
+      }
+      if (Object.keys(this.linkedOcrState.jobs).length > 0) this.scheduleLinkedOcr(1000)
+    } finally { this.linkedOcrRunning = false }
+  }
 
   /** L0/L1 分层索引（由插件挂载）；内容变更后入队重建。 */
   hierarchyIndexInstance?: HierarchyIndex
@@ -2845,6 +2946,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   }
   async close(): Promise<void> {
     if (this.closed) return
+    if (this.linkedOcrTimer !== undefined) clearTimeout(this.linkedOcrTimer)
+    this.linkedOcrTimer = undefined
     await this.documentsReady
     this.closed = true
     this.retrievalIndex.close()

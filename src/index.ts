@@ -318,6 +318,16 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     timeoutMs: resolved.ocrTimeoutMs,
     maxPages: 20,
   })
+  // 外链本地文件的 OCR 也遵循设置页（ocr-settings）的实时配置，而不是只认 YAML 默认。
+  if (managementProvider !== undefined) {
+    managementProvider.ocrConfigProvider = () => {
+      const current = ocrSettings.read()
+      if (!current.enabled || current.apiKey === undefined) return undefined
+      return { enabled: true, baseUrl: current.baseUrl, apiKey: current.apiKey, model: current.model, timeoutMs: current.timeoutMs, maxPages: current.maxPages }
+    }
+    managementProvider.onDocumentsChanged = ids => hierarchyIndex?.enqueue(ids)
+  }
+
   const artifactArchiver = resolved.artifactArchiveEnabled && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
     ? new ArtifactArchiver({        root: resolved.artifactArchivePath ?? join(dirname(resolved.databasePath), 'artifacts'),
         provider,
