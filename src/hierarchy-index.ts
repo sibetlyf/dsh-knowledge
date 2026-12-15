@@ -12,7 +12,7 @@
  * 默认走无模型的确定性摘要（标题 + 正文首句），不调用 LLM；任务按版本/内容
  * 变更入队，失败按指数退避重试并持久化，Host 重启后继续。
  */
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { KnowledgeDocument } from './domain.js'
 import type { KnowledgeProvider } from './provider.js'
@@ -146,6 +146,11 @@ export class HierarchyIndex {
     } catch { return undefined }
   }
 
+  /** 知识库 L1 概览（分层上下文组装用）。 */
+  async baseOverview(baseId: string): Promise<string | undefined> {
+    try { return await readFile(join(this.baseDir(baseId), OVERVIEW_FILE), 'utf8') } catch { return undefined }
+  }
+
   async groupOverview(baseId: string, group: string): Promise<string | undefined> {
     try { return await readFile(join(this.baseDir(baseId), hierarchySegment(group), OVERVIEW_FILE), 'utf8') } catch { return undefined }
   }
@@ -252,6 +257,24 @@ export class HierarchyIndex {
       const line = abstract === undefined ? `${item.name}：${item.description.slice(0, 80)}` : `${item.name}：${abstract.split('\n').find(text => text.trim().length > 0 && !text.startsWith('# ')) ?? ''}`
       topLines.push(`- ${line.trim()}`)
     }
+    // 清理：已不存在或已清空的分组 / 知识库，删除其过期的 L0/L1 文件。
+    const expectedGroups = new Set([...groups.keys()].map(group => hierarchySegment(group)))
+    const baseEntries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of baseEntries) {
+      if (!entry.isDirectory() || expectedGroups.has(entry.name) || entry.name.startsWith('.')) continue
+      const staleDir = join(dir, entry.name)
+      await rm(join(staleDir, ABSTRACT_FILE), { force: true }).catch(() => undefined)
+      await rm(join(staleDir, OVERVIEW_FILE), { force: true }).catch(() => undefined)
+      const left = await readdir(staleDir).catch(() => [] as string[])
+      if (left.length === 0) await rmdir(staleDir).catch(() => undefined)
+    }
+    const knownBases = new Set(bases.map(item => hierarchySegment(item.id)))
+    const rootEntries = await readdir(this.root, { withFileTypes: true }).catch(() => [])
+    for (const entry of rootEntries) {
+      if (!entry.isDirectory() || knownBases.has(entry.name) || entry.name.startsWith('.')) continue
+      await rm(join(this.root, entry.name), { recursive: true, force: true }).catch(() => undefined)
+    }
+
     await this.writeIfChanged(join(this.root, ABSTRACT_FILE), `${topLines.join('\n')}\n`)
   }
 }

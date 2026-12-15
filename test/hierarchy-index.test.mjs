@@ -10,12 +10,14 @@ test('hierarchy index builds L0/L1 files and retries failed jobs', async t => {
   const root = await mkdtemp(join(tmpdir(), 'knowledge-hierarchy-'))
   const provider = new LocalKnowledgeProvider(join(root, 'knowledge.sqlite'))
   const index = new HierarchyIndex({ root, provider, debounceMs: 10 })
+  provider.hierarchyIndexInstance = index
+  provider.onDocumentsChanged = ids => index.enqueue(ids)
   t.after(async () => { await index.stop(); await provider.close(); await rm(root, { recursive: true, force: true }) })
   const base = await provider.createKnowledgeBase({
     name: '测试库', description: '验证分层索引', defaultTags: [], extractionInstructions: '', writebackPolicy: 'conservative',
   })
-  await provider.create({ knowledgeBaseId: base.id, group: '项目A', title: '部署手册', body: '# 部署手册\n\n首次部署需要先初始化数据库。\n更多内容。', type: 'procedure', tags: [], scope: { kind: 'global' }, confidence: 0.9 })
-  await provider.create({ knowledgeBaseId: base.id, group: '项目A', title: '发布清单', body: '发布前检查灰度开关。', type: 'procedure', tags: [], scope: { kind: 'global' }, confidence: 0.9 })
+  const deploy = await provider.create({ knowledgeBaseId: base.id, group: '项目A', title: '部署手册', body: '# 部署手册\n\n首次部署需要先初始化数据库。\n更多内容。', type: 'procedure', tags: [], scope: { kind: 'global' }, confidence: 0.9 })
+  const release = await provider.create({ knowledgeBaseId: base.id, group: '项目A', title: '发布清单', body: '发布前检查灰度开关。', type: 'procedure', tags: [], scope: { kind: 'global' }, confidence: 0.9 })
   await index.start()
   await index.flush()
   const baseDir = join(root, 'hierarchy', hierarchySegment(base.id))
@@ -30,6 +32,16 @@ test('hierarchy index builds L0/L1 files and retries failed jobs', async t => {
   const top = await index.topAbstract()
   assert.match(top, /测试库/)
   assert.match(await readFile(join(root, 'hierarchy', 'jobs.json'), 'utf8'), /pending/)
+  assert.match(await index.baseOverview(base.id), /部署手册/)
+
+  // 分组移动后，旧分组的 L0/L1 文件被清理，新分组生成索引。
+  await provider.assignDocumentGroup(base.id, [deploy.id, release.id], '项目B')
+  await index.flush()
+  await assert.rejects(readFile(join(groupDir, '.abstract.md')))
+  await assert.rejects(readFile(join(groupDir, '.overview.md')))
+  const movedDir = join(baseDir, hierarchySegment('项目B'))
+  assert.match(await readFile(join(movedDir, '.abstract.md'), 'utf8'), /部署手册/)
+  assert.match(await readFile(join(movedDir, '.overview.md'), 'utf8'), /发布清单/)
 
   const brokenRoot = join(root, 'broken')
   const broken = new HierarchyIndex({

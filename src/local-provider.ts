@@ -2049,6 +2049,10 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     } catch { /* index refresh must never break writes */ }
   }
 
+  async hierarchyOverview(knowledgeBaseId: string): Promise<string | undefined> {
+    return this.hierarchyIndexInstance?.baseOverview(knowledgeBaseId)
+  }
+
   async hierarchyAbstract(knowledgeBaseId: string): Promise<string | undefined> {
     return this.hierarchyIndexInstance?.baseAbstract(knowledgeBaseId)
   }

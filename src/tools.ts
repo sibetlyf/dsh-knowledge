@@ -10,6 +10,7 @@ import {
   formatKnowledgeEntry,
   formatKnowledgeBaseMatches,
   formatSearchResults,
+  assembleSearchContext,
   KnowledgeHandleCodec,
   readMountedKnowledge,
   resolveRecallMounts,
@@ -27,6 +28,7 @@ import { documentGroupTools } from './document-group-tools.js'
 import { recallIncidentTool } from './recall-incident-tool.js'
 import { usageRecorder } from './recall-usage.js'
 import { knowledgeEntry } from './tool-entry.js'
+import { RecallLedger, recallHitKey } from './recall-ledger.js'
 import { applyDocEdits, summarizeDiff } from './documents/anchored-edit.js'
 import { formatWikiHits } from './wiki/search.js'
 import { queryOfficeFile, readOfficeSchema } from './office-query.js'
@@ -34,6 +36,8 @@ import { calendarTools } from './calendar-tools.js'
 import { worklogTools } from './worklog-tools.js'
 import type { JournalRuntime } from './worklog-runtime.js'
 import { trinityTools } from './trinity/tools.js'
+
+const searchContextLedger = new RecallLedger()
 
 const textOutput = {
   schema: { type: 'string' },
@@ -370,7 +374,7 @@ function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): T
         limit: { type: 'integer', description: 'Max results for search/bases, default 8 and maximum 20.' },
         handle: { type: 'string', description: 'mode=read: exact handle returned by mode=search.' },
         offset: { type: 'integer', description: 'mode=read: character offset, default 0.' },
-        maxChars: { type: 'integer', description: 'mode=read: characters to return, default 12000 and maximum 20000.' },
+        maxChars: { type: 'integer', description: 'search: context budget in characters, default 6000; read: characters to return, default 12000; maximum 20000.' },
         expectedVersion: { type: 'integer', description: 'mode=read: version from search; mismatch is rejected.' },
       },
       required: [],
@@ -391,9 +395,19 @@ function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): T
       const mounts = args.base === undefined ? allMounts : selectMounts(allMounts, requireNonEmptyString(args.base, 'base', 200))
       if (mounts.length === 0) return 'No knowledge bases are mounted for recall in this session.'
       const hits = await searchMountedKnowledge(provider, agent, mounts, query, limit, codec, exec.signal)
-      const result = formatSearchResults(query, hits)
+      const sessionId = agent.session.id
+      const hitKeys = hits.map(hit => recallHitKey(hit))
+      const { duplicates } = searchContextLedger.partition(sessionId, hitKeys)
+      const overviews: Array<{ base: string; text: string }> = []
+      for (const mount of mounts) {
+        const overview = await provider.hierarchyOverview?.(mount.knowledgeBaseId).catch(() => undefined)
+        if (overview !== undefined && overview.trim().length > 0) overviews.push({ base: mount.base.name, text: overview })
+      }
+      const budget = optionalInteger(args.maxChars, 'maxChars', 1000, 20_000) ?? 6000
+      const built = assembleSearchContext({ query, hits, budgetChars: budget, overviews, duplicateKeys: new Set(duplicates) })
+      searchContextLedger.mark(sessionId, built.freshKeys)
       recordUsage('search', hits.map(hit => hit.entry.id))
-      return result
+      return built.text
     },
   }
 }
