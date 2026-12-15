@@ -129,3 +129,45 @@ test('provider 集成：index/log/lint 走同一份 wiki 数据', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('一键修复：自动重映射/降级死链并为孤立页建立双链', async () => {
+  const { LocalKnowledgeProvider } = await import('../lib/local-provider.js')
+  const { parseWikiDraft } = await import('../lib/wiki/compile.js')
+  const root = await mkdtemp(join(tmpdir(), 'kn-wiki-fix-'))
+  const provider = new LocalKnowledgeProvider(join(root, 'db.sqlite'))
+  try {
+    const store = provider.wikiServiceInstance().wiki
+    store.upsertPage({
+      draft: parseWikiDraft(`---
+title: 发布流程
+summary: 上线灰度发布步骤
+links: []
+---
+## 说明
+参考 [[不存在的页面]] 以及 [[灰度监控]]。[c:c1]`).draft,
+      kbId: 'default', status: 'done', issues: [], pipelineVersion: 1, promptHash: 'p',
+    })
+    store.upsertPage({
+      draft: parseWikiDraft(`---
+title: 灰度监控
+summary: 上线灰度指标告警规则
+links: []
+---
+## 指标
+错误率低于 0.1%。[c:c2]`).draft,
+      kbId: 'default', status: 'done', issues: [], pipelineVersion: 1, promptHash: 'p',
+    })
+
+    const before = provider.lintWikiPages()
+    assert.ok(before.findings.some(f => f.kind === 'dead_link'))
+
+    const fixed = await provider.repairWikiPages()
+    assert.ok(fixed.repairedPages >= 1)
+    assert.ok(fixed.fixedDeadLinks >= 1)
+    assert.ok(!fixed.report.findings.some(f => f.kind === 'dead_link'))
+    assert.ok(!fixed.report.findings.some(f => f.kind === 'orphan'))
+  } finally {
+    await provider.close()
+    await rm(root, { recursive: true, force: true, maxRetries: 5 })
+  }
+})

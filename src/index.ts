@@ -15,6 +15,7 @@ import { createOcrSettingsStore } from './ocr-settings.js'
 import { scanFolder } from './artifacts/folder-import.js'
 import { clipWebPage } from './web-clip.js'
 import { TaskStore } from './tasks.js'
+import { WikiBuildQueue } from './wiki/build-queue.js'
 import { revealLocalPath } from './reveal.js'
 import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
@@ -624,6 +625,18 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           if (dreamStore === undefined) return
           await dreamStore.recordConsolidated(items)
         },
+        onConsolidated: async ({ day, summary }) => {
+          const ov = managementProvider?.openVikingAdapter()
+          if (ov === undefined || !ov.isEnabled()) return
+          const committed = await ov.commitSessionMemory({
+            sessionId: `dream:${day}`,
+            messages: [
+              { role: 'user', content: `请沉淀 ${day} 的工作与对话每日整理摘要为长期记忆。` },
+              { role: 'assistant', content: summary.slice(0, 8000) },
+            ],
+          })
+          if (committed) runtime.logger.info(`dsh-knowledge: 已将每日整理 ${day} 提交至 OpenViking Session Commit`)
+        },
         log: message => runtime.logger.info(message),
       }, force, scope)
     } finally {
@@ -679,6 +692,102 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       }
     })
   }
+  // 记录 DSH 主会话最近使用的模型路由，供 Wiki 后台编译默认复用
+  let lastMainSessionRoute: { provider: string; model: string } | undefined
+  runtime.on('agent/turn-stopping', ({ agent }) => {
+    try {
+      const events = typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i] as { type?: string; data?: { source?: { provider?: unknown; model?: unknown } } } | undefined
+        if (ev?.type !== 'assistant/message') continue
+        const p = ev.data?.source?.provider
+        const m = ev.data?.source?.model
+        if (typeof p === 'string' && p.length > 0 && typeof m === 'string' && m.length > 0) {
+          lastMainSessionRoute = { provider: p, model: m }
+          break
+        }
+      }
+    } catch { /* ignore */ }
+  })
+  const resolveWikiDefaultRoute = async (): Promise<{ provider: string; model: string } | undefined> => {
+    const saved = rulesSettings.read()
+    const explicitWiki = saved.featureRoutes.wiki
+    if (explicitWiki && explicitWiki.provider.length > 0 && explicitWiki.model.length > 0) {
+      return explicitWiki
+    }
+    if (saved.wikiProvider.length > 0 && saved.wikiModel.length > 0) {
+      return { provider: saved.wikiProvider, model: saved.wikiModel }
+    }
+    if (lastMainSessionRoute !== undefined) return lastMainSessionRoute
+    return dreamRoute()
+  }
+
+  // OpenViking 轮次结束长期记忆自动沉淀（仅在 OPENVIKING_URL 启用时后台异步触发，100% fail-open）
+  runtime.on('agent/turn-stopping', ({ agent, turn }) => {
+    const ov = managementProvider?.openVikingAdapter()
+    if (ov === undefined || !ov.isEnabled()) return
+    try {
+      const events = typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
+      const text = collectTurnText(events, turn)
+      const userText = cleanSessionText(text.user, 4000)
+      const assistantText = cleanSessionText(text.assistant, 6000)
+      if (userText.length === 0 && assistantText.length === 0) return
+      const messages = [
+        ...(userText.length > 0 ? [{ role: 'user', content: userText }] : []),
+        ...(assistantText.length > 0 ? [{ role: 'assistant', content: assistantText }] : []),
+      ]
+      void ov.commitSessionMemory({ sessionId: String(agent.session.id), messages }).catch(() => {})
+    } catch {
+      // 忽略异常，绝不阻塞 DSH 轮次结束
+    }
+  })
+
+  // Wiki 持久化多并发编译队列（落盘防崩溃 + 默认 3 并发 + 3 次重试 + 实时同步到左侧「后台任务」面板）
+  const wikiBuildQueue = managementProvider === undefined
+    ? undefined
+    : new WikiBuildQueue({
+        ...(resolved.databasePath && resolved.databasePath !== ':memory:' ? { persistDir: dirname(resolved.databasePath) } : {}),
+        taskStore,
+        concurrency: rulesSettings.read().wikiConcurrency,
+        log: message => runtime.logger.info(message),
+        runner: async ({ item, signal, onProgress }) => {
+          onProgress(0.2, `正在调用 ${item.provider}/${item.model} 编译「${item.title}」…`)
+          const callModel = async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
+            let text = ''
+            for await (const chunk of runtime.llm.stream({
+              provider: item.provider,
+              model: item.model,
+              system: request.system,
+              messages: [{ id: randomBytes(8).toString('hex'), role: 'user', content: [{ type: 'text', text: request.user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:wiki-queue' } }],
+              maxTokens: request.maxTokens,
+              temperature: 0,
+              signal,
+            })) {
+              if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+            }
+            return text
+          }
+          const res = await managementProvider.buildWikiForEntry(
+            item.entryId,
+            {
+              callModel,
+              mode: item.mode,
+              ...(item.maxPages === undefined ? {} : { maxPages: item.maxPages }),
+              ...(item.budgetTokens === undefined ? {} : { budgetTokens: item.budgetTokens }),
+            },
+            signal,
+          )
+          onProgress(0.95, '已写入 Wiki 页面与索引')
+          return res
+        },
+      })
+  if (wikiBuildQueue !== undefined) {
+    void wikiBuildQueue.restore().then(({ restored }) => {
+      if (restored > 0) runtime.logger.info(`dsh-knowledge: 已从磁盘恢复 ${restored} 条未完成的 Wiki 编译任务`)
+    })
+    runtime.effect(() => () => wikiBuildQueue.stop(), 'dsh-knowledge.wiki-build-queue')
+  }
+
   const handleCodec = new KnowledgeHandleCodec(randomBytes(32), () => createHash('sha256').update(destination()).digest('hex'))
   const noteHandleCodec = new KnowledgeNoteHandleCodec(randomBytes(32))
   const tencentDocs = createTencentDocsBridge(runtime, provider)
@@ -942,6 +1051,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         if (managementProvider === undefined) throw connectionError(409, '当前 DSH 没有可供远程访问的本地知识库。')
         disposePublicApi = registerKnowledgeApi(httpRuntime, managementProvider, resolved.apiPrefix, {
           wikiLlm: httpRuntime.llm,
+          ...(wikiBuildQueue === undefined ? {} : { wikiBuildQueue }),
+          resolveWikiDefaultRoute,
           worklog: journalDispatch,
           worklogBrowser: journalBrowse,
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
@@ -1001,6 +1112,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         disposeManagementApi = registerKnowledgeApi(httpRuntime, managementProvider, LOCAL_MANAGEMENT_API_PREFIX, {
           authMode: 'same-origin',
           wikiLlm: httpRuntime.llm,
+          ...(wikiBuildQueue === undefined ? {} : { wikiBuildQueue }),
+          resolveWikiDefaultRoute,
           worklog: journalDispatch,
           worklogBrowser: journalBrowse,
           ...(localNoteVault?{noteWorkspace:{vault:localNoteVault}}:{}),
@@ -1175,12 +1288,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           tasks: () => taskStore.list(),
           rulesSettings: {
             read: () => rulesSettings.read(),
-            write: (patch: { rules?: string; autoIngest?: boolean }) => rulesSettings.write(patch),
+            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }) => {
+              const saved = rulesSettings.write(patch as Parameters<typeof rulesSettings.write>[0])
+              if (patch.wikiConcurrency !== undefined) wikiBuildQueue?.setConcurrency(saved.wikiConcurrency)
+              return saved
+            },
             preview: () => {
               const current = rulesSettings.read()
-              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema }
+              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, featureRoutes: current.featureRoutes }
             },
           },
+          getSessionRoute: () => lastMainSessionRoute,
           task: (id: string) => taskStore.get(id),
           webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => {
             const task = taskStore.create({ kind: 'web-clip', title: input.url })

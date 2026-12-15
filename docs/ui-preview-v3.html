@@ -1,0 +1,1289 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DSH Knowledge v3 — 融合架构 UI 交互预览</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --surface-hover: #eef2ff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --text-soft: #94a3b8;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --accent-text: #4338ca;
+      --green: #10b981;
+      --green-soft: #ecfdf5;
+      --amber: #f59e0b;
+      --amber-soft: #fffbeb;
+      --red: #ef4444;
+      --red-soft: #fef2f2;
+      --purple: #8b5cf6;
+      --sky: #0ea5e9;
+      --radius: 10px;
+      --radius-sm: 6px;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --surface-hover: #1e1b4b;
+      --border: #1f2937;
+      --border-strong: #334155;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-soft: #64748b;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.16);
+      --accent-text: #a5b4fc;
+      --green-soft: rgba(16, 185, 129, 0.14);
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --red-soft: rgba(239, 68, 68, 0.14);
+      --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font-family: var(--font); background: var(--bg); color: var(--text); font-size: 13px; overflow: hidden; }
+    button, input, select { font-family: inherit; color: inherit; }
+
+    .app-shell { display: grid; grid-template-columns: 52px 286px 1fr 296px; height: 100vh; width: 100vw; }
+
+    /* 1. 最左侧图标导航栏（贴合 llm_wiki + DSH 侧栏） */
+    .icon-rail {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 10px 0;
+      gap: 6px;
+      z-index: 10;
+    }
+    .rail-logo {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: linear-gradient(135deg, #4f46e5, #0ea5e9);
+      color: #fff; font-weight: 800; font-size: 14px;
+      display: grid; place-items: center; margin-bottom: 6px;
+      box-shadow: 0 2px 8px rgba(79, 70, 229, 0.35);
+    }
+    .rail-btn {
+      position: relative; width: 36px; height: 36px; border-radius: 8px; border: 0;
+      background: transparent; color: var(--text-muted); cursor: pointer;
+      display: grid; place-items: center; transition: all .15s;
+    }
+    .rail-btn:hover { background: var(--surface-2); color: var(--text); }
+    .rail-btn.active { background: var(--accent-soft); color: var(--accent-text); }
+    .rail-btn svg { width: 18px; height: 18px; stroke-width: 1.8; }
+    .rail-badge {
+      position: absolute; top: 2px; right: 2px;
+      min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px;
+      background: var(--text); color: var(--surface); font-size: 10px; font-weight: 700;
+      display: grid; place-items: center;
+    }
+    .rail-badge.warn { background: var(--amber); color: #111; }
+    .rail-spacer { flex: 1; }
+    .ov-dot {
+      width: 9px; height: 9px; border-radius: 50%; background: var(--green);
+      box-shadow: 0 0 0 3px var(--green-soft); margin-bottom: 4px; cursor: pointer;
+    }
+
+    /* 2. 左栏：知识层级树 + 底部常驻编译/后台队列 */
+    .left-sidebar {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .tab-strip {
+      display: grid; grid-template-columns: 1fr 1fr;
+      border-bottom: 1px solid var(--border); padding: 0 10px;
+    }
+    .tab-btn {
+      border: 0; background: transparent; padding: 11px 6px; font-weight: 600;
+      color: var(--text-muted); cursor: pointer; border-bottom: 2px solid transparent;
+    }
+    .tab-btn.active { color: var(--text); border-bottom-color: var(--accent); }
+    .kb-controls { padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px; }
+    .kb-select, .search-input {
+      width: 100%; height: 32px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); background: var(--bg);
+      padding: 0 10px; font-size: 12.5px; outline: none;
+    }
+    .kb-select:focus, .search-input:focus { border-color: var(--accent); }
+
+    .tree-scroll { flex: 1; overflow-y: auto; padding: 2px 8px 12px; }
+    .tree-group { margin-bottom: 4px; }
+    .tree-group-head {
+      width: 100%; border: 0; background: transparent; padding: 6px 8px;
+      border-radius: var(--radius-sm); cursor: pointer;
+      display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600;
+      color: var(--text);
+    }
+    .tree-group-head:hover { background: var(--surface-2); }
+    .tree-group-count { margin-left: auto; font-size: 11px; color: var(--text-muted); font-weight: 500; }
+    .tree-items { padding-left: 16px; display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
+    .tree-item {
+      border: 0; background: transparent; text-align: left; padding: 5px 8px;
+      border-radius: var(--radius-sm); cursor: pointer; font-size: 12.5px;
+      display: flex; align-items: center; gap: 6px; color: var(--text-muted);
+    }
+    .tree-item:hover { background: var(--surface-2); color: var(--text); }
+    .tree-item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+    .status-dot.done { background: var(--green); }
+    .status-dot.partial { background: var(--amber); }
+    .status-dot.needs_review { background: var(--red); }
+    .tree-divider { height: 1px; background: var(--border); margin: 8px 6px; }
+
+    /* 底部常驻「Wiki 编译与后台队列」 */
+    .queue-dock {
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      display: flex; flex-direction: column;
+      max-height: 230px;
+    }
+    .queue-dock-head {
+      padding: 8px 12px; display: flex; align-items: center; gap: 6px;
+      cursor: pointer; user-select: none; border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .queue-dock-body { overflow-y: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
+    .queue-dock.collapsed .queue-dock-body { display: none; }
+    .queue-toolbar { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding: 2px 4px; }
+    .queue-row {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .queue-row-top { display: flex; align-items: center; gap: 6px; }
+    .queue-row-title { font-size: 12px; font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .queue-row-sub { font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; }
+    .progress-bar { height: 4px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--accent); border-radius: 99px; transition: width .25s; }
+    .progress-fill.done { background: var(--green); }
+    .progress-fill.failed { background: var(--red); }
+
+    /* 3. 中央主工作区 */
+    .main-stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+    .stage-header {
+      height: 48px; padding: 0 16px; background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+    }
+    .stage-title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+    .stage-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+    .btn {
+      height: 30px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+      background: var(--surface); font-size: 12px; font-weight: 500; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 5px; transition: all .15s;
+    }
+    .btn:hover { background: var(--surface-2); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { filter: brightness(1.06); }
+    .btn.xs { height: 22px; padding: 0 7px; font-size: 11px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
+      border-radius: 99px; font-size: 11px; font-weight: 600;
+    }
+    .pill.done { background: var(--green-soft); color: var(--green); }
+    .pill.partial { background: var(--amber-soft); color: var(--amber); }
+    .pill.review { background: var(--red-soft); color: var(--red); }
+    .pill.accent { background: var(--accent-soft); color: var(--accent-text); }
+    .pill.neutral { background: var(--surface-2); color: var(--text-muted); }
+
+    .stage-body { flex: 1; overflow-y: auto; padding: 18px 22px; min-height: 0; }
+
+    /* 文档阅读器 */
+    .doc-card {
+      max-width: 820px; margin: 0 auto; background: var(--surface);
+      border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 24px 28px; box-shadow: var(--shadow);
+    }
+    .doc-meta-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+    .doc-card h1 { margin: 0 0 8px; font-size: 22px; }
+    .doc-card h2 { margin: 20px 0 8px; font-size: 15.5px; display: flex; align-items: center; gap: 6px; }
+    .doc-card p { line-height: 1.72; color: var(--text); margin: 8px 0; }
+    .wikilink {
+      border: 0; background: var(--accent-soft); color: var(--accent-text);
+      padding: 1px 6px; border-radius: 4px; font-weight: 600; cursor: pointer; font-size: 12.5px;
+    }
+    .wikilink:hover { text-decoration: underline; }
+    .cite-chip {
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text-muted);
+      padding: 0 5px; border-radius: 4px; font-family: var(--mono); font-size: 11px; cursor: pointer;
+    }
+    .cite-chip:hover { border-color: var(--accent); color: var(--accent-text); }
+    .doc-code {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 10px 12px; font-family: var(--mono); font-size: 12px; overflow-x: auto;
+    }
+
+    /* 关系图谱视图（支持滚轮缩放与鼠标拖拽） */
+    .graph-shell { display: flex; flex-direction: column; gap: 12px; height: 100%; }
+    .graph-canvas-card {
+      position: relative; flex: 1; min-height: 360px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .graph-toolbar {
+      position: absolute; top: 10px; left: 10px; right: 10px; z-index: 5;
+      display: flex; align-items: center; gap: 6px; pointer-events: none;
+    }
+    .graph-toolbar > * { pointer-events: auto; }
+    .hover-l0-toast {
+      margin-left: auto; max-width: 420px; background: var(--surface);
+      border: 1px solid var(--accent); border-radius: var(--radius-sm);
+      padding: 6px 10px; font-size: 12px; box-shadow: var(--shadow);
+    }
+    .graph-svg { width: 100%; height: 100%; cursor: grab; display: block; }
+    .graph-svg:active { cursor: grabbing; }
+    .insights-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .insight-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .insight-card h3 { margin: 0; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+    .insight-row {
+      padding: 6px 8px; border-radius: var(--radius-sm); background: var(--bg);
+      border: 1px solid transparent; cursor: pointer; font-size: 12px; line-height: 1.45;
+    }
+    .insight-row:hover { border-color: var(--accent); }
+
+    /* Lint / 审阅 / 技能与模型卡片 */
+    .panel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; max-width: 1040px; margin: 0 auto; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
+    .card h3 { margin: 0 0 10px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+    .diff-add { background: var(--green-soft); color: var(--green); padding: 3px 8px; border-radius: 4px; font-family: var(--mono); font-size: 12px; margin: 3px 0; }
+    .diff-del { background: var(--red-soft); color: var(--red); padding: 3px 8px; border-radius: 4px; font-family: var(--mono); font-size: 12px; margin: 3px 0; text-decoration: line-through; }
+
+    /* 4. 右栏：上下文与关系 Inspector */
+    .right-inspector {
+      background: var(--surface); border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; overflow-y: auto; padding: 14px; gap: 14px;
+    }
+    .insp-section { display: flex; flex-direction: column; gap: 6px; }
+    .insp-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+    .insp-box { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 9px 10px; font-size: 12px; line-height: 1.55; }
+    .link-chip-list { display: flex; flex-wrap: wrap; gap: 5px; }
+    .neighbor-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 8px; border-radius: var(--radius-sm); background: var(--bg);
+      border: 1px solid var(--border); cursor: pointer; font-size: 12px;
+    }
+    .neighbor-row:hover { border-color: var(--accent); }
+
+    /* 编辑器与分屏实时预览 */
+    .mode-switch {
+      display: inline-flex; background: var(--surface-2); padding: 2px;
+      border-radius: var(--radius-sm); border: 1px solid var(--border);
+    }
+    .mode-switch button {
+      border: 0; background: transparent; padding: 3px 9px; border-radius: 4px;
+      font-size: 11.5px; font-weight: 600; color: var(--text-muted); cursor: pointer;
+    }
+    .mode-switch button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+    .editor-shell { display: flex; flex-direction: column; height: 100%; gap: 10px; }
+    .editor-toolbar {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: 6px 10px;
+    }
+    .editor-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex: 1; min-height: 0; }
+    .editor-split.single { grid-template-columns: 1fr; }
+    .editor-textarea {
+      width: 100%; height: 100%; min-height: 420px; resize: none;
+      border: 1px solid var(--border); border-radius: var(--radius);
+      background: var(--surface); color: var(--text); padding: 16px 18px;
+      font-family: var(--mono); font-size: 12.5px; line-height: 1.7; outline: none;
+    }
+    .editor-textarea:focus { border-color: var(--accent); }
+    .editor-preview-pane {
+      overflow-y: auto; background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px 22px;
+    }
+    .history-drawer {
+      background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius-sm);
+      padding: 10px 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .history-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 4px 6px; border-radius: 4px; background: var(--bg); }
+
+    /* 多格式原文件预览器（PDF / Univer XLSX / DOCX） */
+    .file-viewer-card {
+      max-width: 920px; margin: 0 auto; background: var(--surface);
+      border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden; box-shadow: var(--shadow);
+    }
+    .file-viewer-bar {
+      display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+      background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px;
+    }
+    .pdf-page-mock {
+      margin: 18px auto; max-width: 680px; background: #fff; color: #1e293b;
+      border: 1px solid #cbd5e1; border-radius: 4px; padding: 28px 34px;
+      box-shadow: 0 4px 16px rgba(15,23,42,.08); line-height: 1.75;
+    }
+    .sheet-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .sheet-table th, .sheet-table td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+    .sheet-table th { background: var(--surface-2); font-weight: 600; }
+    .sheet-table td[contenteditable="true"]:focus { outline: 2px solid var(--accent); background: var(--accent-soft); }
+
+    /* 右键菜单 & 轻提示 */
+    .ctx-menu {
+      position: fixed; z-index: 99; min-width: 190px; background: var(--surface);
+      border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+      box-shadow: 0 10px 28px rgba(15,23,42,.18); padding: 5px; display: none;
+    }
+    .ctx-menu button {
+      width: 100%; border: 0; background: transparent; text-align: left;
+      padding: 6px 10px; border-radius: 4px; font-size: 12px; cursor: pointer;
+    }
+    .ctx-menu button:hover { background: var(--accent-soft); color: var(--accent-text); }
+    .toast-bar {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+      background: var(--text); color: var(--surface); padding: 8px 14px;
+      border-radius: 99px; font-size: 12px; font-weight: 600; z-index: 100;
+      opacity: 0; pointer-events: none; transition: opacity .2s;
+    }
+    .toast-bar.show { opacity: 1; }
+  </style>
+</head>
+<body>
+<div class="app-shell" id="app">
+  <!-- 1. 最左侧图标侧栏 -->
+  <nav class="icon-rail">
+    <div class="rail-logo" title="DSH Knowledge v3">DK</div>
+    <button class="rail-btn active" data-view="doc" title="Wiki 知识库阅读与编辑">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+    </button>
+    <button class="rail-btn" data-view="graph" title="自动关系图谱 & Louvain 社区洞察">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+    </button>
+    <button class="rail-btn" data-view="lint" title="Wiki 健康检查 Lint & 跨页去重">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span class="rail-badge warn">3</span>
+    </button>
+    <button class="rail-btn" data-view="review" title="AI 回写审核 & Wiki 待复核">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      <span class="rail-badge" id="reviewBadge">5</span>
+    </button>
+    <button class="rail-btn" data-view="skills" title="技能进化门控 & 模型 / OpenViking 状态">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+    </button>
+    <div class="rail-spacer"></div>
+    <div class="ov-dot" title="OpenViking Sidecar 已连接（L0/L1 + Dense/Sparse 混合检索已启用）" onclick="switchView('skills')"></div>
+    <button class="rail-btn" id="themeToggle" title="切换亮色 / 暗色主题（跟随 DSH 主题桥）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+    </button>
+  </nav>
+
+  <!-- 2. 左栏：知识层级树 + 底部常驻编译队列 -->
+  <aside class="left-sidebar">
+    <div class="tab-strip">
+      <button class="tab-btn active" id="tabKnowledge">知识库</button>
+      <button class="tab-btn" id="tabFiles">原始文件</button>
+    </div>
+    <div class="kb-controls">
+      <select class="kb-select" id="kbSelect">
+        <option value="all">全部知识库（3 个已挂载）</option>
+        <option value="kb-ai">AI 架构研究库</option>
+        <option value="kb-web">网页抓取（Defuddle / Chrome）</option>
+        <option value="kb-dream">每日整理（Dream）</option>
+      </select>
+      <input class="search-input" id="treeSearch" placeholder="过滤标题 / slug / #标签…" />
+    </div>
+    <div class="tree-scroll" id="treeContainer"></div>
+
+    <!-- 底部常驻：Wiki 持久化串行编译队列 & 后台任务 -->
+    <div class="queue-dock" id="queueDock">
+      <div class="queue-dock-head" id="queueToggle">
+        <span style="color:var(--green);font-weight:700;">●</span>
+        <strong style="font-size:12px;">编译与后台队列</strong>
+        <span class="pill accent" id="queueSummary" style="margin-left:auto;">1 运行中 · 2 排队</span>
+      </div>
+      <div class="queue-dock-body">
+        <div class="queue-toolbar">
+          <span id="queueSubStat">持久化 · 自动崩溃续跑</span>
+          <div style="display:flex;gap:4px;">
+            <button class="btn xs" id="queuePauseBtn">暂停</button>
+            <button class="btn xs" id="queueRetryAllBtn">重试失败</button>
+          </div>
+        </div>
+        <div id="queueList"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 3. 中央主工作区 -->
+  <main class="main-stage">
+    <header class="stage-header">
+      <div class="stage-title" id="stageTitle">OpenViking 架构解析</div>
+      <div class="stage-actions">
+        <button class="btn" onclick="switchView('graph')">关系图谱</button>
+        <button class="btn" onclick="switchView('lint')">健康检查 Lint</button>
+        <button class="btn primary" id="triggerCotBtn">+ 两阶段 CoT 编译入队</button>
+      </div>
+    </header>
+    <section class="stage-body" id="stageBody"></section>
+  </main>
+
+  <!-- 4. 右栏：上下文与关系 Inspector -->
+  <aside class="right-inspector" id="rightInspector"></aside>
+</div>
+
+<div class="ctx-menu" id="ctxMenu">
+  <button onclick="saveCurrentEdit();hideCtx()">💾 保存文档 (Ctrl+S)</button>
+  <button onclick="setDocMode('split');hideCtx()">✏️ 切换分屏实时编辑</button>
+  <button onclick="showToast('已触发 Defuddle 抓取网页并追加到当前文档');hideCtx()">🌐 抓取网页并追加…</button>
+  <button onclick="enqueueCot(pageMap().get(state.selectedSlug)?.title || '当前文档');hideCtx()">⚡ 入队两阶段 CoT 编译</button>
+  <button onclick="showToast('已在资源管理器中定位本地文件');hideCtx()">📂 在资源管理器中打开</button>
+</div>
+<div class="toast-bar" id="toastBar"></div>
+
+<script>
+const PALETTE = ['#6366f1', '#10b981', '#0ea5e9', '#f59e0b', '#ec4899', '#8b5cf6']
+
+const PAGES = [
+  {
+    slug: 'project-overview', kb: 'kb-ai', type: 'overview', title: 'Project Overview', status: 'done', community: 0,
+    l0: '融合 OpenViking 分层上下文与 LLM Wiki 自动关系图的个人/团队知识库总览。',
+    l1: '覆盖 RAGFS 虚拟文件系统、C++ 混合向量检索、两阶段 CoT 跨页 Wiki 编译、Louvain 社区发现与 DSH 五道质量门。',
+    sources: ['OpenViking-README.md', 'llm-wiki-arch.md'], tags: ['架构', '总览'],
+    citations: ['doc-ov:c1', 'doc-lw:c2'],
+    body: [
+      { h: '当前状态', t: '已完成 DSH Knowledge v3 核心引擎落地：关系图自动抽取、两阶段 CoT 编译、持久化串行队列与 OpenViking Sidecar 适配器均通过 63 项测试。核心底座见 [[openviking]] 与 [[cot-ingest]]。', c: ['doc-ov:c1'] },
+      { h: '已定决策', t: '坚持 SQLite 为唯一权威事实源，[[openviking]] 仅作为可选派生加速层（断连 100% 回退本地 FTS5）；图谱社区采用零依赖 [[louvain]] 算法。', c: ['doc-lw:c2'] },
+      { h: '未决问题', t: '千级节点下前端画布可进一步升级为 WebGL；多模态 PDF 图片 VLM Caption 管线待按需开启。', c: ['doc-lw:c2'] },
+    ],
+  },
+  {
+    slug: 'openviking', kb: 'kb-ai', type: 'entity', title: 'OpenViking', status: 'done', community: 0,
+    l0: '火山引擎开源的 AI Agent 上下文数据库（Python + Rust RAGFS + C++ 混合检索引擎）。',
+    l1: '以 viking:// 虚拟文件系统作为事实源，自底向上异步生成 L0/L1 摘要，通过 dir_index 位图预过滤实现低 Token 高精度召回。',
+    sources: ['OpenViking-README.md', 'ragfs-lib.rs'], tags: ['上下文数据库', 'OpenViking'],
+    citations: ['doc-ov:c1', 'doc-ov:c4'],
+    body: [
+      { h: '当前状态', t: '已通过 OpenVikingRetrievalAdapter 以可选 Sidecar 模式接入 DSH Knowledge，支持 [[ragfs]] 目录权限映射与 [[l0-l1-tiers]] 分层读取。', c: ['doc-ov:c1'] },
+      { h: '核心机制', t: '底层使用 [[ragfs]] 挂载多后端，检索层用 C++ Roaring Bitmap `dir_index` 做目录子树预过滤，对话结束后经 [[session-commit]] 沉淀长期记忆。', c: ['doc-ov:c4'] },
+      { h: '已定决策', t: '仅当环境变量 `OPENVIKING_URL` 配置时启用，超时或不可达时自动 fail-open 回退 FTS5。', c: ['doc-ov:c1'] },
+    ],
+  },
+  {
+    slug: 'ragfs', kb: 'kb-ai', type: 'entity', title: 'RAGFS 虚拟文件系统', status: 'done', community: 0,
+    l0: 'OpenViking 底层用 Rust 实现的可挂载虚拟文件系统，支持多后端与路径锁。',
+    l1: '通过 MountableFS 统一挂载 localfs / memfs / s3fs / queuefs，并内置隐私扫描与写入钩子。',
+    sources: ['ragfs-lib.rs'], tags: ['Rust', '存储'],
+    citations: ['doc-ov:c4'],
+    body: [
+      { h: '当前状态', t: '作为 [[openviking]] 的底层事实源，映射 `viking://resources/base-<id>` 与 `viking://user/<uid>/memories/`。', c: ['doc-ov:c4'] },
+      { h: '已定决策', t: '在 DSH 中不重复移植 Rust 源码，直接通过本地 HTTP API 复用。', c: ['doc-ov:c4'] },
+    ],
+  },
+  {
+    slug: 'l0-l1-tiers', kb: 'kb-ai', type: 'concept', title: 'L0 / L1 / L2 分层上下文', status: 'done', community: 0,
+    l0: '通过 .abstract.md (L0)、.overview.md (L1) 与原文 (L2) 阶梯装填，节省 70%-85% Token。',
+    l1: '结合 SessionRecallLedger 跨轮去重账本，最近 3 轮已完整注入的文档自动降级为轻量引用锚点。',
+    sources: ['OpenViking-README.md', 'context-budget.ts'], tags: ['Token优化', '召回'],
+    citations: ['doc-ov:c2', 'doc-dsh:c3'],
+    body: [
+      { h: '当前状态', t: '已在 `src/retrieval/context-budget.ts` 实现 `assembleTieredContext`，并与 [[openviking]] 的 `.abstract.md` / `.overview.md` 打通。', c: ['doc-dsh:c3'] },
+      { h: '已定决策', t: '悬停关系图谱节点直接展示 L0 摘要，避免点击前加载全文。', c: ['doc-ov:c2'] },
+    ],
+  },
+  {
+    slug: 'cot-ingest', kb: 'kb-ai', type: 'concept', title: '两阶段 CoT 自动 Wiki 编译', status: 'done', community: 1,
+    l0: '先做结构化分析与 Page-worthy 裁决，再批量生成页面并通过三层防线合并与五道质量门。',
+    l1: '支持推理/正文分离预算、长文档语义分块 Checkpoint、截断定向续写、0.7 缩水熔断与无损双链补全。',
+    sources: ['llm-wiki-arch.md', 'cot-ingest.ts'], tags: ['Wiki编译', 'CoT'],
+    citations: ['doc-lw:c1', 'doc-dsh:c5'],
+    body: [
+      { h: '当前状态', t: '已完成 `src/wiki/cot-ingest.ts`，所有产出页面必须通过 [[quality-gate]] 校验后落库，支持由持久化队列串行消费。', c: ['doc-dsh:c5'] },
+      { h: '已定决策', t: '合并已有页面时强制执行 0.7 长度缩水熔断，并锁定 `type / title / created` 字段；补全双链采用纯 JSON 术语替换防改写正文。', c: ['doc-lw:c1'] },
+    ],
+  },
+  {
+    slug: 'louvain', kb: 'kb-ai', type: 'concept', title: 'Louvain 社区发现与图谱洞察', status: 'done', community: 1,
+    l0: '零依赖纯 TS 实现的模块度聚类算法，自动发现知识集群、惊喜连接与知识缺口。',
+    l1: '结合 4-信号边权重模型（DirectLink×3 + SourceOverlap×4 + AdamicAdar×1.5 + TypeAffinity×1）计算社区内聚度与桥接枢纽。',
+    sources: ['llm-wiki-arch.md', 'graph.ts'], tags: ['知识图谱', '算法'],
+    citations: ['doc-lw:c3'],
+    body: [
+      { h: '当前状态', t: '已零依赖移植到 `src/wiki/graph.ts`，直接从 SQLite `wiki_pages` 毫秒级自动抽取关系图并驱动 [[cot-ingest]] 的缺口发现。', c: ['doc-lw:c3'] },
+      { h: '已定决策', t: '剔除 index/log/overview 结构页噪声，内聚度 < 0.15 的集群自动标为稀疏社区缺口。', c: ['doc-lw:c3'] },
+    ],
+  },
+  {
+    slug: 'quality-gate', kb: 'kb-ai', type: 'concept', title: 'DSH 五道 Wiki 质量门', status: 'partial', community: 1,
+    l0: '结构、chunk 引用、章节覆盖、去重与幂等五道硬校验，宁可标 partial/needs_review 也不写半成品。',
+    l1: '保留 dsh-knowledge 独有的严格溯源底线，与 LLM Wiki 的跨页演化能力深度融合。',
+    sources: ['dsh-knowledge-v2.md'], tags: ['质量门', 'DSH'],
+    citations: ['doc-dsh:c1'],
+    body: [
+      { h: '当前状态', t: '已作为 [[cot-ingest]] 的最终守门员，缺 `[c:chunk-id]` 引用自动标 `needs_review` 并推入审核弹窗。', c: ['doc-dsh:c1'] },
+      { h: '未决问题', t: '待在前端审阅视图补齐一键补引用与局部重写入口。', c: ['doc-dsh:c1'] },
+    ],
+  },
+  {
+    slug: 'session-commit', kb: 'kb-dream', type: 'query', title: 'Session Commit 长期记忆沉淀', status: 'done', community: 2,
+    l0: '在轮次结束与每日整理（Dream）后异步提交干净对话至 OpenViking 演化长期偏好。',
+    l1: '双挂钩接入 DSH `agent/turn-stopping` 与 `runDream.onConsolidated`，完全 fail-open。',
+    sources: ['dream.ts', 'OpenViking-README.md'], tags: ['长期记忆', 'Dream'],
+    citations: ['doc-dsh:c8'],
+    body: [
+      { h: '当前状态', t: '已在 `src/index.ts` 与 `src/dream.ts` 挂钩，自动过滤附件字节与工具原始输出，只提交纯文本语义。关联 [[openviking]]。', c: ['doc-dsh:c8'] },
+    ],
+  },
+  {
+    slug: 'src-openviking-paper', kb: 'kb-web', type: 'source', title: '来源：OpenViking 源码剖析', status: 'done', community: 0,
+    l0: 'volcengine/OpenViking 仓库源码分析单源摘要页（含目录与引擎表结构）。',
+    l1: '1:1 对应原始文档，原样保留核心接口签名与存储 Schema。',
+    sources: ['OpenViking-README.md'], tags: ['源码', '剪藏'],
+    citations: ['doc-ov:c1'],
+    body: [
+      { h: '核心结论', t: '涵盖 [[openviking]]、[[ragfs]] 与 [[l0-l1-tiers]] 的三层混合语言实现。', c: ['doc-ov:c1'] },
+    ],
+  },
+  {
+    slug: 'orphan-draft', kb: 'kb-web', type: 'source', title: '待整理：FlowMatching 网页剪藏', status: 'needs_review', community: 2,
+    l0: '通过 Chrome Web Clipper 剪藏的扩散模型文章，尚未与现有知识网建立双链。',
+    l1: '被图谱洞察识别为孤立节点（度=0），建议补充实体链接或触发 CoT 编译。',
+    sources: ['flowmatching.md'], tags: ['剪藏', '待整理'],
+    citations: [],
+    body: [
+      { h: '当前状态', t: '刚通过 Chrome 插件（Alt+Shift+L）走 Defuddle 抓取入库，等待编译。', c: [] },
+    ],
+  },
+]
+
+const EDGES = [
+  { source: 'project-overview', target: 'openviking', weight: 6.2 },
+  { source: 'project-overview', target: 'cot-ingest', weight: 5.8 },
+  { source: 'project-overview', target: 'louvain', weight: 4.9 },
+  { source: 'openviking', target: 'ragfs', weight: 8.4 },
+  { source: 'openviking', target: 'l0-l1-tiers', weight: 7.5 },
+  { source: 'openviking', target: 'session-commit', weight: 4.2 },
+  { source: 'openviking', target: 'src-openviking-paper', weight: 7.0 },
+  { source: 'ragfs', target: 'src-openviking-paper', weight: 5.5 },
+  { source: 'l0-l1-tiers', target: 'src-openviking-paper', weight: 4.8 },
+  { source: 'cot-ingest', target: 'quality-gate', weight: 7.8 },
+  { source: 'cot-ingest', target: 'louvain', weight: 6.1 },
+  { source: 'louvain', target: 'quality-gate', weight: 3.9 },
+]
+
+const QUEUE_ITEMS = [
+  { id: 'wb-a102', kind: 'wiki-build', title: 'flowmatching.md（两阶段 CoT）', sub: 'DeepSeek-V3 · 第 1/2 步分析中', progress: 0.58, status: 'running', retry: 0 },
+  { id: 'wb-a103', kind: 'wiki-build', title: 'FLUX-architecture.pdf', sub: '排队等待 · 串行队列', progress: 0, status: 'pending', retry: 0 },
+  { id: 'clip-91', kind: 'web-clip', title: 'Chrome 剪藏：Agno Multi-Agent', sub: 'Defuddle 抓取完成 · 已入库', progress: 1, status: 'done', retry: 0 },
+  { id: 'wb-a099', kind: 'wiki-build', title: 'legacy-report.docx', sub: '失败：模型 429 限流（已重试 3/3）', progress: 0, status: 'failed', retry: 3 },
+]
+
+const REVIEWS = [
+  { id: 'rev-1', doc: 'OpenViking 架构解析', type: 'writeback', add: '+ 支持通过 OPENVIKING_URL 按需启用 Sidecar，断连自动 fail-open 回退 FTS5', del: '- 仅支持本地 SQLite FTS5 全文检索' },
+  { id: 'rev-2', doc: '待整理：FlowMatching 网页剪藏', type: 'needs_review', add: '+ 缺少 [c:chunk-id] 引用且为孤立节点，建议执行两阶段 CoT 编译补齐实体页', del: '' },
+]
+
+const TYPE_META = [
+  { key: 'overview', label: '概览', icon: '🗂️' },
+  { key: 'entity', label: '实体', icon: '🧩' },
+  { key: 'concept', label: '概念', icon: '💡' },
+  { key: 'source', label: '来源', icon: '📖' },
+  { key: 'query', label: '查询与记忆', icon: '💬' },
+]
+
+const RAW_FILES = [
+  { id: 'f-pdf', name: 'FLUX-architecture.pdf', ext: 'pdf', size: '4.2 MB', pages: 12, ocr: '文字层完整（无需 OCR）', kb: 'AI 架构研究库' },
+  { id: 'f-xlsx', name: 'retrieval-benchmark.xlsx', ext: 'xlsx', size: '186 KB', sheets: ['评测对比', 'Token 成本'], kb: 'AI 架构研究库' },
+  { id: 'f-docx', name: 'v3-design-spec.docx', ext: 'docx', size: '640 KB', kb: 'AI 架构研究库' },
+  { id: 'f-md', name: 'OpenViking-README.md', ext: 'md', size: '24 KB', kb: '网页抓取' },
+]
+
+const state = {
+  view: 'doc',
+  docMode: 'preview', // 'preview' | 'split' | 'edit'
+  showHistory: false,
+  selectedFileId: null,
+  pdfPage: 1,
+  leftTab: 'knowledge',
+  kb: 'all',
+  search: '',
+  selectedSlug: 'openviking',
+  collapsedGroups: new Set(),
+  queueCollapsed: false,
+  queuePaused: false,
+  colorBy: 'community',
+  hoveredSlug: null,
+  highlightSlugs: new Set(),
+  pan: { x: 0, y: 0, scale: 1 },
+}
+
+// 为每篇 Wiki 初始化原始 Markdown、乐观锁版本号与版本历史
+PAGES.forEach(p => {
+  p.version = 2
+  p.rawMd = [
+    '---',
+    `type: ${p.type}`,
+    `title: ${p.title}`,
+    `sources: [${p.sources.join(', ')}]`,
+    `tags: [${p.tags.join(', ')}]`,
+    '---',
+    '',
+    ...p.body.map(s => `## ${s.h}\n${s.t}${s.c.length ? ' ' + s.c.map(c => `[c:${c}]`).join(' ') : ''}\n`),
+  ].join('\n')
+  p.revisions = [
+    { version: 2, at: '今天 16:35', kind: 'cot-merge', md: p.rawMd },
+    { version: 1, at: '昨天 22:10', kind: 'ingest', md: p.rawMd + '\n<!-- v1 初始入库快照 -->' },
+  ]
+})
+
+function showToast(msg) {
+  const el = document.getElementById('toastBar')
+  el.textContent = msg
+  el.classList.add('show')
+  clearTimeout(showToast._t)
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2200)
+}
+function hideCtx() { document.getElementById('ctxMenu').style.display = 'none' }
+
+const pageMap = () => new Map(PAGES.map(p => [p.slug, p]))
+
+function switchView(view) {
+  state.view = view
+  if (view !== 'file-preview') state.selectedFileId = null
+  document.querySelectorAll('.rail-btn[data-view]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === view)
+  })
+  renderStage()
+}
+
+function selectPage(slug) {
+  if (!pageMap().has(slug)) return
+  state.selectedSlug = slug
+  state.selectedFileId = null
+  state.showHistory = false
+  state.view = 'doc'
+  document.querySelectorAll('.rail-btn[data-view]').forEach(btn => btn.classList.toggle('active', btn.dataset.view === 'doc'))
+  renderAll()
+}
+
+function selectRawFile(id) {
+  state.selectedFileId = id
+  state.pdfPage = 1
+  state.view = 'file-preview'
+  renderTree()
+  renderStage()
+}
+
+function setDocMode(mode) {
+  state.docMode = mode
+  if (state.view !== 'doc') switchView('doc')
+  else renderStage()
+}
+
+function saveCurrentEdit() {
+  const page = pageMap().get(state.selectedSlug)
+  const ta = document.getElementById('mdEditorArea')
+  if (!page || !ta) return
+  page.rawMd = ta.value
+  page.version += 1
+  page.revisions.unshift({ version: page.version, at: '刚刚', kind: 'manual-edit', md: page.rawMd })
+  showToast(`已保存「${page.title}」（版本 v${page.version}，已通过乐观锁校验）`)
+  renderStage()
+}
+
+function rollbackRevision(ver) {
+  const page = pageMap().get(state.selectedSlug)
+  const rev = page?.revisions.find(r => r.version === ver)
+  if (!page || !rev) return
+  page.rawMd = rev.md
+  page.version += 1
+  page.revisions.unshift({ version: page.version, at: '刚刚', kind: `rollback->v${ver}`, md: page.rawMd })
+  showToast(`已回滚至 v${ver} 并生成新快照 v${page.version}`)
+  renderStage()
+}
+
+function insertEditorSnippet(snippet) {
+  const ta = document.getElementById('mdEditorArea')
+  if (!ta) return
+  const start = ta.selectionStart
+  const end = ta.selectionEnd
+  ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(end)
+  ta.focus()
+  ta.selectionStart = ta.selectionEnd = start + snippet.length
+  const pv = document.getElementById('livePreviewPane')
+  if (pv) pv.innerHTML = renderMarkdownHtml(ta.value)
+}
+
+function renderMarkdownHtml(md) {
+  const clean = String(md || '').replace(/^---\n[\s\S]*?\n---\n?/, '')
+  return clean.split('\n').map(line => {
+    if (/^##\s+/.test(line)) return `<h2>${line.replace(/^##\s+/, '')}</h2>`
+    if (/^#\s+/.test(line)) return `<h1>${line.replace(/^#\s+/, '')}</h1>`
+    if (!line.trim()) return ''
+    const html = formatRichText(line)
+      .replace(/\[c:([^\]]+)\]/g, '<button class="cite-chip" title="点击核验原文行号与版本">[c:$1]</button>')
+      .replace(/`([^`]+)`/g, '<code style="background:var(--surface-2);padding:1px 5px;border-radius:4px;font-family:var(--mono);font-size:12px;">$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    return `<p>${html}</p>`
+  }).join('')
+}
+
+function renderTree() {
+  const container = document.getElementById('treeContainer')
+  const q = state.search.trim().toLowerCase()
+  const filtered = PAGES.filter(p => {
+    if (state.kb !== 'all' && p.kb !== state.kb) return false
+    if (!q) return true
+    return p.title.toLowerCase().includes(q) || p.slug.includes(q) || p.tags.some(t => t.toLowerCase().includes(q))
+  })
+
+  if (state.leftTab === 'files') {
+    const iconOf = { pdf: '📕', xlsx: '📗', docx: '📘', md: '📝' }
+    container.innerHTML = `
+      <div class="tree-group">
+        <div class="tree-group-head">📁 documents/base-ai <span class="tree-group-count">548</span></div>
+        <div class="tree-items">
+          ${RAW_FILES.map(f => `
+            <button class="tree-item ${state.selectedFileId === f.id ? 'active' : ''}" onclick="selectRawFile('${f.id}')">
+              <span>${iconOf[f.ext] || '📄'}</span>
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${f.name}</span>
+              <span style="font-size:10.5px;opacity:.7;">${f.ext.toUpperCase()}</span>
+            </button>`).join('')}
+          <div class="tree-item" style="opacity:.6">… 渐进式加载其余 544 份原始资料</div>
+        </div>
+      </div>`
+    return
+  }
+
+  let html = ''
+  for (const meta of TYPE_META) {
+    const list = filtered.filter(p => p.type === meta.key)
+    if (list.length === 0 && q) continue
+    const collapsed = state.collapsedGroups.has(meta.key) && !q
+    html += `<div class="tree-group">
+      <button class="tree-group-head" onclick="toggleGroup('${meta.key}')">
+        <span>${collapsed ? '▸' : '▾'}</span>
+        <span>${meta.icon} ${meta.label}</span>
+        <span class="tree-group-count">${list.length}</span>
+      </button>
+      ${collapsed ? '' : `<div class="tree-items">
+        ${list.map(p => `
+          <button class="tree-item ${state.selectedSlug === p.slug ? 'active' : ''}" onclick="selectPage('${p.slug}')">
+            <span class="status-dot ${p.status}" title="状态：${p.status}"></span>
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.title}</span>
+          </button>`).join('')}
+      </div>`}
+    </div>`
+  }
+  html += `<div class="tree-divider"></div>
+    <button class="tree-group-head" onclick="setLeftTab('files')">
+      <span>▸</span><span>📚 原始资料（只读源）</span><span class="tree-group-count">548</span>
+    </button>`
+  container.innerHTML = html
+}
+
+function toggleGroup(key) {
+  if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key)
+  else state.collapsedGroups.add(key)
+  renderTree()
+}
+
+function setLeftTab(tab) {
+  state.leftTab = tab
+  document.getElementById('tabKnowledge').classList.toggle('active', tab === 'knowledge')
+  document.getElementById('tabFiles').classList.toggle('active', tab === 'files')
+  renderTree()
+}
+
+function renderQueue() {
+  const dock = document.getElementById('queueDock')
+  dock.classList.toggle('collapsed', state.queueCollapsed)
+  const running = QUEUE_ITEMS.filter(i => i.status === 'running').length
+  const pending = QUEUE_ITEMS.filter(i => i.status === 'pending').length
+  const failed = QUEUE_ITEMS.filter(i => i.status === 'failed').length
+  document.getElementById('queueSummary').textContent = state.queuePaused
+    ? '已暂停'
+    : `${running} 运行 · ${pending} 排队${failed ? ` · ${failed} 失败` : ''}`
+  document.getElementById('queuePauseBtn').textContent = state.queuePaused ? '继续' : '暂停'
+
+  document.getElementById('queueList').innerHTML = QUEUE_ITEMS.map(item => `
+    <div class="queue-row">
+      <div class="queue-row-top">
+        <span class="queue-row-title" title="${item.title}">${item.title}</span>
+        ${item.status === 'failed'
+          ? `<button class="btn xs" onclick="retryQueue('${item.id}')">重试</button>`
+          : item.status === 'running' || item.status === 'pending'
+            ? `<button class="btn xs" onclick="cancelQueue('${item.id}')">取消</button>`
+            : `<span class="pill done">完成</span>`}
+      </div>
+      <div class="progress-bar"><div class="progress-fill ${item.status}" style="width:${Math.round(item.progress * 100)}%"></div></div>
+      <div class="queue-row-sub"><span>${item.sub}</span><span>${Math.round(item.progress * 100)}%</span></div>
+    </div>`).join('')
+}
+
+function retryQueue(id) {
+  const item = QUEUE_ITEMS.find(x => x.id === id)
+  if (!item) return
+  item.status = 'running'; item.progress = 0.25; item.sub = '手动重试中…'
+  renderQueue()
+}
+
+function cancelQueue(id) {
+  const idx = QUEUE_ITEMS.findIndex(x => x.id === id)
+  if (idx >= 0) QUEUE_ITEMS.splice(idx, 1)
+  renderQueue()
+}
+
+function formatRichText(text) {
+  return text.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, slug, alias) => {
+    const p = pageMap().get(slug)
+    const label = alias || (p ? p.title : slug)
+    return `<button class="wikilink" onclick="selectPage('${slug}')">[[${label}]]</button>`
+  })
+}
+
+function renderStage() {
+  const titleEl = document.getElementById('stageTitle')
+  const bodyEl = document.getElementById('stageBody')
+  const page = pageMap().get(state.selectedSlug) || PAGES[0]
+
+  if (state.view === 'file-preview') {
+    const file = RAW_FILES.find(f => f.id === state.selectedFileId) || RAW_FILES[0]
+    titleEl.innerHTML = `<span>原始文件预览：${file.name}</span> <span class="pill accent">@open-file-viewer / Univer 桥</span> <span class="pill neutral">${file.size}</span>`
+    if (file.ext === 'pdf') {
+      bodyEl.innerHTML = `
+        <div class="file-viewer-card">
+          <div class="file-viewer-bar">
+            <strong>📕 PDF 分页预览器</strong>
+            <span class="pill done">${file.ocr}</span>
+            <button class="btn xs" onclick="state.pdfPage=Math.max(1,state.pdfPage-1);renderStage()">上一页</button>
+            <span>第 ${state.pdfPage} / ${file.pages} 页</span>
+            <button class="btn xs" onclick="state.pdfPage=Math.min(${file.pages},state.pdfPage+1);renderStage()">下一页</button>
+            <button class="btn xs primary" style="margin-left:auto;" onclick="enqueueCot('${file.name}')">编译为 Wiki</button>
+            <button class="btn xs" onclick="showToast('已在资源管理器中打开 ${file.name}')">打开原文件</button>
+          </div>
+          <div style="padding:12px;background:var(--bg);">
+            <div class="pdf-page-mock">
+              <div style="font-size:11px;color:#64748b;margin-bottom:8px;">## 第 ${state.pdfPage} 页（已按真实页码建立段落索引）</div>
+              <h2 style="margin-top:0;">FLUX / Rectified Flow Architecture (Page ${state.pdfPage})</h2>
+              <p>本文档展示了按页提取的 PDF 文本与结构化预览能力。只有文字层为空的扫描页才会进入后台 OCR 队列（混合型 PDF 不再整份重识别）。</p>
+              <p>选中正文任意段落可一键「摘录到知识库」，或在右侧栏直接触发两阶段 CoT 实体/概念抽取。</p>
+            </div>
+          </div>
+        </div>`
+    } else if (file.ext === 'xlsx') {
+      bodyEl.innerHTML = `
+        <div class="file-viewer-card">
+          <div class="file-viewer-bar">
+            <strong>📗 Univer Office 电子表格（支持单元格直接编辑）</strong>
+            <span class="pill accent">Sheet: 评测对比</span>
+            <button class="btn xs primary" style="margin-left:auto;" onclick="showToast('已通过 Univer 双向桥保存表格修改')">保存表格</button>
+            <button class="btn xs" onclick="enqueueCot('${file.name}')">编译为 Wiki</button>
+          </div>
+          <div style="padding:14px;overflow-x:auto;">
+            <table class="sheet-table">
+              <thead><tr><th>检索策略</th><th>HitRate@5</th><th>nDCG@5</th><th>Token 节省率</th><th>P95 耗时</th></tr></thead>
+              <tbody>
+                <tr><td contenteditable="true">纯 SQLite FTS5</td><td contenteditable="true">0.82</td><td contenteditable="true">0.76</td><td contenteditable="true">0%</td><td contenteditable="true">1.7 ms</td></tr>
+                <tr><td contenteditable="true">FTS5 + 4-信号图谱扩展</td><td contenteditable="true">0.91</td><td contenteditable="true">0.86</td><td contenteditable="true">18%</td><td contenteditable="true">3.4 ms</td></tr>
+                <tr><td contenteditable="true">FTS5 + OpenViking + 图谱 + L0/L1</td><td contenteditable="true">0.96</td><td contenteditable="true">0.93</td><td contenteditable="true">74%</td><td contenteditable="true">24.0 ms</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>`
+    } else {
+      bodyEl.innerHTML = `
+        <div class="file-viewer-card">
+          <div class="file-viewer-bar">
+            <strong>📘 ${file.ext.toUpperCase()} 文档预览</strong>
+            <span class="pill neutral">${file.kb}</span>
+            <button class="btn xs primary" style="margin-left:auto;" onclick="enqueueCot('${file.name}')">编译为 Wiki</button>
+            <button class="btn xs" onclick="showToast('已切换为可编辑副本')">编辑副本</button>
+          </div>
+          <div style="padding:20px 24px;line-height:1.75;">
+            <h2 style="margin-top:0;">${file.name}</h2>
+            <p>支持 DOCX / PPTX / EPUB / Markdown 的内置预览与结构化解析，解析后的 Markdown 自动进入知识库全文检索与 Wiki 编译流水线。</p>
+          </div>
+        </div>`
+    }
+    return
+  }
+
+  if (state.view === 'doc') {
+    const statusLabel = page.status === 'done' ? '五道质量门通过' : page.status === 'partial' ? '部分完成 (partial)' : '待复核 (needs_review)'
+    const statusCls = page.status === 'done' ? 'done' : page.status === 'partial' ? 'partial' : 'review'
+    titleEl.innerHTML = `<span>${page.title}</span> <span class="pill ${statusCls}">${statusLabel}</span> <span class="pill neutral">v${page.version}</span>
+      <div class="mode-switch" style="margin-left:8px;">
+        <button class="${state.docMode === 'preview' ? 'active' : ''}" onclick="setDocMode('preview')">阅读预览</button>
+        <button class="${state.docMode === 'split' ? 'active' : ''}" onclick="setDocMode('split')">分屏编辑</button>
+        <button class="${state.docMode === 'edit' ? 'active' : ''}" onclick="setDocMode('edit')">源码编辑</button>
+      </div>`
+
+    const historyHtml = state.showHistory ? `
+      <div class="history-drawer">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>版本历史（wiki_revisions · 支持一键回滚）</strong>
+          <button class="btn xs" onclick="state.showHistory=false;renderStage()">关闭</button>
+        </div>
+        ${page.revisions.map(r => `
+          <div class="history-row">
+            <span class="pill accent">v${r.version}</span>
+            <span>${r.kind}</span>
+            <span style="color:var(--text-muted);">${r.at}</span>
+            <button class="btn xs" style="margin-left:auto;" onclick="rollbackRevision(${r.version})">回滚到此版</button>
+          </div>`).join('')}
+      </div>` : ''
+
+    if (state.docMode === 'preview') {
+      bodyEl.innerHTML = `
+        <article class="doc-card">
+          ${historyHtml}
+          <h1>${page.title}</h1>
+          <div class="doc-meta-bar">
+            <span class="pill neutral">type: ${page.type}</span>
+            ${page.tags.map(t => `<span class="pill accent">#${t}</span>`).join('')}
+            ${page.sources.map(s => `<span class="pill neutral">📄 ${s}</span>`).join('')}
+            <button class="btn xs primary" style="margin-left:auto;" onclick="setDocMode('split')">✏️ 分屏编辑</button>
+            <button class="btn xs" onclick="state.showHistory=!state.showHistory;renderStage()">版本历史 (${page.revisions.length})</button>
+          </div>
+          ${renderMarkdownHtml(page.rawMd)}
+        </article>`
+      return
+    }
+
+    bodyEl.innerHTML = `
+      <div class="editor-shell">
+        ${historyHtml}
+        <div class="editor-toolbar">
+          <button class="btn xs" onclick="insertEditorSnippet('**粗体**')"><strong>B</strong></button>
+          <button class="btn xs" onclick="insertEditorSnippet('\\n## 新小节\\n')">H2</button>
+          <button class="btn xs" onclick="insertEditorSnippet('[[openviking]]')">+ [[双链]]</button>
+          <button class="btn xs" onclick="insertEditorSnippet(' [c:doc-ov:c1]')">+ [c:引用]</button>
+          <span style="font-size:11.5px;color:var(--text-muted);margin-left:6px;">乐观锁 expectedVersion = v${page.version}</span>
+          <button class="btn xs" style="margin-left:auto;" onclick="state.showHistory=!state.showHistory;renderStage()">版本历史</button>
+          <button class="btn xs primary" onclick="saveCurrentEdit()">💾 保存 (Ctrl+S)</button>
+        </div>
+        <div class="editor-split ${state.docMode === 'edit' ? 'single' : ''}">
+          <textarea id="mdEditorArea" class="editor-textarea">${page.rawMd.replace(/</g, '&lt;')}</textarea>
+          ${state.docMode === 'split' ? `<div id="livePreviewPane" class="editor-preview-pane doc-card" style="max-width:none;margin:0;box-shadow:none;">${renderMarkdownHtml(page.rawMd)}</div>` : ''}
+        </div>
+      </div>`
+
+    const ta = document.getElementById('mdEditorArea')
+    ta.addEventListener('input', () => {
+      const pv = document.getElementById('livePreviewPane')
+      if (pv) pv.innerHTML = renderMarkdownHtml(ta.value)
+    })
+    return
+  }
+
+  if (state.view === 'graph') {
+    titleEl.innerHTML = `<span>自动关系图谱 Graph View</span> <span class="pill accent">${PAGES.length} 节点 · ${EDGES.length} 边 · 3 个 Louvain 社区</span>`
+    renderGraphView(bodyEl)
+    return
+  }
+
+  if (state.view === 'lint') {
+    titleEl.innerHTML = `<span>Wiki 健康检查 Lint & 跨页重复检测</span> <span class="pill partial">发现 3 项可优化</span>`
+    bodyEl.innerHTML = `
+      <div class="panel-grid">
+        <div class="card">
+          <h3>孤立页面（Degree ≤ 1）<span class="pill review">1</span></h3>
+          <div class="insight-row" onclick="selectPage('orphan-draft')">
+            <strong>待整理：FlowMatching 网页剪藏</strong><br/>暂无出链与入链，与主知识网脱节。
+            <div style="margin-top:6px;"><button class="btn xs primary" onclick="event.stopPropagation();enqueueCot('FlowMatching 网页剪藏')">入队两阶段 CoT 编译</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>缺失 Chunk 引用（五道质量门拦截）<span class="pill partial">1</span></h3>
+          <div class="insight-row" onclick="selectPage('orphan-draft')">
+            <strong>orphan-draft</strong><br/>检测到 0 条 <code>[c:chunk-id]</code> 引用，已标为 <code>needs_review</code> 防止幻觉入库。
+          </div>
+        </div>
+        <div class="card">
+          <h3>跨页重复实体检测（Jaccard ≥ 0.65）<span class="pill done">0 冲突</span></h3>
+          <div class="insight-row">当前库内无重复实体页。删除源文件时自动触发 3 重匹配级联清理并保护多源共享实体页。</div>
+        </div>
+      </div>`
+    return
+  }
+
+  if (state.view === 'review') {
+    titleEl.innerHTML = `<span>AI 回写审核 & Wiki 待复核</span> <span class="pill accent">${REVIEWS.length} 项待处理</span>`
+    bodyEl.innerHTML = `
+      <div class="panel-grid">
+        ${REVIEWS.map(r => `
+          <div class="card">
+            <h3>${r.doc} <span class="pill ${r.type === 'writeback' ? 'accent' : 'review'}">${r.type}</span></h3>
+            ${r.del ? `<div class="diff-del">${r.del}</div>` : ''}
+            <div class="diff-add">${r.add}</div>
+            <div style="display:flex;gap:6px;margin-top:10px;">
+              <button class="btn xs primary" onclick="approveReview('${r.id}')">通过并写入</button>
+              <button class="btn xs" onclick="approveReview('${r.id}')">驳回</button>
+            </div>
+          </div>`).join('') || '<div class="card"><h3>全部审核已清空 🎉</h3></div>'}
+      </div>`
+    return
+  }
+
+  if (state.view === 'skills') {
+    titleEl.innerHTML = `<span>技能进化门控 · 模型路由 · OpenViking Sidecar</span> <span class="pill done">Sidecar 已连接</span>`
+    bodyEl.innerHTML = `
+      <div class="panel-grid">
+        <div class="card">
+          <h3>OpenViking Sidecar 状态 <span class="pill done">connected</span></h3>
+          <div class="insp-box">
+            <div><strong>服务地址：</strong><code>http://127.0.0.1:1933</code></div>
+            <div><strong>目录权限映射：</strong><code>viking://resources/base-*</code></div>
+            <div><strong>三路融合召回：</strong>FTS5 + OpenViking Dense/Sparse + 4-信号图谱（fail-open 开启）</div>
+            <div><strong>长期记忆沉淀：</strong>已挂钩 <code>agent/turn-stopping</code> 与每日整理 <code>dream</code></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>任务模型路由与能力位图 <span class="pill accent">自动降级</span></h3>
+          <div class="insp-box">
+            <div>• <strong>Wiki 编译：</strong>当前会话模型（推理/正文分离预算）</div>
+            <div>• <strong>每日整理 Dream：</strong>23:30 Asia/Shanghai 自动汇总</div>
+            <div>• <strong>能力位图 TTL：</strong>7 天（自动记录 reasoning / tools 支持度）</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>技能进化（SKILL.md 三档门控）<span class="pill done">防负迁移</span></h3>
+          <div class="insp-box">
+            <div>• <code>dsh-wiki-research</code> — <span class="pill done">active</span>（保护集零回归）</div>
+            <div>• <code>pdf-table-extract</code> — <span class="pill partial">candidate</span>（待人工复核）</div>
+          </div>
+        </div>
+      </div>`
+  }
+}
+
+function approveReview(id) {
+  const idx = REVIEWS.findIndex(r => r.id === id)
+  if (idx >= 0) REVIEWS.splice(idx, 1)
+  document.getElementById('reviewBadge').textContent = String(REVIEWS.length)
+  renderStage()
+}
+
+function renderGraphView(container) {
+  const pos = {
+    'project-overview': { x: 380, y: 190 },
+    'openviking': { x: 240, y: 145 },
+    'ragfs': { x: 120, y: 100 },
+    'l0-l1-tiers': { x: 150, y: 235 },
+    'src-openviking-paper': { x: 230, y: 290 },
+    'cot-ingest': { x: 525, y: 140 },
+    'louvain': { x: 560, y: 265 },
+    'quality-gate': { x: 660, y: 185 },
+    'session-commit': { x: 335, y: 65 },
+    'orphan-draft': { x: 670, y: 75 },
+  }
+
+  const neighbors = new Set()
+  if (state.hoveredSlug) {
+    neighbors.add(state.hoveredSlug)
+    EDGES.forEach(e => {
+      if (e.source === state.hoveredSlug) neighbors.add(e.target)
+      if (e.target === state.hoveredSlug) neighbors.add(e.source)
+    })
+  }
+
+  const hovered = state.hoveredSlug ? pageMap().get(state.hoveredSlug) : null
+  const tf = `translate(${state.pan.x} ${state.pan.y}) scale(${state.pan.scale})`
+
+  container.innerHTML = `
+    <div class="graph-shell">
+      <div class="graph-canvas-card">
+        <div class="graph-toolbar">
+          <button class="btn xs" onclick="toggleGraphColor()">着色：${state.colorBy === 'community' ? 'Louvain 社区' : '页面类型'}</button>
+          <button class="btn xs" onclick="zoomGraph(1.2)">放大 +</button>
+          <button class="btn xs" onclick="zoomGraph(0.82)">缩小 -</button>
+          <button class="btn xs" onclick="resetGraph()">重置视角</button>
+          ${state.highlightSlugs.size ? `<button class="btn xs primary" onclick="clearHighlight()">清除高亮</button>` : ''}
+          ${hovered ? `<div class="hover-l0-toast"><strong>[${hovered.type} · 社区 #${hovered.community}] ${hovered.title}</strong><br/>${hovered.l0}</div>` : `<div class="hover-l0-toast" style="border-color:var(--border);color:var(--text-muted);">滚轮缩放 · 拖拽平移 · 悬停查看 L0 摘要 · 点击打开页面</div>`}
+        </div>
+        <svg id="graphSvg" class="graph-svg" viewBox="0 0 760 360">
+          <g id="graphViewport" transform="${tf}">
+            ${EDGES.map(e => {
+              const a = pos[e.source], b = pos[e.target]
+              const hi = (state.hoveredSlug && neighbors.has(e.source) && neighbors.has(e.target))
+                || (state.highlightSlugs.size && state.highlightSlugs.has(e.source) && state.highlightSlugs.has(e.target))
+              const dim = (state.hoveredSlug || state.highlightSlugs.size) && !hi
+              const stroke = hi ? '#4f46e5' : e.weight >= 6 ? '#10b981' : '#94a3b8'
+              const sw = hi ? 2.8 : 0.9 + e.weight * 0.22
+              return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${stroke}" stroke-width="${sw.toFixed(2)}" opacity="${dim ? 0.14 : 0.78}" />`
+            }).join('')}
+            ${PAGES.map(n => {
+              const p = pos[n.slug]
+              const deg = EDGES.filter(e => e.source === n.slug || e.target === n.slug).length
+              const r = 9 + Math.sqrt(deg) * 3.8
+              const typeIdx = TYPE_META.findIndex(m => m.key === n.type)
+              const fill = PALETTE[(state.colorBy === 'community' ? n.community : Math.max(0, typeIdx)) % PALETTE.length]
+              const hi = state.selectedSlug === n.slug || state.highlightSlugs.has(n.slug)
+              const dim = (state.hoveredSlug && !neighbors.has(n.slug)) || (state.highlightSlugs.size && !state.highlightSlugs.has(n.slug))
+              return `<g class="g-node" data-slug="${n.slug}" opacity="${dim ? 0.2 : 1}" style="cursor:pointer;">
+                <circle cx="${p.x}" cy="${p.y}" r="${r.toFixed(1)}" fill="${fill}" stroke="${hi ? '#0f172a' : '#fff'}" stroke-width="${hi ? 3 : 1.8}" />
+                <text x="${p.x}" y="${(p.y + r + 14).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">${n.title.slice(0, 12)}</text>
+              </g>`
+            }).join('')}
+          </g>
+        </svg>
+      </div>
+      <div class="insights-grid">
+        <div class="insight-card">
+          <h3>Louvain 知识社区 <span class="pill accent">3</span></h3>
+          <div class="insight-row" onclick="highlightNodes(['project-overview','openviking','ragfs','l0-l1-tiers','src-openviking-paper'])">● <strong>社区 #0</strong>（5 页 · 内聚 0.70）：OpenViking、RAGFS、L0/L1 分层</div>
+          <div class="insight-row" onclick="highlightNodes(['cot-ingest','louvain','quality-gate'])">● <strong>社区 #1</strong>（3 页 · 内聚 1.00）：两阶段 CoT、Louvain、五道质量门</div>
+          <div class="insight-row" onclick="highlightNodes(['session-commit','orphan-draft'])">● <strong>社区 #2</strong>（2 页 · 稀疏）：Session Commit、待整理剪藏</div>
+        </div>
+        <div class="insight-card">
+          <h3>惊喜连接 <span class="pill done">2</span></h3>
+          <div class="insight-row" onclick="highlightNodes(['openviking','session-commit'])"><strong>OpenViking ↔ Session Commit</strong><br/>跨社区 + 跨类型（entity ↔ query）</div>
+          <div class="insight-row" onclick="highlightNodes(['project-overview','louvain'])"><strong>Project Overview ↔ Louvain</strong><br/>跨社区桥接枢纽连接</div>
+        </div>
+        <div class="insight-card">
+          <h3>知识缺口（可一键驱动研究）<span class="pill review">2</span></h3>
+          <div class="insight-row" onclick="highlightNodes(['orphan-draft'])"><strong>[孤立页] FlowMatching 网页剪藏</strong><br/>度 = 0，建议立即入队 CoT 编译接入知识网。</div>
+          <div class="insight-row" onclick="highlightNodes(['project-overview'])"><strong>[桥接节点] Project Overview</strong><br/>横跨 3 个社区，建议保持 L1 概览同步。</div>
+        </div>
+      </div>
+    </div>`
+
+  const svg = document.getElementById('graphSvg')
+  svg.querySelectorAll('.g-node').forEach(el => {
+    const slug = el.dataset.slug
+    el.addEventListener('click', () => selectPage(slug))
+    el.addEventListener('mouseenter', () => { state.hoveredSlug = slug; renderStage() })
+    el.addEventListener('mouseleave', () => { state.hoveredSlug = null; renderStage() })
+  })
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault()
+    zoomGraph(e.deltaY < 0 ? 1.12 : 0.89)
+  }, { passive: false })
+
+  let dragging = false, sx = 0, sy = 0
+  svg.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.g-node')) return
+    dragging = true; sx = e.clientX - state.pan.x; sy = e.clientY - state.pan.y
+  })
+  window.onmousemove = (e) => {
+    if (!dragging) return
+    state.pan.x = e.clientX - sx; state.pan.y = e.clientY - sy
+    const vp = document.getElementById('graphViewport')
+    if (vp) vp.setAttribute('transform', `translate(${state.pan.x} ${state.pan.y}) scale(${state.pan.scale})`)
+  }
+  window.onmouseup = () => { dragging = false }
+}
+
+function toggleGraphColor() { state.colorBy = state.colorBy === 'community' ? 'type' : 'community'; renderStage() }
+function zoomGraph(factor) { state.pan.scale = Math.max(0.45, Math.min(2.4, state.pan.scale * factor)); renderStage() }
+function resetGraph() { state.pan = { x: 0, y: 0, scale: 1 }; renderStage() }
+function highlightNodes(ids) { state.highlightSlugs = new Set(ids); renderStage() }
+function clearHighlight() { state.highlightSlugs = new Set(); renderStage() }
+
+function renderInspector() {
+  const insp = document.getElementById('rightInspector')
+  const page = pageMap().get(state.selectedSlug) || PAGES[0]
+  const neighbors = EDGES
+    .filter(e => e.source === page.slug || e.target === page.slug)
+    .map(e => ({ slug: e.source === page.slug ? e.target : e.source, weight: e.weight }))
+    .sort((a, b) => b.weight - a.weight)
+
+  insp.innerHTML = `
+    <div class="insp-section">
+      <div class="insp-title">L0 一句话摘要（OpenViking / 本地）</div>
+      <div class="insp-box">${page.l0}</div>
+    </div>
+    <div class="insp-section">
+      <div class="insp-title">L1 结构化概览</div>
+      <div class="insp-box">${page.l1}</div>
+    </div>
+    <div class="insp-section">
+      <div class="insp-title">4-信号关联邻居（${neighbors.length}）</div>
+      ${neighbors.length === 0
+        ? '<div class="insp-box" style="color:var(--amber);">孤立节点：暂无关联邻居，建议运行无损双链补全。</div>'
+        : neighbors.map(n => {
+            const target = pageMap().get(n.slug)
+            return `<div class="neighbor-row" onclick="selectPage('${n.slug}')">
+              <span>${target ? target.title : n.slug}</span>
+              <span class="pill accent">${n.weight.toFixed(1)}</span>
+            </div>`
+          }).join('')}
+    </div>
+    <div class="insp-section">
+      <div class="insp-title">来源溯源与 Chunk 引用</div>
+      <div class="insp-box">
+        <div class="link-chip-list" style="margin-bottom:6px;">
+          ${page.sources.map(s => `<span class="pill neutral">📄 ${s}</span>`).join('')}
+        </div>
+        <div class="link-chip-list">
+          ${page.citations.length ? page.citations.map(c => `<span class="cite-chip">[c:${c}]</span>`).join('') : '<span style="color:var(--red);">无 chunk 引用（质量门已标记）</span>'}
+        </div>
+      </div>
+    </div>`
+}
+
+function enqueueCot(title) {
+  QUEUE_ITEMS.unshift({
+    id: 'wb-' + Math.random().toString(36).slice(2, 6),
+    kind: 'wiki-build',
+    title: `${title}（两阶段 CoT）`,
+    sub: '已入队 · 串行等待编译',
+    progress: 0.08,
+    status: 'pending',
+    retry: 0,
+  })
+  state.queueCollapsed = false
+  renderQueue()
+}
+
+function renderAll() {
+  renderTree()
+  renderQueue()
+  renderStage()
+  renderInspector()
+}
+
+document.querySelectorAll('.rail-btn[data-view]').forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view))
+})
+document.getElementById('tabKnowledge').addEventListener('click', () => setLeftTab('knowledge'))
+document.getElementById('tabFiles').addEventListener('click', () => setLeftTab('files'))
+document.getElementById('kbSelect').addEventListener('change', (e) => { state.kb = e.target.value; renderTree() })
+document.getElementById('treeSearch').addEventListener('input', (e) => { state.search = e.target.value; renderTree() })
+document.getElementById('queueToggle').addEventListener('click', () => { state.queueCollapsed = !state.queueCollapsed; renderQueue() })
+document.getElementById('queuePauseBtn').addEventListener('click', () => { state.queuePaused = !state.queuePaused; renderQueue() })
+document.getElementById('queueRetryAllBtn').addEventListener('click', () => {
+  QUEUE_ITEMS.forEach(i => { if (i.status === 'failed') { i.status = 'pending'; i.sub = '等待重试…' } })
+  renderQueue()
+})
+document.getElementById('triggerCotBtn').addEventListener('click', () => enqueueCot('当前知识库增量文档'))
+document.getElementById('themeToggle').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? '' : 'dark'
+  document.documentElement.dataset.theme = next
+})
+document.getElementById('stageBody').addEventListener('contextmenu', (e) => {
+  if (window.getSelection()?.toString()) return
+  e.preventDefault()
+  const menu = document.getElementById('ctxMenu')
+  menu.style.left = `${Math.min(e.clientX, window.innerWidth - 210)}px`
+  menu.style.top = `${Math.min(e.clientY, window.innerHeight - 190)}px`
+  menu.style.display = 'block'
+})
+window.addEventListener('click', () => hideCtx())
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    saveCurrentEdit()
+  }
+})
+
+renderAll()
+</script>
+</body>
+</html>

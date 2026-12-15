@@ -26,7 +26,6 @@ export function trinityTools(provider: KnowledgeProvider): ToolDefinitionLike[] 
     memoryRecallTool(provider),
     memorySaveTool(provider),
     exploreStateTool(provider),
-    wikiArchiveAnswerTool(provider),
     sleepConsolidateTool(provider),
   ]
 }
@@ -217,41 +216,6 @@ function exploreStateTool(provider: KnowledgeProvider): ToolDefinitionLike {
       const sessionId = sessionIdOf(exec)
       if (!sessionId || !provider.ledger) return JSON.stringify({ activatedExperts: [], readCount: 0, reads: [] })
       return JSON.stringify(provider.ledger.snapshot(sessionId), null, 2)
-    },
-  }
-}
-
-function wikiArchiveAnswerTool(provider: KnowledgeProvider): ToolDefinitionLike {
-  return {
-    name: 'knowledge_wiki_archive_answer',
-    description: '将本轮对话中产出的高价值综合分析、对比表或结论直接归档为持久化的 Wiki 页面（支持 [[wikilink]] 双链与 #标签），让探索成果沉淀到知识库。',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        kbId: { type: 'string', description: '目标知识库 ID，省略时写入默认知识库。' },
-        title: { type: 'string', description: 'Wiki 页面标题。' },
-        summary: { type: 'string', description: '一句话摘要。' },
-        contentMd: { type: 'string', description: 'Markdown 正文，可使用 [[slug]] 关联已有 Wiki 页面。' },
-        tags: { type: 'array', items: { type: 'string' }, maxItems: 12 },
-      },
-      required: ['title', 'contentMd'],
-    },
-    output: textOutput,
-    isConcurrencySafe: () => false,
-    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
-      if (!provider.archiveWikiAnswer) return '当前存储模式不支持直接归档 Wiki。'
-      const args = asRecord(raw)
-      const sessionId = sessionIdOf(exec)
-      const saved = await provider.archiveWikiAnswer({
-        ...(typeof args.kbId === 'string' && args.kbId.trim() ? { kbId: args.kbId.trim() } : {}),
-        title: String(args.title ?? ''),
-        ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
-        contentMd: String(args.contentMd ?? ''),
-        ...(Array.isArray(args.tags) ? { tags: args.tags.map(String) } : {}),
-        ...(sessionId ? { sessionId } : {}),
-      }, exec.signal)
-      return JSON.stringify({ archived: true, ...saved })
     },
   }
 }

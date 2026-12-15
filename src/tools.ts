@@ -113,7 +113,6 @@ export function registerKnowledgeTools(
   for (const tool of calendarTools(calendar)) register(tool)
   register(wikiSearchTool(provider))
   register(wikiReadTool(provider))
-  register(wikiIndexTool(provider))
   register(docLinkTool(provider))
   register(saveMarkdownTool(provider))
   if (archive !== undefined) register(artifactArchiveTool(archive))
@@ -123,6 +122,7 @@ export function registerKnowledgeTools(
   register(docApplyEditTool(provider))
   register(wikiBuildTool(ctx, provider))
   register(wikiSaveAnswerTool(provider))
+  register(wikiGraphTool(provider))
   register(skillListTool(provider))
   register(skillHarvestTool(ctx, provider))
   register(skillFuelTool(ctx, provider))
@@ -1004,49 +1004,41 @@ function officeQueryTool(provider: KnowledgeProvider): ToolDefinitionLike {
   }
 }
 
-function wikiIndexTool(provider: KnowledgeProvider): ToolDefinitionLike {
-  return {
-    name: 'knowledge_wiki_index',
-    description: 'Read the Wiki navigation map for mounted knowledge: one line per page with slug, title and summary. Use this first to see what durable knowledge exists before searching raw documents.',
-    parameters: { type: 'object', additionalProperties: false, properties: {} },
-    output: textOutput,
-    isConcurrencySafe: () => true,
-    async execute(_raw: unknown, exec: ToolRunContextLike): Promise<string> {
-      requireAgent(exec)
-      if (provider.wikiIndexMarkdown === undefined) return 'This knowledge provider does not support a Wiki index.'
-      const markdown = provider.wikiIndexMarkdown()
-      return markdown.length > 0 ? markdown.slice(0, 6000) : 'Wiki index is empty. Build Wiki pages first.'
-    },
-  }
-}
-
 function wikiSearchTool(provider: KnowledgeProvider, name = 'wiki_search'): ToolDefinitionLike {
   return {
     name,
-    description: 'Search the knowledge-base Wiki (the structured pages compiled on ingest). This is the preferred low-token lookup for rules, architecture, procedures and prior conclusions; read a page with wiki_read.',
+    description: 'Search the knowledge-base Wiki (structured pages compiled on ingest) or read the global Wiki navigation map (mode="index"). Preferred low-token lookup for rules, architecture, procedures and prior conclusions; read a page with wiki_read.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        query: { type: 'string', description: 'Topic or question keywords.' },
+        mode: { type: 'string', enum: ['search', 'index'], description: 'search (default): keyword search; index: return the full Wiki navigation map (slug, title, summary).' },
+        query: { type: 'string', description: 'Topic or question keywords (required when mode="search").' },
         knowledgeBaseIds: { type: 'array', items: { type: 'string' }, description: 'Optional mounted knowledge-base ids to search.' },
         limit: { type: 'integer', description: 'Maximum pages, default 5, maximum 10.' },
       },
-      required: ['query'],
+      required: [],
     },
     output: textOutput,
     isConcurrencySafe: () => true,
     async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
       requireAgent(exec)
       const args = asRecord(raw)
-      const query = requireNonEmptyString(args.query, 'query', 2000)
+      const mode = args.mode === 'index' ? 'index' : 'search'
+      const rawQuery = typeof args.query === 'string' ? args.query.trim() : ''
+      if (mode === 'index' || rawQuery.length === 0) {
+        if (provider.wikiIndexMarkdown === undefined) return 'This knowledge provider does not support a Wiki index.'
+        const markdown = provider.wikiIndexMarkdown()
+        return markdown.length > 0 ? markdown.slice(0, 6000) : 'Wiki index is empty. Build Wiki pages first.'
+      }
+      const query = requireNonEmptyString(rawQuery, 'query', 2000)
       const limit = optionalInteger(args.limit, 'limit', 1, 10) ?? 5
       const kbIds = Array.isArray(args.knowledgeBaseIds)
         ? args.knowledgeBaseIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         : undefined
       if (provider.searchWiki === undefined) return 'This knowledge provider does not support Wiki search.'
       const hits = await provider.searchWiki(query, { limit, ...(kbIds === undefined ? {} : { kbIds }) }, exec.signal)
-      if (hits.length === 0) return 'No Wiki page matched. Try knowledge_base_search for raw documents.'
+      if (hits.length === 0) return 'No Wiki page matched. Try knowledge_search for raw documents.'
       return formatWikiHits(hits, 6000)
     },
   }
@@ -1212,31 +1204,42 @@ function docApplyEditTool(provider: KnowledgeProvider): ToolDefinitionLike {
 function wikiSaveAnswerTool(provider: KnowledgeProvider): ToolDefinitionLike {
   return {
     name: 'wiki_save_answer',
-    description: 'Archive a query answer as a Wiki page so valuable synthesis is not lost in chat history. Pass markdown content; the page is filed under answer-* with backlinks and a query log entry. Requires archiveWikiAnswer support.',
+    description: 'Archive a high-value query answer, comparison, or synthesis as a persistent Wiki page with [[wikilink]] backlinks and query log entry.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         title: { type: 'string', description: 'Page title (stable subject).' },
         content: { type: 'string', description: 'Markdown answer to archive; [[slug]] links become page links.' },
+        contentMd: { type: 'string', description: 'Alias of content (legacy compatibility).' },
         summary: { type: 'string', description: 'Optional one-line summary.' },
         knowledgeBaseId: { type: 'string', description: 'Target knowledge base id; defaults to the default base.' },
+        kbId: { type: 'string', description: 'Alias of knowledgeBaseId (legacy compatibility).' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
       },
+      required: ['title'],
     },
     output: textOutput,
-    async execute(raw: unknown): Promise<string> {
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
       const args = asRecord(raw)
       const title = typeof args.title === 'string' ? args.title.trim() : ''
-      const content = typeof args.content === 'string' ? args.content.trim() : ''
+      const contentRaw = typeof args.content === 'string' ? args.content : typeof args.contentMd === 'string' ? args.contentMd : ''
+      const content = contentRaw.trim()
       if (title.length === 0 || content.length === 0) throw new Error('wiki_save_answer needs title and content')
       if (provider.archiveWikiAnswer === undefined) return 'This knowledge provider does not support archiving Wiki answers.'
+      const kbIdRaw = typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim()
+        ? args.knowledgeBaseId.trim()
+        : typeof args.kbId === 'string' && args.kbId.trim()
+          ? args.kbId.trim()
+          : undefined
+      const sessionId = exec.agent?.session.id
       const result = await provider.archiveWikiAnswer({
-        ...typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? { kbId: args.knowledgeBaseId.trim() } : {},
+        ...(kbIdRaw ? { kbId: kbIdRaw } : {}),
         title, contentMd: content,
-        ...typeof args.summary === 'string' && args.summary.trim() ? { summary: args.summary.trim() } : {},
-        ...Array.isArray(args.tags) ? { tags: args.tags.filter((tag): tag is string => typeof tag === 'string') } : {},
-      })
+        ...(typeof args.summary === 'string' && args.summary.trim() ? { summary: args.summary.trim() } : {}),
+        ...(Array.isArray(args.tags) ? { tags: args.tags.filter((tag): tag is string => typeof tag === 'string') } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      }, exec.signal)
       return `Archived Wiki answer: ${result.title} ([[${result.slug}]]) in ${result.kbId}`
     },
   }
@@ -1331,4 +1334,76 @@ function resolveSessionModelRoute(agent: { session: { snapshotEvents(): readonly
     }
   }
   return undefined
+}
+
+/** 统一的 Wiki 知识图谱工具：支持单页 1-2 跳邻居探索（neighbors）与全局图谱洞察（insights）。 */
+function wikiGraphTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'wiki_graph',
+    description: 'Explore the automatically extracted Wiki knowledge graph: action="neighbors" returns 1-hop and 2-hop related pages around a slug (4-signal relevance); action="insights" surfaces Louvain communities, surprising cross-community connections, and knowledge gaps.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['neighbors', 'insights'], description: 'neighbors: explore 1-2 hop neighbors around slug; insights: global communities, surprising connections and knowledge gaps.' },
+        slug: { type: 'string', description: 'Wiki page slug to inspect (required when action="neighbors").' },
+        knowledgeBaseId: { type: 'string', description: 'Optional knowledge base id filter.' },
+        limit: { type: 'integer', description: 'Maximum neighbor count for action="neighbors", default 8, maximum 20.' },
+      },
+      required: ['action'],
+    },
+    output: textOutput,
+    isConcurrencySafe: () => true,
+    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+      requireAgent(exec)
+      const args = asRecord(raw)
+      const action = args.action === 'neighbors' ? 'neighbors' : args.action === 'insights' ? 'insights' : ''
+      const kbId = typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim().length > 0 ? args.knowledgeBaseId.trim() : undefined
+
+      if (action === 'neighbors') {
+        const slug = typeof args.slug === 'string' ? args.slug.trim() : ''
+        if (!slug) throw new Error('wiki_graph(action="neighbors") requires slug')
+        const limit = optionalInteger(args.limit, 'limit', 1, 20) ?? 8
+        if (provider.wikiGraphNeighbors === undefined) return 'This provider does not support Wiki knowledge graph queries.'
+        const res = provider.wikiGraphNeighbors(slug, kbId, limit)
+        if (!res.node) return `Wiki page not found in graph: ${slug}`
+        if (res.neighbors.length === 0) return `「${res.node.label}」（${res.node.slug}，社区 #${res.node.community}）暂无关联邻居。`
+        const lines = [
+          `节点：${res.node.label}（${res.node.slug}，类型 ${res.node.type}，社区 #${res.node.community}，度数 ${res.node.linkCount}）`,
+          '关联邻居（按 4-信号相关性排序）：',
+          ...res.neighbors.map((n) => `- ${n.slug}（${n.hop} 跳，score ${n.score.toFixed(2)}，经由 ${n.via}）`),
+        ]
+        return lines.join('\n')
+      }
+
+      if (action === 'insights') {
+        if (provider.wikiKnowledgeGraph === undefined) return 'This provider does not support Wiki knowledge graph insights.'
+        const graph = provider.wikiKnowledgeGraph(kbId)
+        const lines = [
+          `Wiki 关系图洞察：${graph.nodes.length} 节点 · ${graph.edges.length} 边 · ${graph.communities.length} 社区 · ${graph.unresolved.length} 处未解析链接`,
+        ]
+        if (graph.communities.length > 0) {
+          lines.push('', '## Louvain 知识社区')
+          for (const c of graph.communities.slice(0, 6)) {
+            lines.push(`- 社区 #${c.id}（${c.nodeCount} 页，内聚度 ${c.cohesion.toFixed(2)}，平均内部度 ${c.meanIntraDegree.toFixed(2)}）：${c.topNodes.join('、')}`)
+          }
+        }
+        if (graph.surprisingConnections.length > 0) {
+          lines.push('', '## 惊喜连接')
+          for (const s of graph.surprisingConnections) {
+            lines.push(`- ${s.source.label} ↔ ${s.target.label}（score ${s.score}：${s.reasons.join('、')}）`)
+          }
+        }
+        if (graph.knowledgeGaps.length > 0) {
+          lines.push('', '## 知识缺口（建议优先补齐或调研）')
+          for (const g of graph.knowledgeGaps) {
+            lines.push(`- [${g.type}] ${g.title}：${g.description} 建议：${g.suggestion}（研究词：${g.researchSeed.term}）`)
+          }
+        }
+        return lines.join('\n')
+      }
+
+      throw new Error('wiki_graph action must be "neighbors" or "insights"')
+    },
+  }
 }

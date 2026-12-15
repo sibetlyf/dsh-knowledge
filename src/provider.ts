@@ -138,7 +138,7 @@ export interface KnowledgeProvider {
    * 为一篇知识条目构建/更新 Wiki（可选能力）。callModel 由调用方注入，
    * 因此模型路由由上层决定（与 DSH 会话模型一致），提供者只管落库与校验。
    */
-  buildWikiForEntry?(entryId: string, options: { callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>; budgetTokens?: number; maxPages?: number }, signal?: AbortSignal): Promise<{ status: string; pages: number; tokensEst: number; reason: string }>
+  buildWikiForEntry?(entryId: string, options: { callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>; budgetTokens?: number; maxPages?: number; mode?: 'cot' | 'section' }, signal?: AbortSignal): Promise<{ status: string; pages: number; tokensEst: number; reason: string }>
   /** 技能库（可选能力） */
   listSkills?(status?: 'candidate' | 'active' | 'rejected' | 'deprecated'): Array<{ name: string; status: string; version: number; usageCount: number; modelScope: string[]; contentMd: string }>
   listSkillProposals?(name?: string, limit?: number): Array<{ hash: string; name: string; decision: string; delta: number; reason: string; createdAt: string }>
@@ -185,8 +185,15 @@ export interface KnowledgeProvider {
     docCount: number
     skillCount: number
   }>
-  /** 计算 Obsidian 风格的 Wiki 图谱（含双向链接、反链、孤立页、目录树） */
+  /** 计算 Obsidian 风格的 Wiki 图谱（含双向链接、反链、孤立页、目录树、Louvain 社区与洞察） */
   buildObsidianWikiGraph?(kbId?: string, signal?: AbortSignal): Promise<ObsidianWikiGraph>
+  /** 自动抽取 Wiki 关系图、Louvain 社区与图谱洞察 */
+  wikiKnowledgeGraph?(kbId?: string): import('./wiki/graph.js').WikiGraphSnapshot
+  /** 查询单个 Wiki 页的 1–2 跳关联邻居 */
+  wikiGraphNeighbors?(slug: string, kbId?: string, limit?: number): {
+    node?: import('./wiki/graph.js').WikiGraphNode
+    neighbors: import('./wiki/graph.js').GraphExpansionHit[]
+  }
   /** 将对话中的高价值综合回答直接归档为 Wiki 页面 */
   archiveWikiAnswer?(input: {
     kbId?: string
@@ -214,12 +221,24 @@ export interface ObsidianWikiNode {
   degree: number
   orphan: boolean
   citations: Array<Record<string, unknown>>
+  /** 自动抽取的页面类型（entity/concept/source/synthesis/...） */
+  pageType?: string
+  /** Louvain 社区编号 */
+  community?: number
+  /** 多级目录归属路径（例如 "AI-Notebook/Diffusion" 或 "知识库/概念"） */
+  folderPath?: string
 }
 
 export interface ObsidianWikiGraph {
   nodes: ObsidianWikiNode[]
-  edges: Array<{ source: string; target: string; kind: 'wikilink' | 'unresolved' }>
+  edges: Array<{ source: string; target: string; kind: 'wikilink' | 'unresolved' | 'related' | 'co_source' | 'note_ref'; weight?: number }>
   orphans: string[]
   unresolved: Array<{ source: string; target: string }>
   folders: Array<{ kbId: string; kbName: string; count: number; slugs: string[] }>
+  /** Louvain 社区发现结果 */
+  communities?: import('./wiki/graph.js').WikiCommunityInfo[]
+  /** 惊喜连接洞察 */
+  surprisingConnections?: import('./wiki/graph.js').SurprisingConnection[]
+  /** 知识缺口洞察（孤立页 / 稀疏社区 / 桥接节点） */
+  knowledgeGaps?: import('./wiki/graph.js').KnowledgeGap[]
 }

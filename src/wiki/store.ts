@@ -233,6 +233,22 @@ export class WikiStore {
     return rows.map((r) => String(r.slug ?? ''))
   }
 
+  /** 直接更新页面正文并写入 revision 历史（支持回滚，适用于一键修复与手动编辑）。 */
+  patchPageContent(slug: string, contentMd: string, changeKind = 'lint-fix'): boolean {
+    const now = this.now().toISOString()
+    const changed = this.db
+      .prepare('UPDATE wiki_pages SET content_md=?, updated_at=? WHERE slug=?')
+      .run(contentMd, now, slug)
+    if (Number(changed.changes) === 0) return false
+    const page = this.getPage(slug)
+    if (page !== undefined) this.indexPage(page.slug, page.kbId, page.title, page.summary, page.contentMd)
+    const last = this.db.prepare('SELECT MAX(version) AS v FROM wiki_revisions WHERE slug=?').get(slug) as Row | undefined
+    this.db
+      .prepare('INSERT INTO wiki_revisions (slug, version, content_md, change_kind, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(slug, Number(last?.v ?? 0) + 1, contentMd, changeKind, now)
+    return true
+  }
+
   /** 回滚到指定版本（保留历史，不回删） */
   rollback(slug: string, version: number): boolean {
     const row = this.db.prepare('SELECT content_md FROM wiki_revisions WHERE slug=? AND version=?').get(slug, version) as Row | undefined

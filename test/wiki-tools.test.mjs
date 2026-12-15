@@ -146,3 +146,33 @@ test('doc_apply_edit：锚点缺失时不写盘；版本过期则拒绝', async 
     /version|conflict|Conflict|stale|已被修改/i,
   )
 })
+
+test('合并后的 Wiki 工具：wiki_search(mode=index)、wiki_graph 及旧名向后兼容', async t => {
+  const f = await fixture(t)
+  const wikiCatalog = JSON.parse(await f.entry.execute({ action: 'list', category: 'wiki' }, f.exec))
+  const wikiNames = wikiCatalog.operations.map(item => item.name).sort()
+  assert.deepEqual(wikiNames, ['wiki_build', 'wiki_graph', 'wiki_read', 'wiki_save_answer', 'wiki_search'])
+
+  // wiki_search 支持 mode=index 返回目录
+  const indexText = await f.call('wiki_search', { mode: 'index' })
+  assert.match(indexText, /发布流程/)
+
+  // wiki_graph 支持 insights 与 neighbors
+  const insights = await f.call('wiki_graph', { action: 'insights' })
+  assert.match(insights, /Wiki 关系图洞察/)
+  const neighbors = await f.call('wiki_graph', { action: 'neighbors', slug: '发布流程' })
+  assert.match(neighbors, /发布流程/)
+
+  // 旧工具名不再出现在 list 中，但 call 仍可向后兼容转发
+  const legacyIndex = await f.call('knowledge_wiki_index', {})
+  assert.match(legacyIndex, /发布流程/)
+  const legacyInsights = await f.call('wiki_graph_insights', {})
+  assert.match(legacyInsights, /Wiki 关系图洞察/)
+  const legacyNeighbors = await f.call('wiki_graph_neighbors', { slug: '发布流程' })
+  assert.match(legacyNeighbors, /发布流程/)
+  const legacyArchive = await f.call('knowledge_wiki_archive_answer', {
+    title: '归档测试结论',
+    contentMd: '这是通过旧工具名归档的综合结论。',
+  })
+  assert.match(legacyArchive, /Archived Wiki answer/)
+})

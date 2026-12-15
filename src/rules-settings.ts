@@ -7,6 +7,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { MODEL_FEATURES, type ModelFeature, type ModelRoute } from './models/route.js'
 
 const FILE = 'rules-settings.json'
 const MAX_RULES_CHARS = 4000
@@ -31,6 +32,14 @@ export interface RulesSettings {
   autoIngest: boolean
   /** Editable Wiki schema (conventions / workflow). */
   wikiSchema: string
+  /** Optional dedicated Wiki compiler provider; empty = inherit DSH main session model. */
+  wikiProvider: string
+  /** Optional dedicated Wiki compiler model; empty = inherit DSH main session model. */
+  wikiModel: string
+  /** Concurrent Wiki build workers (1..6, default 3). */
+  wikiConcurrency: number
+  /** Per-feature model route overrides (extract / wiki / skill-propose / skill-judge / embed / rerank / image). */
+  featureRoutes: Partial<Record<ModelFeature, ModelRoute>>
 }
 
 export interface RulesSettingsStore {
@@ -38,33 +47,99 @@ export interface RulesSettingsStore {
   write(patch: Partial<RulesSettings>): RulesSettings
 }
 
+function clampConcurrency(value: unknown, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(1, Math.min(6, Math.round(n)))
+}
+
+function sanitizeFeatureRoutes(raw: unknown): Partial<Record<ModelFeature, ModelRoute>> {
+  const out: Partial<Record<ModelFeature, ModelRoute>> = {}
+  if (!raw || typeof raw !== 'object') return out
+  const record = raw as Record<string, unknown>
+  for (const feature of MODEL_FEATURES) {
+    const val = record[feature]
+    if (!val || typeof val !== 'object') continue
+    const r = val as Record<string, unknown>
+    const provider = typeof r.provider === 'string' ? r.provider.trim().slice(0, 120) : ''
+    const model = typeof r.model === 'string' ? r.model.trim().slice(0, 160) : ''
+    if (provider && model) out[feature] = { provider, model }
+  }
+  return out
+}
+
 export function createRulesSettingsStore(databasePath: string | undefined, defaults: Partial<RulesSettings> = {}): RulesSettingsStore {
-  let current: RulesSettings = { rules: (defaults.rules ?? '').trim(), autoIngest: defaults.autoIngest ?? true, wikiSchema: DEFAULT_WIKI_SCHEMA }
+  const defaultRoutes = sanitizeFeatureRoutes(defaults.featureRoutes)
+  const initWikiProvider = (defaults.wikiProvider ?? defaultRoutes.wiki?.provider ?? '').trim()
+  const initWikiModel = (defaults.wikiModel ?? defaultRoutes.wiki?.model ?? '').trim()
+  if (initWikiProvider && initWikiModel && !defaultRoutes.wiki) {
+    defaultRoutes.wiki = { provider: initWikiProvider, model: initWikiModel }
+  }
+  let current: RulesSettings = {
+    rules: (defaults.rules ?? '').trim(),
+    autoIngest: defaults.autoIngest ?? true,
+    wikiSchema: DEFAULT_WIKI_SCHEMA,
+    wikiProvider: initWikiProvider,
+    wikiModel: initWikiModel,
+    wikiConcurrency: clampConcurrency(defaults.wikiConcurrency, 3),
+    featureRoutes: defaultRoutes,
+  }
   const path = databasePath === undefined || databasePath === ':memory:' ? undefined : join(dirname(databasePath), FILE)
   if (path !== undefined) {
     try {
       const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<RulesSettings>
+      const loadedRoutes = sanitizeFeatureRoutes(raw.featureRoutes)
+      const wikiProvider = typeof raw.wikiProvider === 'string' ? raw.wikiProvider.trim().slice(0, 120) : (loadedRoutes.wiki?.provider ?? current.wikiProvider)
+      const wikiModel = typeof raw.wikiModel === 'string' ? raw.wikiModel.trim().slice(0, 160) : (loadedRoutes.wiki?.model ?? current.wikiModel)
+      if (wikiProvider && wikiModel && !loadedRoutes.wiki) {
+        loadedRoutes.wiki = { provider: wikiProvider, model: wikiModel }
+      }
       current = {
         rules: typeof raw.rules === 'string' ? raw.rules.slice(0, MAX_RULES_CHARS) : current.rules,
         autoIngest: typeof raw.autoIngest === 'boolean' ? raw.autoIngest : current.autoIngest,
         wikiSchema: typeof raw.wikiSchema === 'string' ? raw.wikiSchema.slice(0, MAX_SCHEMA_CHARS) : current.wikiSchema,
+        wikiProvider,
+        wikiModel,
+        wikiConcurrency: clampConcurrency(raw.wikiConcurrency, current.wikiConcurrency),
+        featureRoutes: loadedRoutes,
       }
     } catch {
       /* first run: keep the configured defaults */
     }
   }
   return {
-    read: () => ({ ...current }),
+    read: () => ({ ...current, featureRoutes: { ...current.featureRoutes } }),
     write(patch) {
+      let nextRoutes = patch.featureRoutes !== undefined
+        ? sanitizeFeatureRoutes(patch.featureRoutes)
+        : { ...current.featureRoutes }
+      let nextWikiProvider = typeof patch.wikiProvider === 'string' ? patch.wikiProvider.trim().slice(0, 120) : current.wikiProvider
+      let nextWikiModel = typeof patch.wikiModel === 'string' ? patch.wikiModel.trim().slice(0, 160) : current.wikiModel
+
+      if (patch.featureRoutes !== undefined && patch.wikiProvider === undefined && patch.wikiModel === undefined) {
+        nextWikiProvider = nextRoutes.wiki?.provider ?? ''
+        nextWikiModel = nextRoutes.wiki?.model ?? ''
+      } else if (patch.wikiProvider !== undefined || patch.wikiModel !== undefined) {
+        if (nextWikiProvider && nextWikiModel) {
+          nextRoutes = { ...nextRoutes, wiki: { provider: nextWikiProvider, model: nextWikiModel } }
+        } else {
+          delete nextRoutes.wiki
+        }
+      }
+
       current = {
         rules: typeof patch.rules === 'string' ? patch.rules.slice(0, MAX_RULES_CHARS) : current.rules,
         autoIngest: typeof patch.autoIngest === 'boolean' ? patch.autoIngest : current.autoIngest,
         wikiSchema: typeof patch.wikiSchema === 'string' ? patch.wikiSchema.slice(0, MAX_SCHEMA_CHARS) : current.wikiSchema,
+        wikiProvider: nextWikiProvider,
+        wikiModel: nextWikiModel,
+        wikiConcurrency: patch.wikiConcurrency === undefined ? current.wikiConcurrency : clampConcurrency(patch.wikiConcurrency, current.wikiConcurrency),
+        featureRoutes: nextRoutes,
       }
       if (path !== undefined) {
         try { writeFileSync(path, JSON.stringify(current, null, 2), { mode: 0o600 }) } catch { /* keep the in-memory value */ }
       }
-      return { ...current }
+      return { ...current, featureRoutes: { ...current.featureRoutes } }
     },
   }
 }

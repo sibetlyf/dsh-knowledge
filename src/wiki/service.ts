@@ -14,6 +14,9 @@ import { runSkillEvolution, type EvaluationResult, type SkillEvolutionResult } f
 import type { WikiPageForSkill } from '../skills/propose.js'
 import { SkillStore } from '../skills/store.js'
 import { runWikiIngest, type WikiDocSection, type WikiIngestDeps, type WikiIngestResult } from './ingest.js'
+import { runTwoStepCotWikiIngest, type CotWikiIngestDeps, type CotWikiIngestInput, type CotWikiIngestResult } from './cot-ingest.js'
+import { buildWikiKnowledgeGraph, expandWikiGraphFromSeeds, type ExternalRelationInput, type GraphExpansionHit, type WikiGraphSnapshot } from './graph.js'
+import { detectDuplicateWikiPages, planCascadeSourceDelete, type CascadeDeletePlan, type DuplicateWikiCandidate } from './maintenance.js'
 import type { WikiPageRecord } from './store.js'
 import { WikiStore } from './store.js'
 
@@ -48,6 +51,26 @@ export class WikiSkillService {
     return this.wiki.rollback(slug, version)
   }
 
+  /** 自动抽取关系图、Louvain 社区、惊喜连接与知识缺口。 */
+  buildKnowledgeGraph(kbId?: string, externalRelations?: readonly ExternalRelationInput[]): WikiGraphSnapshot {
+    const pages = kbId ? this.wiki.listPages(kbId, 1000) : this.wiki.listAllPages(2000)
+    return buildWikiKnowledgeGraph(pages, {
+      ...(externalRelations ? { externalRelations } : {}),
+    })
+  }
+
+  /** 查询单个 Wiki 页的 1–2 跳关联邻居（按 4-信号权重排序）。 */
+  getGraphNeighbors(slug: string, kbId?: string, limit = 8): {
+    node?: WikiGraphSnapshot['nodes'][number]
+    neighbors: GraphExpansionHit[]
+  } {
+    const graph = this.buildKnowledgeGraph(kbId)
+    const node = graph.nodes.find((item) => item.slug === slug)
+    if (!node) return { neighbors: [] }
+    const neighbors = expandWikiGraphFromSeeds(graph, [{ slug, score: 1 }], { limit })
+    return { node, neighbors }
+  }
+
   async ingestDocument(input: {
     kbId: string
     documentId: string
@@ -80,6 +103,28 @@ export class WikiSkillService {
       sections: input.sections,
       ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
     })
+  }
+
+  /** 两阶段 CoT 跨页 Wiki 抽取与生成（长文档断点续传 + 三层防线合并 + 无损双链 + 五道质量门）。 */
+  async ingestDocumentCot(
+    input: CotWikiIngestInput,
+    deps: Omit<CotWikiIngestDeps, 'store'>,
+  ): Promise<CotWikiIngestResult> {
+    return runTwoStepCotWikiIngest({ ...deps, store: this.wiki }, input)
+  }
+
+  /** 3 重匹配级联删除规划（保护多源共享实体页）。 */
+  planCascadeDelete(
+    target: { kbId?: string; sourceFileName?: string; documentId?: string; sourceSummarySlug?: string },
+  ): CascadeDeletePlan {
+    const pages = target.kbId ? this.wiki.listPages(target.kbId, 1000) : this.wiki.listAllPages(2000)
+    return planCascadeSourceDelete(pages, target)
+  }
+
+  /** 检测跨页重复实体/概念。 */
+  detectDuplicates(kbId?: string, threshold = 0.65): DuplicateWikiCandidate[] {
+    const pages = kbId ? this.wiki.listPages(kbId, 1000) : this.wiki.listAllPages(2000)
+    return detectDuplicateWikiPages(pages, threshold)
   }
 
   // ── 技能 ─────────────────────────────────────────────

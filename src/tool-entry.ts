@@ -23,6 +23,24 @@ export function operationCategory(name: string): string {
   return 'other'
 }
 
+/** 已合并旧工具名的向后兼容映射（不出现在 action=list 中，但旧调用方仍可无感调用）。 */
+const LEGACY_OPERATION_ALIASES: Readonly<Record<string, { target: string; patch?: Record<string, unknown> }>> = {
+  knowledge_wiki_archive_answer: { target: 'wiki_save_answer' },
+  knowledge_wiki_index: { target: 'wiki_search', patch: { mode: 'index' } },
+  wiki_graph_neighbors: { target: 'wiki_graph', patch: { action: 'neighbors' } },
+  wiki_graph_insights: { target: 'wiki_graph', patch: { action: 'insights' } },
+}
+
+function resolveOperation(operations: ReadonlyMap<string, ToolDefinitionLike>, name: string | undefined): { operation: ToolDefinitionLike; patch?: Record<string, unknown> } | undefined {
+  if (!name) return undefined
+  const direct = operations.get(name)
+  if (direct) return { operation: direct }
+  const alias = LEGACY_OPERATION_ALIASES[name]
+  if (!alias) return undefined
+  const target = operations.get(alias.target)
+  return target ? { operation: target, ...(alias.patch ? { patch: alias.patch } : {}) } : undefined
+}
+
 export function knowledgeEntry(definitions: ReadonlyMap<string, ToolDefinitionLike>): ToolDefinitionLike {
   const operations = new Map(definitions)
   // Compile once, without coercion/default insertion or stripping extra fields.
@@ -92,10 +110,11 @@ export function knowledgeEntry(definitions: ReadonlyMap<string, ToolDefinitionLi
         if (grouped.length === 0) throw new Error(`Unknown knowledge category: ${category}; use the names from action=list`)
         return JSON.stringify({ category, operations: summary(grouped), next: 'describe one operation, then call it. Availability is not authorization; scope and permissions are checked at execution.' })
       }
-      const operation = args.tool && operations.get(args.tool)
-      if (!operation) throw new Error('Unknown knowledge operation; use action=list first')
+      const resolved = resolveOperation(operations, args.tool)
+      if (!resolved) throw new Error('Unknown knowledge operation; use action=list first')
+      const { operation, patch } = resolved
       if (args.action === 'describe') return JSON.stringify({ name: operation.name, description: operation.description, parameters: operation.parameters })
-      const input = args.arguments ?? {}
+      const input = patch ? { ...patch, ...(args.arguments ?? {}) } : (args.arguments ?? {})
       const validate = validators.get(operation.name)!
       if (!validate(input)) throw new Error(`${operation.name}: ${validator.errorsText(validate.errors)}`)
       // Same agent, cancellation and original business implementation: mounts,

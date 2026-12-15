@@ -8,11 +8,20 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { LocalKnowledgeProvider } from '../local-provider.js'
+import type { ModelFeature, ModelRoute } from '../models/route.js'
 import type { LlmLike } from '../runtime.js'
+import type { WikiBuildQueue } from './build-queue.js'
 
 export interface WikiHttpDeps {
   provider: LocalKnowledgeProvider
   llm: LlmLike
+  buildQueue?: WikiBuildQueue
+  /** 默认模型路由解析器（由 DSH index 注入：优先主会话当前模型，其次 DSH 默认可用模型） */
+  resolveDefaultRoute?: () => Promise<{ provider: string; model: string } | undefined>
+  /** 读取已保存的 7 项任务级模型路由覆盖（来自 rules-settings.json） */
+  getFeatureRoutes?: () => Partial<Record<ModelFeature, ModelRoute>>
+  /** 读取当前 DSH 主会话最近使用模型 */
+  getSessionRoute?: () => ModelRoute | undefined
 }
 
 export interface WikiHttpResult {
@@ -42,6 +51,12 @@ async function resolveBuildRoute(
       return { provider: base.writebackProvider, model: base.writebackModel }
     }
   }
+  if (deps.resolveDefaultRoute !== undefined) {
+    const fallback = await deps.resolveDefaultRoute().catch(() => undefined)
+    if (fallback !== undefined && fallback.provider.length > 0 && fallback.model.length > 0) {
+      return fallback
+    }
+  }
   return undefined
 }
 
@@ -68,6 +83,76 @@ export async function handleWikiHttp(
     const report = deps.provider.lintWikiPages()
     deps.provider.appendWikiLog('lint', report.summary, '')
     return ok(report)
+  }
+
+  if (method === 'POST' && resource === 'lint' && segments[2] === 'fix' && segments.length === 3) {
+    const input = await body()
+    const slug = typeof input.slug === 'string' && input.slug.trim().length > 0 ? input.slug.trim() : undefined
+    const repaired = await deps.provider.repairWikiPages(slug ? { targetSlug: slug } : {})
+    return ok(repaired)
+  }
+
+  if (method === 'GET' && resource === 'graph' && segments.length === 2) {
+    const knowledgeBaseId = query.get('knowledgeBaseId') ?? undefined
+    const graph = deps.provider.wikiKnowledgeGraph(knowledgeBaseId)
+    return ok(graph)
+  }
+
+  if (method === 'GET' && resource === 'insights' && segments.length === 2) {
+    const knowledgeBaseId = query.get('knowledgeBaseId') ?? undefined
+    const graph = deps.provider.wikiKnowledgeGraph(knowledgeBaseId)
+    return ok({
+      nodeCount: graph.nodes.length,
+      edgeCount: graph.edges.length,
+      communities: graph.communities,
+      surprisingConnections: graph.surprisingConnections,
+      knowledgeGaps: graph.knowledgeGaps,
+      unresolvedCount: graph.unresolved.length,
+    })
+  }
+
+  if (method === 'GET' && resource === 'models' && segments.length === 2) {
+    const featureRoutes = deps.getFeatureRoutes?.() ?? {}
+    const sessionRoute = deps.getSessionRoute?.()
+    const defaultRoute = deps.resolveDefaultRoute ? await deps.resolveDefaultRoute().catch(() => undefined) : undefined
+    return ok(deps.provider.wikiModelOverview({
+      featureRoutes,
+      ...(sessionRoute === undefined ? {} : { sessionRoute }),
+      ...(defaultRoute === undefined ? {} : { defaultRoute }),
+    }))
+  }
+
+  if (method === 'GET' && resource === 'available-models' && segments.length === 2) {
+    const items: Array<{ provider: string; model: string }> = []
+    try {
+      const providers = deps.llm.listProviders?.() ?? []
+      for (const p of providers) {
+        const models = (await deps.llm.listModels?.(p.id).catch(() => [])) ?? []
+        for (const m of models) {
+          if (m?.id) items.push({ provider: p.id, model: m.id })
+        }
+      }
+    } catch { /* ignore */ }
+    const defaultRoute = deps.resolveDefaultRoute ? await deps.resolveDefaultRoute().catch(() => undefined) : undefined
+    return ok({ models: items, defaultRoute: defaultRoute ?? null })
+  }
+
+  if (method === 'GET' && resource === 'openviking' && segments[2] === 'health' && segments.length === 3) {
+    const status = await deps.provider.openVikingAdapter().health(signal)
+    return ok(status)
+  }
+
+  if (method === 'GET' && resource === 'queue' && segments.length === 2) {
+    if (!deps.buildQueue) return ok({ stats: { pending: 0, running: 0, done: 0, failed: 0, cancelled: 0, paused: false }, items: [] })
+    return ok({ stats: deps.buildQueue.stats(), items: deps.buildQueue.list() })
+  }
+
+  if (method === 'POST' && resource === 'queue' && segments.length === 4 && (segments[3] === 'cancel' || segments[3] === 'retry')) {
+    if (!deps.buildQueue) return bad(501, 'Wiki 编译队列未启用')
+    const taskId = segments[2] as string
+    const okFlag = segments[3] === 'cancel' ? deps.buildQueue.cancel(taskId) : deps.buildQueue.retry(taskId)
+    if (!okFlag) return bad(404, `队列任务 ${taskId} 不存在或当前状态不支持 ${segments[3]}`)
+    return ok({ ok: true, id: taskId, action: segments[3], stats: deps.buildQueue.stats() })
   }
   if (method === 'GET' && resource === 'pages' && segments.length === 2) {
     const knowledgeBaseId = query.get('knowledgeBaseId') ?? undefined
@@ -119,13 +204,54 @@ export async function handleWikiHttp(
 
     const maxPages = typeof input.maxPages === 'number' ? input.maxPages : undefined
     const budgetTokens = typeof input.budgetTokens === 'number' ? input.budgetTokens : undefined
+    const preferQueue = deps.buildQueue !== undefined && (input.async === true || (id === undefined && input.sync !== true))
+    const mode: 'cot' | 'section' = input.mode === 'cot'
+      ? 'cot'
+      : input.mode === 'section'
+        ? 'section'
+        : preferQueue
+          ? 'cot'
+          : 'section'
+
+    if (preferQueue && deps.buildQueue !== undefined) {
+      if (id !== undefined) {
+        const target = entry ?? await deps.provider.get(id)
+        if (!target) return bad(404, `文档 ${id} 不存在`)
+        const queued = deps.buildQueue.enqueue({
+          entryId: target.id,
+          kbId: target.knowledgeBaseId,
+          title: target.title,
+          provider: route.provider,
+          model: route.model,
+          mode,
+          ...(maxPages === undefined ? {} : { maxPages }),
+          ...(budgetTokens === undefined ? {} : { budgetTokens }),
+        })
+        return ok({ status: 'queued', queued: 1, tasks: [queued], provider: route.provider, model: route.model })
+      }
+      if (kbId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
+      const entries = await deps.provider.list({ knowledgeBaseId: kbId, status: 'active', limit: 50 })
+      if (entries.items.length === 0) return bad(404, `知识库 ${kbId} 没有可编译的文档`)
+      const tasks = entries.items.map((item) => deps.buildQueue!.enqueue({
+        entryId: item.id,
+        kbId: item.knowledgeBaseId,
+        title: item.title,
+        provider: route.provider,
+        model: route.model,
+        mode,
+        ...(maxPages === undefined ? {} : { maxPages }),
+        ...(budgetTokens === undefined ? {} : { budgetTokens }),
+      }))
+      return ok({ status: 'queued', queued: tasks.length, tasks, provider: route.provider, model: route.model })
+    }
+
     if (id === undefined) {
       if (kbId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
       const entries = await deps.provider.list({ knowledgeBaseId: kbId, status: 'active', limit: 20 })
       if (entries.items.length === 0) return bad(404, `知识库 ${kbId} 没有可编译的文档`)
       const runs = []
       for (const item of entries.items) {
-        const result = await deps.provider.buildWikiForEntry(item.id, { callModel, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
+        const result = await deps.provider.buildWikiForEntry(item.id, { callModel, mode, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
         runs.push({ id: item.id, title: item.title, ...result })
       }
       return ok({
@@ -137,7 +263,7 @@ export async function handleWikiHttp(
         model: route.model,
       })
     }
-    const result = await deps.provider.buildWikiForEntry(id, { callModel, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
+    const result = await deps.provider.buildWikiForEntry(id, { callModel, mode, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
     return ok({ ...result, provider: route.provider, model: route.model })
   }
 

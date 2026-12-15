@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { KnowledgeDocument } from './domain.js'
 import type { KnowledgeProvider } from './provider.js'
+import type { OpenVikingRetrievalAdapter } from './retrieval/openviking-adapter.js'
 
 export const HIERARCHY_DIR = 'hierarchy'
 export const ABSTRACT_FILE = '.abstract.md'
@@ -68,6 +69,8 @@ export class HierarchyIndex {
     debounceMs?: number
     /** 可选的语义摘要（由 DSH 原生 LLM 路由提供）；失败或未提供时回退到确定性摘要。 */
     summarize?: (input: { kind: 'abstract' | 'overview'; title: string; lines: string[] }) => Promise<string | undefined>
+    /** 可选 OpenViking Sidecar 适配器：开启后优先读取其自底向上 L0/L1，失败自动回退本地。 */
+    openViking?: OpenVikingRetrievalAdapter
   }) {}
 
   private get root(): string { return join(this.options.root, HIERARCHY_DIR) }
@@ -180,16 +183,24 @@ export class HierarchyIndex {
     return this.state
   }
 
-  /** 知识库 L0 摘要（system prompt 注入用）。 */
+  /** 知识库 L0 摘要（system prompt 注入用；优先读取 OpenViking，未开启或失败自动回退本地）。 */
   async baseAbstract(baseId: string): Promise<string | undefined> {
+    if (this.options.openViking?.isEnabled()) {
+      const remote = await this.options.openViking.readHierarchySummary(baseId, 'abstract')
+      if (remote) return remote
+    }
     try {
       const text = (await readFile(join(this.baseDir(baseId), ABSTRACT_FILE), 'utf8')).trim()
       return text.length === 0 ? undefined : text
     } catch { return undefined }
   }
 
-  /** 知识库 L1 概览（分层上下文组装用）。 */
+  /** 知识库 L1 概览（分层上下文组装用；优先读取 OpenViking，未开启或失败自动回退本地）。 */
   async baseOverview(baseId: string): Promise<string | undefined> {
+    if (this.options.openViking?.isEnabled()) {
+      const remote = await this.options.openViking.readHierarchySummary(baseId, 'overview')
+      if (remote) return remote
+    }
     try { return await readFile(join(this.baseDir(baseId), OVERVIEW_FILE), 'utf8') } catch { return undefined }
   }
 

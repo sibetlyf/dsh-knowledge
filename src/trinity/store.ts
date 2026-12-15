@@ -453,32 +453,28 @@ export class TrinityStore {
     return frozen
   }
 
-  /** 构建确定性排序、无时间戳、无动态计数的 L0 场景路由表 */
+  /** 构建极简确定性、无时间戳的 L0 导航提示（几十字符工具说明 + 全部知识库一行 L0） */
   renderDeterministicL0(baseCatalogText: string): string {
     const scenes = this.listScenes({ includeDormant: false })
       .sort((a, b) => a.id.localeCompare(b.id))
       .slice(0, MAX_ACTIVE_SCENES)
-    const globalConstraints = this.listMemories({ sceneId: 'scene:general', kind: 'constraint', limit: 3 })
-      .concat(this.listMemories({ sceneId: 'scene:general', kind: 'profile', limit: 2 }))
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .slice(0, 4)
 
-    const lines: string[] = ['## DSH Knowledge · L0 场景路由（本会话冻结快照，零缓存扰动）']
+    const globalConstraints = this.listMemories({ sceneId: 'scene:general', kind: 'constraint', limit: 3 })
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .slice(0, 3)
+
+    const lines: string[] = [
+      '## 知识库（L0）',
+      '查知识调用 `knowledge` 工具：优先 `wiki_search`（`mode="index"` 看目录或关键词查）→ `wiki_read` / `wiki_graph`，需原文再 `knowledge_search` / `doc_read`；高价值结论可用 `wiki_save_answer` 沉淀。',
+    ]
     if (globalConstraints.length > 0) {
-      lines.push('### 全局底座')
-      for (const m of globalConstraints) lines.push(`- [${m.kind}] ${m.summary}`)
+      lines.push(`全局约束：${globalConstraints.map(m => m.summary).join('；')}`)
     }
-    lines.push('### 场景 → 专家路由表（按需调 `knowledge_activate_expert` 激活专家包）')
-    for (const s of scenes) {
-      lines.push(`- \`${s.id}\` -> \`${s.expertId}\` (${s.name})：${s.triggerSummary}`)
-    }
-    lines.push(
-      '### 渐进式探索守则',
-      '- 先场景后专家，查资料优先走 `knowledge_wiki_search` / `knowledge_wiki_read`，仅在需原文或表格聚合时回源；',
-      '- 若工具返回 `alreadyRead: true`，直接复用已有结论，避免反复查同一文件。',
-    )
     if (baseCatalogText.trim().length > 0) {
-      lines.push('', baseCatalogText.trim())
+      lines.push(baseCatalogText.trim())
+    }
+    if (scenes.length > 0) {
+      lines.push(`场景专家：${scenes.map(s => `${s.name}(${s.id})`).join('、')}（按需调 \`knowledge_activate_expert\`）。`)
     }
     return lines.join('\n')
   }

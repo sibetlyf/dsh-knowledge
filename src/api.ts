@@ -8,6 +8,7 @@ import { renderOfficePdf } from './office-render.js'
 import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
+import type { WikiBuildQueue } from './wiki/build-queue.js'
 import { handleSkillsHttp } from './skills/http.js'
 import { handleDocsHttp } from './documents/http.js'
 import { handleTrinityHttp } from './trinity/http.js'
@@ -57,6 +58,10 @@ export interface KnowledgeApiOptions {
   authMode?: 'bearer' | 'same-origin'
   /** Wiki 编译需要模型：由 index 注入 ctx.llm（HTTP 请求里没有会话上下文） */
   wikiLlm?: RuntimeContextLike['llm']
+  /** 持久化串行 Wiki 编译队列（崩溃续跑 + 3 次重试 + 同步到后台任务面板） */
+  wikiBuildQueue?: WikiBuildQueue
+  /** 默认 Wiki 模型路由解析（默认与 DSH 主会话配置一致） */
+  resolveWikiDefaultRoute?: () => Promise<{ provider: string; model: string } | undefined>
   /** 制品根目录（预览用，只读） */
   artifactsRoot?: string
   ocrSettings?: { read(): Record<string, unknown>; write(patch: Record<string, unknown>): Promise<Record<string, unknown>> }
@@ -80,9 +85,9 @@ export interface KnowledgeApiOptions {
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
   rulesSettings?: {
-    read(): { rules: string; autoIngest: boolean; wikiSchema: string }
-    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string }): { rules: string; autoIngest: boolean; wikiSchema: string }
-    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string }
+    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }
+    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }
+    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }> }
   }
   task?: (id: string) => unknown
   officePreviewDir?: string
@@ -101,6 +106,7 @@ export interface KnowledgeApiOptions {
     push(message?: string): Promise<unknown>
     pull(): Promise<unknown>
   }
+  getSessionRoute?: () => { provider: string; model: string } | undefined
 }
 
 export function registerKnowledgeApi(
@@ -714,7 +720,14 @@ async function dispatch(
     const isRead = method === 'GET'
     requirePermission(actor.permissions, isRead ? 'read' : 'write')
     const result = await handleWikiHttp(
-      { provider, llm: options.wikiLlm! },
+      {
+        provider,
+        llm: options.wikiLlm!,
+        ...(options.wikiBuildQueue === undefined ? {} : { buildQueue: options.wikiBuildQueue }),
+        ...(options.resolveWikiDefaultRoute === undefined ? {} : { resolveDefaultRoute: options.resolveWikiDefaultRoute }),
+        ...(options.rulesSettings === undefined ? {} : { getFeatureRoutes: () => (options.rulesSettings?.read().featureRoutes ?? {}) }),
+        ...(options.getSessionRoute === undefined ? {} : { getSessionRoute: options.getSessionRoute }),
+      },
       method,
       segments,
       url.searchParams,
@@ -1360,6 +1373,10 @@ async function dispatch(
         ...typeof body.rules === 'string' ? { rules: body.rules } : {},
         ...typeof body.autoIngest === 'boolean' ? { autoIngest: body.autoIngest } : {},
         ...typeof body.wikiSchema === 'string' ? { wikiSchema: body.wikiSchema } : {},
+        ...typeof body.wikiProvider === 'string' ? { wikiProvider: body.wikiProvider } : {},
+        ...typeof body.wikiModel === 'string' ? { wikiModel: body.wikiModel } : {},
+        ...typeof body.wikiConcurrency === 'number' ? { wikiConcurrency: body.wikiConcurrency } : {},
+        ...(body.featureRoutes !== null && typeof body.featureRoutes === 'object' ? { featureRoutes: body.featureRoutes as Record<string, { provider: string; model: string }> } : {}),
       }))
     }
   }

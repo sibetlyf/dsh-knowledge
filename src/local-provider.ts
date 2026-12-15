@@ -64,9 +64,12 @@ import { buildSkillProposalPrompt, materializeProposal, parseSkillProposal } fro
 import { decideGate, proposalHash } from './skills/gate.js'
 import { parseSkillMarkdown } from './skills/schema.js'
 import { runWikiIngest } from './wiki/ingest.js'
-import { appendLog, formatLogLine, lintWiki, renderWikiIndex, type LintReport, type WikiLogKind } from './wiki/maintenance.js'
+import { runTwoStepCotWikiIngest } from './wiki/cot-ingest.js'
+import { appendLog, formatLogLine, lintWiki, planWikiLintRepairs, renderWikiIndex, type LintReport, type WikiLogKind } from './wiki/maintenance.js'
 import { splitEntrySections } from './wiki/sections.js'
-import { searchWikiPages, type WikiSearchHit } from './wiki/search.js'
+import { searchWikiPagesWithGraph, type WikiSearchHit } from './wiki/search.js'
+import { extractWikiFrontmatter, type GraphExpansionHit, type WikiGraphSnapshot } from './wiki/graph.js'
+import { fuseThreeWayCandidates, OpenVikingRetrievalAdapter } from './retrieval/openviking-adapter.js'
 import type { WikiPageRecord } from './wiki/store.js'
 import { linkedSourceMarkdown, readLinkedSource, type LinkedSourceInput, type LinkedSourceResult } from './linked-source.js'
 import type { OcrConfig } from './ocr.js'
@@ -1982,13 +1985,14 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
   }
 
-  /** 把一条知识条目的正文编译成 Wiki：按 Markdown 标题分节，每节独立成一个页面草稿。 */
+  /** 把一条知识条目的正文编译成 Wiki：支持 CoT 两阶段多层抽取（mode='cot'）或按章节快速编译（mode='section'）。 */
   async buildWikiForEntry(
     entryId: string,
     options: {
       callModel: (request: { system: string; user: string; maxTokens: number }) => Promise<string>
       budgetTokens?: number
       maxPages?: number
+      mode?: 'cot' | 'section'
     },
     signal?: AbortSignal,
   ): Promise<{ status: string; pages: number; tokensEst: number; reason: string }> {
@@ -1996,6 +2000,34 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     const entry = await this.get(entryId)
     if (entry === undefined) throw Object.assign(new Error(`knowledge entry ${entryId} was not found`), { code: 'NOT_FOUND', status: 404 })
     const sections = splitEntrySections(entry.body)
+    if (options.mode === 'cot') {
+      const knownChunkIds = sections.flatMap((s) => s.chunks.map((c) => c.id))
+      const cot = await runTwoStepCotWikiIngest(
+        {
+          store: this.wikiServiceInstance().wiki,
+          callModel: options.callModel,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        {
+          kbId: entry.knowledgeBaseId,
+          documentId: `${entry.id}@v${entry.version}`,
+          documentTitle: entry.title,
+          sourceFileName: entry.title,
+          content: entry.body,
+          knownChunkIds,
+          ...(entry.group ? { folderHint: entry.group } : {}),
+          hierarchyOverview: this.wikiIndexMarkdown().slice(0, 3000),
+          enableWikilinkEnrich: true,
+        },
+      )
+      await this.projectWikiFiles().catch(() => undefined)
+      return {
+        status: cot.status,
+        pages: cot.writtenSlugs.length,
+        tokensEst: cot.tokensEst,
+        reason: cot.writtenSlugs.length > 0 ? `CoT 多层抽取完成：${cot.writtenSlugs.join(', ')}` : 'CoT 编译未产出新页面',
+      }
+    }
     const run = await runWikiIngest(
       {
         store: this.wikiServiceInstance().wiki,
@@ -2117,14 +2149,31 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     return this.skillStore().deprecate(name)
   }
 
-  /** 把 Wiki 页、index.md、log.md 落到 <knowledgeDir>/wiki/ 目录（Markdown 文件层）。 */
+  private openVikingAdapterInstance: OpenVikingRetrievalAdapter | undefined
+
+  /** 绑定或覆盖可选 OpenViking Sidecar 适配器。 */
+  setOpenVikingAdapter(adapter: OpenVikingRetrievalAdapter | undefined): void {
+    this.openVikingAdapterInstance = adapter
+  }
+
+  /** 获取当前 OpenViking 适配器（默认读取 OPENVIKING_URL 环境变量，未配置则 disabled）。 */
+  openVikingAdapter(): OpenVikingRetrievalAdapter {
+    this.openVikingAdapterInstance ??= new OpenVikingRetrievalAdapter()
+    return this.openVikingAdapterInstance
+  }
+
+  /** 把 Wiki 页、index.md、log.md 落到 <knowledgeDir>/wiki/ 目录（Markdown 文件层），并异步投影到 OpenViking。 */
   async projectWikiFiles(): Promise<void> {
     if (this.dbPath === '' || this.dbPath === ':memory:') return
     const dir = join(dirname(this.dbPath), 'wiki')
     await mkdir(dir, { recursive: true })
     const pages = this.wikiServiceInstance().wiki.listAllPages()
+    const ov = this.openVikingAdapter()
     for (const page of pages) {
       await writeFile(join(dir, `${page.slug}.md`), page.contentMd, 'utf8').catch(() => undefined)
+      if (ov.isEnabled()) {
+        void ov.projectMarkdown({ baseId: page.kbId, relativePath: `wiki/${page.slug}.md`, content: page.contentMd })
+      }
     }
     await writeFile(join(dir, 'index.md'), this.wikiIndexMarkdown(), 'utf8').catch(() => undefined)
     await writeFile(join(dir, 'log.md'), this.wikiLogMarkdown(), 'utf8').catch(() => undefined)
@@ -2152,6 +2201,43 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   /** 健康检查：孤立页 / 死链 / 缺引用 / 过时 / 疑似矛盾 */
   lintWikiPages(): LintReport {
     return lintWiki(this.wikiServiceInstance().wiki.listAllPages())
+  }
+
+  /** 健康检查一键修复：确定性修复死链与孤立页，全部写入 revision 历史（支持回滚）并刷新索引/图谱。 */
+  async repairWikiPages(options: { targetSlug?: string } = {}): Promise<{
+    repairedPages: number
+    fixedDeadLinks: number
+    fixedOrphans: number
+    actions: Array<{ slug: string; actions: string[] }>
+    report: LintReport
+    summary: string
+  }> {
+    const wiki = this.wikiServiceInstance().wiki
+    const pages = wiki.listAllPages()
+    const plan = planWikiLintRepairs(pages, options)
+    let repairedPages = 0
+    for (const patch of plan.patches) {
+      if (wiki.patchPageContent(patch.slug, patch.updatedContentMd, 'lint-fix')) {
+        repairedPages += 1
+      }
+    }
+    if (repairedPages > 0) {
+      this.wikiGraphCache.clear()
+      await this.projectWikiFiles().catch(() => undefined)
+      this.appendWikiLog('lint', `一键修复 ${repairedPages} 页（死链 ${plan.fixedDeadLinks}，孤立页 ${plan.fixedOrphans}）`, '')
+    }
+    const report = this.lintWikiPages()
+    const summary = repairedPages > 0
+      ? `已自动修复 ${repairedPages} 页（修复死链 ${plan.fixedDeadLinks} 处、孤立页建链 ${plan.fixedOrphans} 页）；当前状态：${report.summary}`
+      : `无可自动修复项（死链/孤立页已清零）；当前状态：${report.summary}`
+    return {
+      repairedPages,
+      fixedDeadLinks: plan.fixedDeadLinks,
+      fixedOrphans: plan.fixedOrphans,
+      actions: plan.patches.map((p) => ({ slug: p.slug, actions: p.actions })),
+      report,
+      summary,
+    }
   }
   /** 列出某知识库的 Wiki 页（工具层别名） */
   listWikiPages(kbId: string): WikiPageRecord[] {
@@ -2224,6 +2310,44 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   /** 列出某知识库的 Wiki 页（供控制台列表；不做检索打分）。 */
   wikiPages(kbId: string): WikiPageRecord[] {
     return this.wikiServiceInstance().listWikiPages(kbId)
+  }
+
+  private wikiGraphCache = new Map<string, { fingerprint: string; snapshot: WikiGraphSnapshot }>()
+
+  private wikiPagesFingerprint(kbId?: string): string {
+    try {
+      const row = (kbId
+        ? this.db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), \'\') AS max_at FROM wiki_pages WHERE kb_id=?').get(kbId)
+        : this.db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), \'\') AS max_at FROM wiki_pages').get()) as SqlRow | undefined
+      return `${Number(row?.cnt ?? 0)}:${String(row?.max_at ?? '')}`
+    } catch {
+      return '0:'
+    }
+  }
+
+  /** 自动抽取 Wiki 关系图、Louvain 社区与图谱洞察（带版本指纹内存缓存，未变更 0ms 返回）。 */
+  wikiKnowledgeGraph(kbId?: string): WikiGraphSnapshot {
+    const cacheKey = kbId ?? '__all__'
+    const fingerprint = this.wikiPagesFingerprint(kbId)
+    const cached = this.wikiGraphCache.get(cacheKey)
+    if (cached && cached.fingerprint === fingerprint) return cached.snapshot
+    const snapshot = this.wikiServiceInstance().buildKnowledgeGraph(kbId)
+    if (this.wikiGraphCache.size > 16) this.wikiGraphCache.clear()
+    this.wikiGraphCache.set(cacheKey, { fingerprint, snapshot })
+    return snapshot
+  }
+
+  /** 查询单个 Wiki 页的 1–2 跳关联邻居。 */
+  wikiGraphNeighbors(slug: string, kbId?: string, limit = 8): {
+    node?: WikiGraphSnapshot['nodes'][number]
+    neighbors: GraphExpansionHit[]
+  } {
+    return this.wikiServiceInstance().getGraphNeighbors(slug, kbId, limit)
+  }
+
+  /** 模型管理二级页概览（任务路由解析 + 能力位图）。 */
+  wikiModelOverview(input: Parameters<WikiSkillService['modelOverview']>[0] = {}) {
+    return this.wikiServiceInstance().modelOverview(input)
   }
 
   /**
@@ -2454,6 +2578,11 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       folder.slugs.push(page.slug)
       foldersMap.set(page.kbId, folder)
 
+      const fm = extractWikiFrontmatter(page.contentMd)
+      const explicitFolder = (fm.category ?? fm.folder ?? fm.path ?? '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      const slugDir = page.slug.includes('/') ? page.slug.split('/').slice(0, -1).join('/') : ''
+      const folderPath = explicitFolder || slugDir || `${kbName}/${fm.type || 'concept'}`
+
       return {
         slug: page.slug,
         kbId: page.kbId,
@@ -2468,15 +2597,50 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         degree,
         orphan: degree === 0,
         citations,
+        folderPath,
       }
     })
 
+    const enriched = this.wikiKnowledgeGraph(kbId)
+    const enrichedNodeMap = new Map(enriched.nodes.map(n => [n.slug, n]))
+    for (const node of nodes) {
+      const info = enrichedNodeMap.get(node.slug)
+      if (!info) continue
+      node.pageType = info.type
+      node.community = info.community
+      if (info.linkCount > node.degree) {
+        node.degree = info.linkCount
+        node.orphan = node.degree === 0
+      }
+    }
+    const edgeWeightMap = new Map<string, { weight: number; kind: 'wikilink' | 'related' | 'co_source' | 'note_ref' }>()
+    for (const e of enriched.edges) {
+      edgeWeightMap.set(`${e.source}:::${e.target}`, { weight: e.weight, kind: e.kind })
+      edgeWeightMap.set(`${e.target}:::${e.source}`, { weight: e.weight, kind: e.kind })
+    }
+    const existingEdgeKeys = new Set<string>()
+    const mergedEdges: ObsidianWikiGraph['edges'] = edges.map(edge => {
+      const key = [edge.source, edge.target].sort().join(':::')
+      existingEdgeKeys.add(key)
+      const meta = edgeWeightMap.get(`${edge.source}:::${edge.target}`)
+      return meta ? { ...edge, weight: meta.weight } : edge
+    })
+    for (const e of enriched.edges) {
+      const key = [e.source, e.target].sort().join(':::')
+      if (existingEdgeKeys.has(key)) continue
+      existingEdgeKeys.add(key)
+      mergedEdges.push({ source: e.source, target: e.target, kind: e.kind, weight: e.weight })
+    }
+
     return {
       nodes,
-      edges,
+      edges: mergedEdges,
       orphans: nodes.filter(node => node.orphan).map(node => node.slug),
       unresolved,
       folders: [...foldersMap.values()].map(folder => ({ ...folder, count: folder.slugs.length })),
+      communities: enriched.communities,
+      surprisingConnections: enriched.surprisingConnections,
+      knowledgeGaps: enriched.knowledgeGaps,
     }
   }
 
@@ -2616,21 +2780,55 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       : (this.db.prepare('SELECT DISTINCT kb_id FROM wiki_pages').all() as SqlRow[]).map(row => String(row.kb_id ?? '')).filter(id => id.length > 0)
     const limit = Math.max(1, Math.min(options.limit ?? 5, 20))
     const slugs = service.wiki.searchSlugs(query, ids, Math.max(limit * 6, 30))
-    const pages = slugs.length > 0
-      ? slugs.map(slug => service.getWikiPage(slug)).filter((page): page is WikiPageRecord => page !== undefined)
-      : ids.flatMap(kbId => service.listWikiPages(kbId))
-    return searchWikiPages(
-      pages.map(page => ({
+    const pages = ids.flatMap(kbId => service.listWikiPages(kbId))
+    const candidateSlugs = new Set(slugs)
+    const rankedPool = slugs.length > 0 && pages.length > 60
+      ? pages.filter(p => candidateSlugs.has(p.slug))
+      : pages
+    const localHits = searchWikiPagesWithGraph(
+      rankedPool.map(page => ({
         slug: page.slug,
         kbId: page.kbId,
         title: page.title,
         summary: page.summary,
         contentMd: page.contentMd,
         status: page.status,
+        citationsJson: page.citationsJson,
       })),
       query,
       limit,
     )
+    const ov = this.openVikingAdapter()
+    if (!ov.isEnabled() || ids.length === 0) return localHits
+    const ovHits = await ov.searchMounted({ query, mountedBaseIds: ids, limit, ...(signal ? { signal } : {}) })
+    if (ovHits.length === 0) return localHits
+
+    const pageBySlug = new Map(pages.map(p => [p.slug, p]))
+    const fused = fuseThreeWayCandidates(
+      {
+        fts: localHits.filter(h => h.expandedFrom === undefined).map(h => ({ id: h.slug, title: h.title, score: h.score, source: 'fts' as const, abstract: h.summary })),
+        graph: localHits.filter(h => h.expandedFrom !== undefined).map(h => ({ id: h.slug, title: h.title, score: h.score, source: 'graph' as const, abstract: h.summary })),
+        openviking: ovHits
+          .filter(h => pageBySlug.has(h.slugOrId))
+          .map(h => ({ id: h.slugOrId, title: pageBySlug.get(h.slugOrId)!.title, score: h.score, source: 'openviking' as const, abstract: h.abstract })),
+      },
+      { limit },
+    )
+    const localMap = new Map(localHits.map(h => [h.slug, h]))
+    return fused.map(item => {
+      const existing = localMap.get(item.id)
+      if (existing) return { ...existing, score: Math.max(existing.score, item.fusedScore * 20) }
+      const page = pageBySlug.get(item.id)!
+      return {
+        slug: page.slug,
+        kbId: page.kbId,
+        title: page.title,
+        summary: page.summary,
+        snippet: item.abstract || page.summary || page.contentMd.slice(0, 160),
+        status: page.status,
+        score: Math.round(item.fusedScore * 20 * 1000) / 1000,
+      }
+    })
   }
 
   /** 读取单个 Wiki 页（自动召回 / 工具 / 页面共用） */

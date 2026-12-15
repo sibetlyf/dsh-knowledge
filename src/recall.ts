@@ -4,9 +4,7 @@ import { usageRecorder } from './recall-usage.js'
 import { formatWikiHits } from './wiki/search.js'
 import {
   formatAutomaticRecall,
-  formatMountCatalog,
   KnowledgeHandleCodec,
-  resolveKnowledgeMounts,
   resolveRecallMounts,
   searchMountedKnowledge,
   selectAutomaticRecallHits,
@@ -144,33 +142,53 @@ export function registerKnowledgeRecall(
 export function registerKnowledgeCatalog(
   ctx: RuntimeContextLike,
   provider: KnowledgeProvider,
-  config: ResolvedConfig,
+  _config: ResolvedConfig,
 ): () => void {
   return ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const transformed = await next()
     if (context.agent === undefined) return transformed
     try {
-      const [mounts, settings] = await Promise.all([
-        resolveKnowledgeMounts(provider, context.agent, context.signal),
-        provider.getSettings(context.signal),
-      ])
-      const l0ByBase = new Map<string, string>()
-      for (const mount of mounts) {
-        const abstract = await provider.hierarchyAbstract?.(mount.knowledgeBaseId).catch(() => undefined)
-        if (abstract !== undefined && abstract.trim().length > 0) l0ByBase.set(mount.knowledgeBaseId, abstract)
+      const bases = (await provider.listKnowledgeBases(context.signal))
+        .filter(base => base.status === 'active')
+        .sort((a, b) => a.id.localeCompare(b.id))
+      const kbLines: string[] = []
+      for (const base of bases) {
+        const abstract = await provider.hierarchyAbstract?.(base.id).catch(() => undefined)
+        const firstLine = abstract
+          ?.split('\n')
+          .map(line => line.trim())
+          .find(line => line.length > 0 && !line.startsWith('#'))
+        const desc = (firstLine ?? base.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || '通用知识库'
+        const wikiCount = provider.listWikiPages?.(base.id)?.length ?? 0
+        const wikiNote = wikiCount > 0 ? `（${wikiCount} 页 Wiki）` : ''
+        kbLines.push(`- ${base.name} [${base.id}]：${desc}${wikiNote}`)
       }
-      const baseCatalog = formatMountCatalog(mounts, Math.min(config.recallMaxChars, 6000), settings.writebackPolicy, l0ByBase)
+      const baseCatalog = kbLines.join('\n')
       const sessionId = context.agent.session.id
       const text = provider.trinity !== undefined
         ? provider.trinity.getOrFreezeSessionL0(sessionId, baseCatalog)
-        : baseCatalog
+        : [
+            '## 知识库（L0）',
+            '查知识调用 `knowledge` 工具：优先 `wiki_search`（`mode="index"` 看目录或关键词查）→ `wiki_read` / `wiki_graph`，需原文再 `knowledge_search` / `doc_read`；高价值结论可用 `wiki_save_answer` 沉淀。',
+            ...(baseCatalog ? [baseCatalog] : []),
+          ].join('\n')
       if (text.length === 0) return transformed
+      const existingSections = Array.isArray(transformed.sections)
+        ? transformed.sections.filter(item => item.name !== 'dsh-knowledge:mounts')
+        : []
+      const l0Section = {
+        name: 'dsh-knowledge:mounts',
+        order: 9500,
+        text,
+        interpolate: false,
+      }
+      const nextSections = [...existingSections, l0Section].sort(
+        (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name),
+      )
       return {
         ...transformed,
-        contexts: [
-          ...transformed.contexts.filter(item => item.name !== 'dsh-knowledge:mounts'),
-          { name: 'dsh-knowledge:mounts', text },
-        ],
+        sections: nextSections,
+        contexts: transformed.contexts.filter(item => item.name !== 'dsh-knowledge:mounts'),
       }
     } catch (error) {
       if (!context.signal?.aborted) {

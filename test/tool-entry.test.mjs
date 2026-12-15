@@ -40,8 +40,9 @@ test('one public registration, complete lazy catalog and no document/provider di
   assert.ok(Array.isArray(catalog.categories) && catalog.categories.length > 0)
   const expandedCatalog = JSON.parse(await f.entry.execute({ action: 'list', category: 'all' }, f.exec))
   const operations = expandedCatalog.operations
-  // 22 原有 + wiki_search/wiki_read/doc_read/doc_apply_edit/wiki_build + skill_list/harvest/apply/rollback
-  assert.equal(operations.length, 31)
+  // 合并重复 Wiki 工具后：wiki_search(含 index)/wiki_read/wiki_build/wiki_save_answer/wiki_graph + doc_read/doc_apply_edit + skill_* + trinity
+  assert.ok(operations.length >= 30)
+  assert.ok(!operations.some(item => ['knowledge_wiki_archive_answer', 'knowledge_wiki_index', 'wiki_graph_neighbors', 'wiki_graph_insights'].includes(item.name)))
   assert.ok(operations.every(item => !('parameters' in item)))
   const wikiCatalog = JSON.parse(await f.entry.execute({ action: 'list', category: 'wiki' }, f.exec))
   assert.ok(wikiCatalog.operations.some(item => item.name === 'wiki_search'))

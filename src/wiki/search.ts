@@ -6,6 +6,9 @@
  * 上层（provider / recall / tools）都复用这里的打分，避免三处各写一套。
  */
 
+import { buildWikiKnowledgeGraph, expandWikiGraphFromSeeds } from './graph.js'
+import type { WikiPageRecord } from './store.js'
+
 export interface WikiSearchPage {
   slug: string
   kbId: string
@@ -13,6 +16,7 @@ export interface WikiSearchPage {
   summary: string
   contentMd: string
   status: string
+  citationsJson?: string
 }
 
 export interface WikiSearchHit {
@@ -23,6 +27,9 @@ export interface WikiSearchHit {
   snippet: string
   status: string
   score: number
+  /** 由 4-信号图谱 2 跳扩展补充命中时存在 */
+  expandedFrom?: string
+  hop?: 1 | 2
 }
 
 const CJK = /[\u3040-\u9fff]/
@@ -101,6 +108,57 @@ export function searchWikiPages(
   }
   scored.sort((a, b) => (b.score - a.score) || a.slug.localeCompare(b.slug))
   return scored.slice(0, Math.max(0, limit))
+}
+
+/**
+ * 词法检索 + 4-信号图谱 2 跳扩展：
+ * 先用 searchWikiPages 找种子页，再利用自动抽取的关系图补充隐性关联页。
+ */
+export function searchWikiPagesWithGraph(
+  pages: readonly WikiSearchPage[],
+  query: string,
+  limit = 5,
+  options: { minScore?: number; graphExpand?: boolean } = {},
+): WikiSearchHit[] {
+  const direct = searchWikiPages(pages, query, limit, options)
+  if (options.graphExpand === false || direct.length === 0 || direct.length >= limit || pages.length < 2) {
+    return direct
+  }
+  const pageMap = new Map(pages.map((p) => [p.slug, p]))
+  const graphRecords: WikiPageRecord[] = pages.map((p) => ({
+    slug: p.slug,
+    kbId: p.kbId,
+    title: p.title,
+    summary: p.summary,
+    contentMd: p.contentMd,
+    citationsJson: p.citationsJson ?? '[]',
+    status: (p.status === 'done' || p.status === 'partial' || p.status === 'needs_review' ? p.status : 'done'),
+    reason: '',
+    pipelineVersion: 1,
+    promptHash: '',
+    updatedAt: '',
+  }))
+  const graph = buildWikiKnowledgeGraph(graphRecords)
+  const seeds = direct.slice(0, 3).map((hit) => ({ slug: hit.slug, score: hit.score }))
+  const expanded = expandWikiGraphFromSeeds(graph, seeds, { limit: Math.max(1, limit - direct.length) })
+  const merged = [...direct]
+  for (const item of expanded) {
+    const page = pageMap.get(item.slug)
+    if (!page) continue
+    merged.push({
+      slug: page.slug,
+      kbId: page.kbId,
+      title: page.title,
+      summary: page.summary,
+      snippet: page.summary || String(page.contentMd ?? '').replace(/\s+/g, ' ').trim().slice(0, 160),
+      status: page.status,
+      score: item.score,
+      expandedFrom: item.via,
+      hop: item.hop,
+    })
+  }
+  merged.sort((a, b) => (b.score - a.score) || a.slug.localeCompare(b.slug))
+  return merged.slice(0, Math.max(0, limit))
 }
 
 /** 自动召回用的文本块（受字符预算约束，超预算先丢低分项） */

@@ -4,6 +4,7 @@ import { marked } from 'marked'
 import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 import { Icon } from './ui-icons.js'
+import { NativeWikiView } from './native-wiki-view.js'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -1065,6 +1066,7 @@ export function KnowledgeNativeRepo({
   const [newTitle, setNewTitle] = useState('')
   const [createError, setCreateError] = useState('')
   const [configView, setConfigView] = useState(false)
+  const [wikiView, setWikiView] = useState(false)
   const [ocrBusy, setOcrBusy] = useState(false)
   const [ocrNotice, setOcrNotice] = useState('')
   const [ocrForm, setOcrForm] = useState<{ enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number }>()
@@ -1158,16 +1160,40 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }> }>()
+  const [availableWikiModels, setAvailableWikiModels] = useState<Array<{ provider: string; model: string }>>([])
   const [promptPreview, setPromptPreview] = useState('')
   const [rulesBusy, setRulesBusy] = useState(false)
   const [rulesNotice, setRulesNotice] = useState('')
   const loadRules = async (): Promise<void> => {
     if (apiBase === undefined) return
     try {
-      const value = await requestJson(apiBase, 'rules-settings', undefined)
+      const [value, avail] = await Promise.all([
+        requestJson(apiBase, 'rules-settings', undefined),
+        requestJson(apiBase, 'wiki/available-models', undefined).catch(() => ({})),
+      ])
       const record = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
-      setRulesForm({ rules: asText(record.rules), autoIngest: record.autoIngest !== false, wikiSchema: asText(record.wikiSchema) })
+      const concurrencyNum = Number(record.wikiConcurrency)
+      const rawRoutes = record.featureRoutes !== null && typeof record.featureRoutes === 'object'
+        ? record.featureRoutes as Record<string, { provider?: unknown; model?: unknown }>
+        : {}
+      const featureRoutes: Record<string, { provider: string; model: string }> = {}
+      for (const [k, v] of Object.entries(rawRoutes)) {
+        if (v && typeof v.provider === 'string' && typeof v.model === 'string' && v.provider && v.model) {
+          featureRoutes[k] = { provider: v.provider, model: v.model }
+        }
+      }
+      setRulesForm({
+        rules: asText(record.rules),
+        autoIngest: record.autoIngest !== false,
+        wikiSchema: asText(record.wikiSchema),
+        wikiProvider: asText(record.wikiProvider),
+        wikiModel: asText(record.wikiModel),
+        wikiConcurrency: Number.isFinite(concurrencyNum) && concurrencyNum >= 1 ? Math.min(6, Math.round(concurrencyNum)) : 3,
+        featureRoutes,
+      })
+      const availRecord = avail !== null && typeof avail === 'object' ? avail as { models?: Array<{ provider: string; model: string }> } : {}
+      setAvailableWikiModels(Array.isArray(availRecord.models) ? availRecord.models : [])
       const preview = record.preview !== null && typeof record.preview === 'object' ? record.preview as Record<string, unknown> : {}
       setPromptPreview(asText(preview.system))
     } catch (failure) {
@@ -1222,8 +1248,19 @@ export function KnowledgeNativeRepo({
     setRulesBusy(true)
     setRulesNotice('')
     try {
-      await requestJson(apiBase, 'rules-settings', undefined, { method: 'PUT', body: { rules: rulesForm.rules, autoIngest: rulesForm.autoIngest, wikiSchema: rulesForm.wikiSchema } })
-      setRulesNotice('已保存，下一次抽取生效')
+      await requestJson(apiBase, 'rules-settings', undefined, {
+        method: 'PUT',
+        body: {
+          rules: rulesForm.rules,
+          autoIngest: rulesForm.autoIngest,
+          wikiSchema: rulesForm.wikiSchema,
+          wikiProvider: rulesForm.wikiProvider,
+          wikiModel: rulesForm.wikiModel,
+          wikiConcurrency: rulesForm.wikiConcurrency,
+          featureRoutes: rulesForm.featureRoutes,
+        },
+      })
+      setRulesNotice('已保存，下一次抽取与 Wiki 编译生效')
       void loadRules()
     } catch (failure) {
       setRulesNotice(`保存失败：${errorMessage(failure)}`)
@@ -1693,12 +1730,13 @@ export function KnowledgeNativeRepo({
           />
         </header>
         <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
-          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(false); setFolderForm(false); setCreateError('') }}><Icon.database /> 知识库</button>
-          <button type="button" className={navScope === 'all' ? 'is-active' : ''} onClick={() => { setNavScope('all'); setCreating(true); setCreateError('') }}><Icon.add /> 新建</button>
-          <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}><Icon.folder /> 文件夹</button>
-          <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}><Icon.settings /> 配置</button>
-          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'recent' ? 'all' : 'recent')}><Icon.clock /> 最近</button>
-          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts')}><Icon.folder /> 本地产物</button>
+          <button type="button" className={navScope === 'all' && !wikiView && !configView ? 'is-active' : ''} onClick={() => { setNavScope('all'); setWikiView(false); setConfigView(false); setCreating(false); setFolderForm(false); setCreateError('') }}><Icon.database /> 知识库</button>
+          <button type="button" className={wikiView ? 'is-active' : ''} onClick={() => { setWikiView(value => !value); setConfigView(false); setCreating(false); setFolderForm(false) }}><Icon.sparkles /> Wiki 与图谱</button>
+          <button type="button" className={creating ? 'is-active' : ''} onClick={() => { setNavScope('all'); setWikiView(false); setCreating(true); setCreateError('') }}><Icon.add /> 新建</button>
+          <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setWikiView(false); setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}><Icon.folder /> 文件夹</button>
+          <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setWikiView(false); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}><Icon.settings /> 配置</button>
+          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => { setWikiView(false); setNavScope(current => current === 'recent' ? 'all' : 'recent') }}><Icon.clock /> 最近</button>
+          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => { setWikiView(false); setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts') }}><Icon.folder /> 本地产物</button>
         </nav>
         {creating && (
           <form
@@ -1916,7 +1954,14 @@ export function KnowledgeNativeRepo({
         className="dsh-knowledge-repo-document"
         aria-label="文档编辑"
       >
-        {configView
+        {wikiView
+          ? <NativeWikiView
+              apiBase={apiBase ?? DEFAULT_MANAGEMENT_API_BASE}
+              bases={bases}
+              selectedBaseId={base?.id}
+              onClose={() => setWikiView(false)}
+            />
+          : configView
           ? <RepoConfigPage
               form={ocrForm}
               busy={ocrBusy}
@@ -1935,6 +1980,7 @@ export function KnowledgeNativeRepo({
               dreamDay={dreamDay}
               onDreamDayChange={setDreamDay}
               rules={rulesForm}
+              availableWikiModels={availableWikiModels}
               rulesBusy={rulesBusy}
               rulesNotice={rulesNotice}
               onRulesChange={next => setRulesForm(next)}
@@ -2212,10 +2258,11 @@ interface RepoConfigPageProps {
   onDreamRun: (day: string, all?: boolean) => void
   dreamDay: string
   onDreamDayChange: (day: string) => void
-  rules: { rules: string; autoIngest: boolean; wikiSchema: string } | undefined
+  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }> } | undefined
+  availableWikiModels: ReadonlyArray<{ provider: string; model: string }>
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }> }) => void
   onRulesSave: () => void
   promptPreview: string
   ruleProposals: Array<{ id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }>
@@ -2225,7 +2272,7 @@ interface RepoConfigPageProps {
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide }: RepoConfigPageProps) {
+function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
@@ -2344,8 +2391,70 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
               placeholder="每行一条规则…"
               value={rules?.rules ?? ''}
               disabled={rulesBusy}
-              onChange={event => onRulesChange({ rules: event.target.value, autoIngest: rules?.autoIngest ?? true, wikiSchema: rules?.wikiSchema ?? '' })}
+              onChange={event => rules !== undefined && onRulesChange({ ...rules, rules: event.target.value })}
             />
+            <label className="dsh-knowledge-repo-config-row">
+              <span>任务模型路由（7 项）与 Wiki 并发</span>
+              <span className="dsh-knowledge-repo-config-target">留空默认跟随 DSH 主会话模型；Wiki 编译推荐快速非思考模型（如 deepseek-chat / flash）。</span>
+            </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+              {([
+                ['extract', '知识抽取 (extract)'],
+                ['wiki', 'Wiki 编译 (wiki)'],
+                ['skill-propose', '技能生成 (skill-propose)'],
+                ['skill-judge', '技能评判 (skill-judge)'],
+                ['embed', '向量嵌入 (embed)'],
+                ['rerank', '检索重排 (rerank)'],
+                ['image', '视觉理解 (image)'],
+              ] as const).map(([feature, label]) => {
+                const route = rules?.featureRoutes?.[feature] ?? (feature === 'wiki' && rules?.wikiProvider && rules?.wikiModel ? { provider: rules.wikiProvider, model: rules.wikiModel } : undefined)
+                const value = route ? `${route.provider}::${route.model}` : ''
+                return (
+                  <div key={feature} style={{ display: 'grid', gridTemplateColumns: '170px 1fr', gap: 8, alignItems: 'center' }}>
+                    <span style={{ fontSize: 12.5 }}>{label}</span>
+                    <select
+                      aria-label={label}
+                      disabled={rulesBusy || rules === undefined}
+                      value={value}
+                      onChange={event => {
+                        if (rules === undefined) return
+                        const raw = event.target.value
+                        const nextRoutes = { ...rules.featureRoutes }
+                        if (!raw) {
+                          delete nextRoutes[feature]
+                        } else {
+                          const [p, m] = raw.split('::')
+                          if (p && m) nextRoutes[feature] = { provider: p, model: m }
+                        }
+                        onRulesChange({
+                          ...rules,
+                          featureRoutes: nextRoutes,
+                          ...(feature === 'wiki' ? { wikiProvider: nextRoutes.wiki?.provider ?? '', wikiModel: nextRoutes.wiki?.model ?? '' } : {}),
+                        })
+                      }}
+                    >
+                      <option value="">{feature === 'skill-judge' ? '未单独指定（跟随会话 / 人工审核）' : '跟随 DSH 主会话默认模型'}</option>
+                      {availableWikiModels.map(item => (
+                        <option key={`${item.provider}::${item.model}`} value={`${item.provider}::${item.model}`}>
+                          {`${item.provider} / ${item.model}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )
+              })}
+              <div style={{ display: 'grid', gridTemplateColumns: '170px 140px', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <span style={{ fontSize: 12.5 }}>Wiki 编译并发数</span>
+                <select
+                  aria-label="Wiki 并发数"
+                  disabled={rulesBusy || rules === undefined}
+                  value={String(rules?.wikiConcurrency ?? 3)}
+                  onChange={event => rules !== undefined && onRulesChange({ ...rules, wikiConcurrency: Number(event.target.value) || 3 })}
+                >
+                  {[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={String(n)}>{`并发 ${n}`}</option>)}
+                </select>
+              </div>
+            </div>
             <label className="dsh-knowledge-repo-config-row">
               <span>Wiki Schema</span>
               <span className="dsh-knowledge-repo-config-target">决定 Wiki 编译时遵守的约定（页面结构、命名、维护流程）。</span>

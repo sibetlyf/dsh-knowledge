@@ -49,8 +49,8 @@ export interface ToolRuntimeLike {
 }
 
 export interface PromptAssemblyLike {
-  sections: Array<{ name: string; text: string }>
-  contexts: Array<{ name: string; text: string }>
+  sections: Array<{ name: string; order?: number; text: string; interpolate?: boolean }>
+  contexts: Array<{ name: string; order?: number; text: string; interpolate?: boolean }>
   tools: unknown[]
   variables: Record<string, string | undefined>
 }

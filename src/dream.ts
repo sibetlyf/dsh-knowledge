@@ -243,6 +243,8 @@ export interface DreamRunDependencies {
   collectTodayKnowledge?: () => Promise<Array<{ id: string; updatedAt: string; title: string; body: string; group?: string }>>
   /** 记录已并入当天整理的条目，之后不再重复收集。 */
   markConsolidated?: (items: Array<{ id: string; updatedAt: string }>) => Promise<void>
+  /** 每日整理成功落盘后的异步回调（例如同步触发 OpenViking Session Commit 沉淀长期记忆）。 */
+  onConsolidated?: (input: { day: string; entries: readonly DreamEntry[]; documentId: string; summary: string }) => Promise<void> | void
   log(message: string): void
 }
 
@@ -290,6 +292,7 @@ export async function runDream(deps: DreamRunDependencies, force = false, scope:
     else if (!all && scope.day !== undefined) await deps.store.setState({ ...state, doneDays: [...new Set([...(state.doneDays ?? []), day])] }).catch(() => {})
     if (!all && scope.day === undefined) await deps.markConsolidated?.(todayKnowledge.map(item => ({ id: item.id, updatedAt: item.updatedAt }))).catch(() => {})
     if (!all && scope.day === undefined) await deps.store.prune(deps.settings.retentionDays, day).catch(() => {})
+    await Promise.resolve(deps.onConsolidated?.({ day, entries, documentId, summary: trimmed })).catch(() => {})
     deps.log(`dsh-knowledge: dream ${day} wrote ${trimmed.length} chars from ${prompt.sessions} sessions`)
     return { status: 'written', day, sessions: prompt.sessions, turns: prompt.turns, documentId }
   } catch (error) {

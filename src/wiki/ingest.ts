@@ -140,25 +140,48 @@ export async function runWikiIngest(deps: WikiIngestDeps, input: WikiIngestInput
   let failures = 0
   let partial = false
 
+  // 先按预算筛选待编译章节，再以 3 并发并行调用模型，最后按原顺序校验与落库（3x 提速且保持预算/顺序语义不变）
+  const planned: Array<{ section: WikiDocSection; request: WikiModelRequest; estimated: number }> = []
+  let plannedTokens = 0
   for (const section of input.sections.slice(0, maxPages)) {
     const request = buildWikiSectionPrompt({ documentTitle: input.documentTitle, section })
-    // 预算：按字符粗估输入 + 输出
     const estimated = Math.ceil((request.user.length + request.system.length) / 4) + request.maxTokens
-    if (tokensEst + estimated > budget) {
+    if (plannedTokens + estimated > budget) {
       partial = true
       issues.push({ code: 'uncovered_section', detail: `预算不足，跳过章节：${section.heading}`, section: section.heading })
       break
     }
+    plannedTokens += estimated
+    planned.push({ section, request, estimated })
+  }
 
-    let raw = ''
-    try {
-      raw = await deps.callModel(request)
-    } catch (error) {
+  const SECTION_CONCURRENCY = 3
+  const callOutcomes = new Array<{ raw?: string; error?: unknown }>(planned.length)
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(SECTION_CONCURRENCY, planned.length) }, async () => {
+    while (cursor < planned.length) {
+      const idx = cursor++
+      const item = planned[idx]!
+      try {
+        callOutcomes[idx] = { raw: await deps.callModel(item.request) }
+      } catch (error) {
+        callOutcomes[idx] = { error }
+      }
+    }
+  })
+  await Promise.all(workers)
+
+  for (let idx = 0; idx < planned.length; idx += 1) {
+    const { section, estimated } = planned[idx]!
+    const outcome = callOutcomes[idx]
+    if (!outcome || outcome.error !== undefined) {
       failures += 1
-      issues.push({ code: 'structure_invalid', detail: `模型调用失败：${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}`, section: section.heading })
+      const err = outcome?.error
+      issues.push({ code: 'structure_invalid', detail: `模型调用失败：${err instanceof Error ? err.message.slice(0, 120) : 'unknown'}`, section: section.heading })
       continue
     }
     tokensEst += estimated
+    const raw = outcome.raw ?? ''
 
     const parsed = parseWikiDraft(raw)
     if (!parsed.draft) {
@@ -173,7 +196,7 @@ export async function runWikiIngest(deps: WikiIngestDeps, input: WikiIngestInput
     const draft = previous ? mergeWikiPages(previous, parsed.draft) : parsed.draft
 
     const gate = validateWikiDraft(draft, {
-    requireHumanSections: true,
+      requireHumanSections: true,
       knownChunkIds,
       // 单页覆盖检查只针对本节，文档整体覆盖由最后统一判断
       documentSections: [section.heading],

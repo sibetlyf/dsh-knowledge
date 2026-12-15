@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "DSH Knowledge Web Clipper",
+  "version": "1.0.0",
+  "description": "一键将当前网页剪藏至本地 DSH Knowledge 知识库（走内置 Defuddle 引擎并自动入库）。",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "剪藏到 DSH Knowledge (Alt+Shift+L)"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+L",
+        "mac": "Command+Shift+L"
+      },
+      "description": "打开 DSH Knowledge 剪藏弹窗"
+    }
+  }
+}
