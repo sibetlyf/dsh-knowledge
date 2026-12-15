@@ -1174,6 +1174,49 @@ export function KnowledgeNativeRepo({
       setRulesNotice(`读取自定义规则失败：${errorMessage(failure)}`)
     }
   }
+  interface RuleProposalItem { id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }
+  const [ruleProposals, setRuleProposals] = useState<RuleProposalItem[]>([])
+  const [proposalBusy, setProposalBusy] = useState(false)
+  const loadRuleProposals = async (): Promise<void> => {
+    try {
+      const response = await fetch('/knowledge-control/v1/rule-proposals', { credentials: 'include', cache: 'no-store', headers: { 'x-dsh-knowledge-client': 'management-web', accept: 'application/json' } })
+      if (!response.ok) return
+      const data = await response.json() as { proposals?: RuleProposalItem[] }
+      setRuleProposals(Array.isArray(data.proposals) ? data.proposals : [])
+    } catch { /* ignore */ }
+  }
+  const generateRuleProposal = async (): Promise<void> => {
+    if (proposalBusy) return
+    setProposalBusy(true)
+    setRulesNotice('正在根据规则与 lint 结果生成建议…')
+    try {
+      const response = await fetch('/knowledge-control/v1/rule-proposals/generate', { method: 'POST', credentials: 'include', headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' }, body: '{}' })
+      const payload = await response.json().catch(() => ({})) as { error?: string }
+      if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`)
+      await loadRuleProposals()
+      setRulesNotice('已生成规则修订建议，请在下方审批')
+    } catch (failure) {
+      setRulesNotice(`生成失败：${errorMessage(failure)}`)
+    } finally {
+      setProposalBusy(false)
+    }
+  }
+  const decideRuleProposal = async (id: string, decision: 'approve' | 'reject'): Promise<void> => {
+    if (proposalBusy) return
+    setProposalBusy(true)
+    try {
+      const response = await fetch('/knowledge-control/v1/rule-proposals/decide', { method: 'POST', credentials: 'include', headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' }, body: JSON.stringify({ id, decision }) })
+      const payload = await response.json().catch(() => ({})) as { error?: string }
+      if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`)
+      await loadRuleProposals()
+      if (decision === 'approve') { await loadRules(); setRulesNotice('已采纳规则修订') }
+      else setRulesNotice('已忽略该建议')
+    } catch (failure) {
+      setRulesNotice(`处理失败：${errorMessage(failure)}`)
+    } finally {
+      setProposalBusy(false)
+    }
+  }
   const saveRules = async (): Promise<void> => {
     if (rulesForm === undefined || apiBase === undefined || rulesBusy) return
     setRulesBusy(true)
@@ -1878,7 +1921,7 @@ export function KnowledgeNativeRepo({
               form={ocrForm}
               busy={ocrBusy}
               notice={ocrNotice}
-              onLoad={() => { if (ocrForm === undefined) void loadOcr(); if (dreamForm === undefined) void loadDream(); if (rulesForm === undefined) void loadRules() }}
+              onLoad={() => { if (ocrForm === undefined) void loadOcr(); if (dreamForm === undefined) void loadDream(); if (rulesForm === undefined) void loadRules(); void loadRuleProposals() }}
               onChange={next => setOcrForm(next)}
               onSave={() => { void saveOcr() }}
               onClose={() => setConfigView(false)}
@@ -1896,6 +1939,10 @@ export function KnowledgeNativeRepo({
               rulesNotice={rulesNotice}
               onRulesChange={next => setRulesForm(next)}
               onRulesSave={() => { void saveRules() }}
+              ruleProposals={ruleProposals}
+              proposalBusy={proposalBusy}
+              onProposalGenerate={() => { void generateRuleProposal() }}
+              onProposalDecide={(id, decision) => { void decideRuleProposal(id, decision) }}
               promptPreview={promptPreview}
             />
           : selection === undefined
@@ -2171,10 +2218,14 @@ interface RepoConfigPageProps {
   onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string }) => void
   onRulesSave: () => void
   promptPreview: string
+  ruleProposals: Array<{ id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }>
+  proposalBusy: boolean
+  onProposalGenerate: () => void
+  onProposalDecide: (id: string, decision: 'approve' | 'reject') => void
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange }: RepoConfigPageProps) {
+function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
@@ -2315,8 +2366,23 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
             </details>
             <div className="dsh-knowledge-repo-create-actions">
               <button type="button" disabled={rulesBusy || rules === undefined} onClick={onRulesSave}>{rulesBusy ? '保存中…' : '保存规则'}</button>
+              <button type="button" disabled={proposalBusy} onClick={onProposalGenerate}>{proposalBusy ? '处理中…' : '让 AI 建议规则修订'}</button>
               <span className="dsh-knowledge-repo-config-target">{`${(rules?.rules ?? '').length}/4000`}</span>
             </div>
+            {ruleProposals.length > 0 && (
+              <ul className="dsh-knowledge-repo-rule-proposals">
+                {ruleProposals.map(proposal => (
+                  <li key={proposal.id}>
+                    <div><strong>AI 提议的规则修订</strong><em>{proposal.reason}</em></div>
+                    <details><summary>查看完整提议</summary><pre>{`## 规则\n${proposal.rules}\n\n## Wiki Schema\n${proposal.wikiSchema}`}</pre></details>
+                    <div className="dsh-knowledge-repo-create-actions">
+                      <button type="button" disabled={proposalBusy} onClick={() => onProposalDecide(proposal.id, 'approve')}>采纳</button>
+                      <button type="button" disabled={proposalBusy} onClick={() => onProposalDecide(proposal.id, 'reject')}>忽略</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
             {rulesNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{rulesNotice}</em>}
           </section>
           <footer>

@@ -116,7 +116,7 @@ AI 回写不再需要“先打开目标文档”才能看到：
 ```bash
 npm ci
 npm pack
-dsh plugin --profile web add .\dsh-knowledge-2.27.0-custom.0.tgz
+dsh plugin --profile web add .\dsh-knowledge-2.28.0-custom.0.tgz
 ```
 
 旧包名迁移（曾用 `@lemoncat7/dsh-knowledge` 或 `@lyf/dsh-knowledge` 的先移除）：
@@ -137,7 +137,7 @@ dsh plugin --profile web remove @lyf/dsh-knowledge
 私有镜像 `http://36.138.53.195:4873/` 上的包名与源码一致，统一为 **`@sibetlyf/dsh-knowledge`**：
 
 ```bash
-dsh plugin --profile web add @sibetlyf/dsh-knowledge@2.27.0-custom.0 --registry http://36.138.53.195:4873/
+dsh plugin --profile web add @sibetlyf/dsh-knowledge@2.28.0-custom.0 --registry http://36.138.53.195:4873/
 ```
 
 > 早期曾以 `@lyf/dsh-knowledge` 发布过，该名称已从私有源删除；如仍装着旧名，先 `dsh plugin --profile web remove @lyf/dsh-knowledge` 再按上面命令安装。包名与 `package.json` 的 `name` 必须一致，否则 DSH 启动会报 `failed to import`。
@@ -148,7 +148,7 @@ dsh plugin --profile web add @sibetlyf/dsh-knowledge@2.27.0-custom.0 --registry 
 dsh plugin --profile web list
 ```
 
-必须显示 `2.27.0-custom.0`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
+必须显示 `2.28.0-custom.0`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
 
 ### 方式二：本地构建
 
@@ -167,13 +167,13 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 > **安装后验证**：如果 DSH 报 `Cannot find module ...\@sibetlyf\dsh-knowledge\lib\index.js`，说明安装的是源码，`lib/` 没有构建出来。执行上面的 `npm ci && npm pack` 后，先确认 tarball 内存在：
 >
 > ```powershell
-> tar -tzf .\dsh-knowledge-2.27.0-custom.0.tgz |
+> tar -tzf .\dsh-knowledge-2.28.0-custom.0.tgz |
 >   Select-String 'package/lib/index.js'
 > ```
 >
 > 有输出才安装；没有输出说明 `prepare/build` 失败或没有包含 `lib`。
 
-> 安装日志里的 `@sibetlyf/dsh-knowledge@2.27.0-custom.0` 是 `package.json` 的包名和版本，不是第二个插件。
+> 安装日志里的 `@sibetlyf/dsh-knowledge@2.28.0-custom.0` 是 `package.json` 的包名和版本，不是第二个插件。
 
 ### 方式三：GitHub 源码
 
@@ -181,7 +181,7 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 dsh plugin --profile web add github:sibetlyf/dsh-knowledge
 ```
 
-GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.27.0-custom.0`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
+GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.28.0-custom.0`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
 
 ### 修复 pnpm-workspace.yaml
 

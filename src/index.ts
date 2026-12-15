@@ -1257,6 +1257,69 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         }
       },
     })
+    // 规则自编辑：AI 根据 lint 结果与现有规则提出修订，用户审批后才生效。
+    interface RuleProposal { id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }
+    const ruleProposals = new Map<string, RuleProposal>()
+    const disposeRuleProposals = httpRuntime.webServer?.register({
+      kind: 'exact', path: '/knowledge-control/v1/rule-proposals',
+      async handler(req, res) {
+        try {
+          assertKnowledgeBrowserRequest(req, 'management-web')
+          const url = new URL(req.url ?? '/', 'http://localhost')
+          const rest = url.pathname.split('/').filter(Boolean).slice(3).join('/')
+          const send = (status: number, value: unknown): void => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(value)) }
+          if (req.method === 'GET') return send(200, { proposals: [...ruleProposals.values()].sort((a, b) => b.createdAt - a.createdAt) })
+          if (req.method === 'POST' && rest === 'generate') {
+            const route = await dreamRoute()
+            if (route === undefined) throw Object.assign(new Error('没有可用的模型路由，无法生成规则建议'), { status: 409 })
+            const current = rulesSettings.read()
+            const lint = (provider as unknown as { lintWikiPages?: () => { findings?: unknown[]; summary?: string } }).lintWikiPages?.()
+            const source = [
+              '你是知识库的规则维护者。根据现有规则、Wiki Schema 与最近 lint 健康检查结果，提出更完善的规则。',
+              '要求：规则要具体、可执行、按行写；保留已有有效规则，只增删改需要调整的部分；不要把一次性内容写进规则。',
+              '只输出严格 JSON：{"rules":"完整的新规则文本","wikiSchema":"完整的新 Wiki Schema 文本","reason":"一句话说明改了什么"}。',
+              '', '## 现有规则', current.rules || '（空）',
+              '', '## 现有 Wiki Schema', current.wikiSchema, '',
+              '## 最近 Wiki lint 结果', JSON.stringify(lint?.findings?.slice(0, 20) ?? [], null, 1).slice(0, 4000),
+            ].join('\n')
+            let text = ''
+            for await (const chunk of runtime.llm.stream({
+              provider: route.provider, model: route.model,
+              system: '你只输出 JSON，不输出解释或代码围栏。',
+              messages: [{ id: randomBytes(8).toString('hex'), role: 'user', source: { kind: 'plugin', plugin: 'dsh-knowledge:rule-proposal' }, content: [{ type: 'text', text: source }] }],
+              temperature: 0.2, maxTokens: 2048,
+            })) {
+              if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+            }
+            const cleaned = text.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '').trim()
+            let parsed: { rules?: unknown; wikiSchema?: unknown; reason?: unknown }
+            try { parsed = JSON.parse(cleaned) as typeof parsed } catch { throw Object.assign(new Error('模型返回的不是合法 JSON，请重试'), { status: 502 }) }
+            if (typeof parsed.rules !== 'string' || typeof parsed.wikiSchema !== 'string') throw Object.assign(new Error('模型返回缺少 rules 或 wikiSchema'), { status: 502 })
+            const proposal: RuleProposal = { id: randomBytes(8).toString('hex'), rules: parsed.rules, wikiSchema: parsed.wikiSchema, reason: typeof parsed.reason === 'string' ? parsed.reason : '', createdAt: Date.now() }
+            ruleProposals.set(proposal.id, proposal)
+            return send(201, proposal)
+          }
+          if (req.method === 'POST' && rest === 'decide') {
+            const chunks: Buffer[] = []
+            for await (const chunk of req) chunks.push(Buffer.from(chunk))
+            const body = chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: string; decision?: string }
+            const proposal = typeof body.id === 'string' ? ruleProposals.get(body.id) : undefined
+            if (proposal === undefined) throw Object.assign(new Error('规则建议不存在或已处理'), { status: 404 })
+            if (body.decision === 'approve') {
+              rulesSettings.write({ rules: proposal.rules, wikiSchema: proposal.wikiSchema })
+              ruleProposals.delete(proposal.id)
+              return send(200, { status: 'approved', rulesSettings: rulesSettings.read() })
+            }
+            ruleProposals.delete(proposal.id)
+            return send(200, { status: 'rejected' })
+          }
+          res.writeHead(405, { allow: "GET, POST" }).end()
+        } catch (error) {
+          sendControlError(res, error)
+        }
+      },
+    })
+    if (disposeRuleProposals !== undefined) httpRuntime.effect(() => disposeRuleProposals, 'dsh-knowledge.rule-proposals')
     if (disposeDream !== undefined) httpRuntime.effect(() => disposeDream, 'dsh-knowledge.dream')
     const disposeModelCatalog = httpRuntime.webServer?.register({
       kind: 'exact', path: '/knowledge-control/v1/models',
