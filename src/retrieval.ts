@@ -181,7 +181,7 @@ export function formatMountCatalog(
 ): string {
   if (mounts.length === 0) return ''
   let output = [
-    '知识库一级索引 L1 · Knowledge bases mounted for this session (routing metadata only; no document body is included). 每次有新文件入库，一级索引自动更新：',
+    '知识库索引 L0（system 级索引） · Knowledge bases mounted for this session (routing metadata only; no document body is included). 每次有新文件入库，L0 索引自动更新：',
     'Knowledge-first retrieval protocol:',
     '1. For the user\'s projects, preferences, prior decisions, established workflows, installed tools, or any topic covered by a mounted base, consult mounted knowledge before searching workspace files or the web. Do not skip knowledge merely because the answer seems familiar.',
     '2. Use automatically retrieved hints when present. They are the first retrieval layer and may already answer the request. Read a relevant hinted document directly; do not repeat base discovery or search unrelated bases when the needed evidence is already identified.',
