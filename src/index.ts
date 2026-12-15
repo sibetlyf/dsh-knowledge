@@ -478,21 +478,31 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   if (dreamStore !== undefined) {
     const store = dreamStore
     const tick = (): void => {
-      const { day } = localClock(Date.now(), dreamSettings().timeZone)
-      void store.state().then(state => {
-        if (state.lastRunDay === day) return
-        const [hour = '23', minute = '30'] = dreamSettings().time.split(':')
-        const { minutes } = localClock(Date.now(), dreamSettings().timeZone)
-        if (minutes < Number(hour) * 60 + Number(minute)) return
-        void runDreamNow().catch(error => runtime.logger.warn(`dsh-knowledge: 每日整理失败: ${error instanceof Error ? error.message : String(error)}`))
-      }).catch(() => {})
+      void (async () => {
+        const settings = dreamSettings()
+        if (!settings.enabled) return
+        const now = Date.now()
+        const { day, minutes } = localClock(now, settings.timeZone)
+        const state = await store.state()
+        const done = new Set(state.doneDays ?? [])
+        const [hour = '23', minute = '30'] = settings.time.split(':')
+        const dueAt = Number(hour) * 60 + Number(minute)
+        const today = state.lastRunDay !== day && !done.has(day) && minutes >= dueAt
+        // 漏掉的日期（例如当晚 DSH 没开）在下次启动后补整理，一天一篇。
+        const days = await store.days()
+        const missing = days.filter(d => d < day && d !== state.lastRunDay && !done.has(d)).sort().slice(-3)
+        if (!today && missing.length === 0) return
+        for (const missed of missing) {
+          await runDreamNow(false, { day: missed }).catch(error => runtime.logger.warn(`dsh-knowledge: 补整理 ${missed} 失败: ${error instanceof Error ? error.message : String(error)}`))
+        }
+        if (today) await runDreamNow().catch(error => runtime.logger.warn(`dsh-knowledge: 每日整理失败: ${error instanceof Error ? error.message : String(error)}`))
+      })().catch(() => {})
     }
+
     const timer = setInterval(tick, 60_000)
     timer.unref?.()
     runtime.effect(() => () => clearInterval(timer))
     runtime.on('agent/turn-stopping', ({ agent, turn }) => {
-      // 「自动入库」关闭时，整轮不进入抽取，也不写回。
-      if (!rulesSettings.read().autoIngest) return
       if (!dreamSettings().enabled) return
       try {
         const events = typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
@@ -1349,6 +1359,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
 
   if (resolved.extractionEnabled) {
     runtime.on('agent/turn-stopping', ({ agent, turn }) => {
+      // 「自动入库」关闭时，整轮不进入抽取，也不写回。
+      if (!rulesSettings.read().autoIngest) return
       // 1) Trinity 轻量会话后记忆捕获（非阻塞、不影响当前会话冻结的 L0 快照）
       if (provider.trinity !== undefined) {
         try {

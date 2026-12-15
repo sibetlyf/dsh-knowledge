@@ -34,6 +34,8 @@ export interface DreamSettings {
 }
 
 export interface DreamState {
+  /** 已经生成过整理文档的日期（用于补整理与去重）。 */
+  doneDays?: string[]
   lastRunDay?: string
   lastRunAt?: number
   lastError?: string
@@ -162,6 +164,17 @@ export class DreamStore {
     await rename(temporary, join(this.directory, 'consolidated.json'))
   }
 
+  /** 缓冲里出现过的日期（升序）。 */
+  public async days(): Promise<string[]> {
+    const raw = await readFile(this.bufferPath, 'utf8').catch(() => '')
+    const set = new Set<string>()
+    for (const line of raw.split('\n')) {
+      if (line.trim().length === 0) continue
+      try { const day = (JSON.parse(line) as DreamEntry).day; if (typeof day === 'string' && day.length > 0) set.add(day) } catch { /* skip */ }
+    }
+    return [...set].sort()
+  }
+
   /** 全部日期：按写入顺序返回全部缓冲条目。 */
   public async readAll(): Promise<DreamEntry[]> {
     const raw = await readFile(this.bufferPath, 'utf8').catch(() => '')
@@ -273,7 +286,8 @@ export async function runDream(deps: DreamRunDependencies, force = false, scope:
     if (trimmed.length === 0) throw new Error('模型返回了空内容')
     const title = all ? '每日整理 · 知识库汇总' : documentTitle(day)
     const documentId = await deps.publish({ title, day: all ? today : day, body: trimmed })
-    if (!all && scope.day === undefined) await deps.store.setState({ lastRunDay: day, lastRunAt: now })
+    if (!all && scope.day === undefined) await deps.store.setState({ lastRunDay: day, lastRunAt: now, doneDays: [...new Set([...(state.doneDays ?? []), day])] })
+    else if (!all && scope.day !== undefined) await deps.store.setState({ ...state, doneDays: [...new Set([...(state.doneDays ?? []), day])] }).catch(() => {})
     if (!all && scope.day === undefined) await deps.markConsolidated?.(todayKnowledge.map(item => ({ id: item.id, updatedAt: item.updatedAt }))).catch(() => {})
     if (!all && scope.day === undefined) await deps.store.prune(deps.settings.retentionDays, day).catch(() => {})
     deps.log(`dsh-knowledge: dream ${day} wrote ${trimmed.length} chars from ${prompt.sessions} sessions`)
