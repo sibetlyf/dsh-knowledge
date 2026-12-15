@@ -411,6 +411,15 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       }
     } catch (error) { runtime.logger.warn(`dsh-knowledge: 创建默认知识库失败: ${error instanceof Error ? error.message : String(error)}`) }
   }
+  // 三层结构示例：启动时把随包附带的示例写入 <knowledgeDir>/wiki/schema.example.md。
+  try {
+    if (resolved.databasePath !== undefined && resolved.databasePath !== ':memory:') {
+      const wikiDir = join(dirname(resolved.databasePath), 'wiki')
+      mkdirSync(wikiDir, { recursive: true })
+      const example = readFileSync(new URL('../docs/three-layer-example.md', import.meta.url), 'utf8')
+      writeFileSync(join(wikiDir, 'schema.example.md'), example, 'utf8')
+    }
+  } catch { /* example is optional */ }
   void ensureDefaultBases()
 
   // ---- 自动 Wiki：任何入库（上传、网页、AI 写入、每日整理）完成后，后台把新版本编译成 Wiki 页 ----
@@ -730,6 +739,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       try {
         await archive.ingest(candidates, {
           sessionId: agent.session.id,
+          knowledgeBaseName: '会话文件',
           ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }),
           turn,
           ...lastAssistantRoute(agent.session) === undefined ? {} : { route: lastAssistantRoute(agent.session)! },
@@ -1092,7 +1102,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   job.status = 'processing'
                   try {
                     if (artifactArchiver !== undefined) {
-                      const summary = await artifactArchiver.ingest([{ path, source: 'upload' }], { sessionId: 'manual-upload', turn: Date.now() })
+                      const summary = await artifactArchiver.ingest([{ path, source: 'upload' }], { sessionId: 'manual-upload', turn: Date.now(), knowledgeBaseName: '我的上传' })
                       const item = summary.items[0]
                       if (item === undefined || item.action === 'failed' || item.action === 'skipped') throw new Error(item?.reason ?? '归档失败')
                       job.result = { ...(item.entryId === undefined ? {} : { entryId: item.entryId }), title: item.display, action: item.action }
@@ -1154,7 +1164,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   taskStore.update(task.id, { status: 'done', progress: 1, detail: '已追加到当前文档', result: { entryId: updated.id, mode: 'append', title: clip.title, words: clip.wordCount } })
                   return
                 }
-                const wanted = input.knowledgeBaseName ?? '网页抓取'
+                const wanted = input.knowledgeBaseName ?? '会话文件'
                 let baseId = input.knowledgeBaseId
                 if (baseId === undefined) {
                   const bases = await provider.listKnowledgeBases()

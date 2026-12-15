@@ -97,6 +97,7 @@ export function registerKnowledgeTools(
   register(searchKnowledgeBaseTool(provider))
   register(searchTool(provider, codec))
   register(readTool(provider, codec))
+  for (const tool of knowledgeCrudTools(provider)) register(tool)
   register(documentLifecycleTool(provider, codec))
   register(recallIncidentTool(provider, codec))
   for (const tool of documentGroupTools(provider, codec)) register(tool)
@@ -270,6 +271,92 @@ function updateKnowledgeBaseTool(provider: KnowledgeProvider, llm: LlmLike): Too
       return formatKnowledgeBaseMutation(storage, 'updated', updated)
     },
   }
+}
+
+/** 知识条目的增 / 改 / 删（查 = knowledge_search）。 */
+function knowledgeCrudTools(provider: KnowledgeProvider): ToolDefinitionLike[] {
+  return [
+    {
+      name: 'knowledge_add',
+      description: 'Create one knowledge entry (document) in a knowledge base. Use for durable knowledge that should be reusable later; prefer knowledge_search first to avoid duplicates.',
+      parameters: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          knowledgeBaseId: { type: 'string', description: 'Target knowledge base id; defaults to the default base.' },
+          group: { type: 'string', description: 'Required document group inside the base.' },
+          title: { type: 'string', description: 'Document title.' },
+          body: { type: 'string', description: 'Markdown body.' },
+          type: { type: 'string', enum: ['preference', 'fact', 'decision', 'procedure', 'lesson'], description: 'Knowledge type; default fact.' },
+          tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
+        },
+        required: ['group', 'title', 'body'],
+      },
+      output: textOutput,
+      isConcurrencySafe: () => false,
+      async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+        const args = asRecord(raw)
+        const title = requireNonEmptyString(args.title, 'title', 400)
+        const body = requireNonEmptyString(args.body, 'body', 1000000)
+        const group = requireNonEmptyString(args.group, 'group', 120)
+        const knowledgeBaseId = typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? args.knowledgeBaseId.trim() : 'default'
+        const type = typeof args.type === 'string' && ['preference', 'fact', 'decision', 'procedure', 'lesson'].includes(args.type) ? args.type : 'fact'
+        const tags = Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : []
+        const created = await provider.create({ knowledgeBaseId, group, title, body, type: type as never, tags, scope: { kind: 'global' }, confidence: 0.9 }, exec.signal)
+        return `已新增知识条目：${created.title}（id=${created.id}，版本 ${created.version}）`
+      },
+    },
+    {
+      name: 'knowledge_update',
+      description: 'Update an existing knowledge entry by id. Provide only the fields to change; pass expectedVersion (from knowledge_read/search) to avoid overwriting concurrent edits.',
+      parameters: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', description: 'Entry id.' },
+          expectedVersion: { type: 'integer', description: 'Version you last read; mismatch is rejected.' },
+          title: { type: 'string' }, body: { type: 'string' },
+          group: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
+          type: { type: 'string', enum: ['preference', 'fact', 'decision', 'procedure', 'lesson'] },
+        },
+        required: ['id'],
+      },
+      output: textOutput,
+      isConcurrencySafe: () => false,
+      async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+        const args = asRecord(raw)
+        const id = requireNonEmptyString(args.id, 'id', 200)
+        const current = await provider.get(id, exec.signal)
+        if (current === undefined) throw new Error(`knowledge entry ${id} was not found`)
+        const next = {
+          ...current,
+          ...typeof args.title === 'string' && args.title.trim() ? { title: args.title.trim() } : {},
+          ...typeof args.body === 'string' && args.body.trim() ? { body: args.body } : {},
+          ...typeof args.group === 'string' && args.group.trim() ? { group: args.group.trim() } : {},
+          ...typeof args.type === 'string' && ['preference', 'fact', 'decision', 'procedure', 'lesson'].includes(args.type) ? { type: args.type } : {},
+          ...Array.isArray(args.tags) ? { tags: args.tags.filter((tag): tag is string => typeof tag === 'string') } : {},
+        }
+        const expected = typeof args.expectedVersion === 'number' ? args.expectedVersion : current.version
+        const updated = await provider.update(id, next as never, exec.signal, expected)
+        return `已更新知识条目：${updated.title}（id=${updated.id}，新版本 ${updated.version}）`
+      },
+    },
+    {
+      name: 'knowledge_delete',
+      description: 'Delete a knowledge entry by id (moves it to trash; the row is kept as inactive).',
+      parameters: {
+        type: 'object', additionalProperties: false,
+        properties: { id: { type: 'string', description: 'Entry id.' } },
+        required: ['id'],
+      },
+      output: textOutput,
+      isConcurrencySafe: () => false,
+      async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
+        const args = asRecord(raw)
+        const id = requireNonEmptyString(args.id, 'id', 200)
+        await provider.delete(id, exec.signal)
+        return `已删除知识条目：${id}`
+      },
+    },
+  ]
 }
 
 function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): ToolDefinitionLike {
