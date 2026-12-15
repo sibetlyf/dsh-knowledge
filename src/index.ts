@@ -400,6 +400,19 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     }
     return undefined
   }
+  // 默认两个知识库：用户上传的附件、会话中涉及的文件（上传和生成）；不存在时自动创建。
+  const ensureDefaultBases = async (): Promise<void> => {
+    try {
+      const existing = await provider.listKnowledgeBases()
+      for (const name of ['我的上传', '会话文件']) {
+        if (!existing.some(base => base.name === name)) {
+          await provider.createKnowledgeBase({ name, description: name === '我的上传' ? '用户自己上传的附件与文档' : '会话中涉及的文件：上传与生成的制品', defaultTags: [], extractionInstructions: '', writebackPolicy: 'conservative' })
+        }
+      }
+    } catch (error) { runtime.logger.warn(`dsh-knowledge: 创建默认知识库失败: ${error instanceof Error ? error.message : String(error)}`) }
+  }
+  void ensureDefaultBases()
+
   // ---- 自动 Wiki：任何入库（上传、网页、AI 写入、每日整理）完成后，后台把新版本编译成 Wiki 页 ----
   const wikiAuto = new Map<string, { version: number; failedAt?: number }>()
   const wikiAutoFile = resolved.databasePath === undefined || resolved.databasePath === ':memory:' ? undefined : join(dirname(resolved.databasePath), 'wiki-auto.json')
@@ -472,7 +485,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       }
     } finally { wikiCompiling = false }
   }
-  if (provider.buildWikiForEntry !== undefined) {
+  if (provider.buildWikiForEntry !== undefined && (resolved as unknown as { wikiAutoEnabled?: boolean }).wikiAutoEnabled === true) {
     const wikiTimer = setInterval(() => { void compilePendingWiki() }, 30_000)
     wikiTimer.unref?.()
     runtime.effect(() => () => clearInterval(wikiTimer))

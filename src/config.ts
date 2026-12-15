@@ -61,6 +61,7 @@ export interface Config {
   autoWritableMountEnabled: boolean
   autoWritableMountWriteMode: 'direct' | 'audit'
   dreamEnabled: boolean
+  wikiAutoEnabled: boolean
   dreamTime: string
   dreamTimeZone: string
   dreamBaseName: string
@@ -83,7 +84,7 @@ export const Config: Schema<Config> = Schema.object({
   apiPrefix: Schema.string().default('/knowledge-api/v1'),
   exposeWeb: Schema.boolean().default(true),
   webPath: Schema.string().default('/knowledge'),
-  extractionEnabled: Schema.boolean().default(true),
+  extractionEnabled: Schema.boolean().default(false),
   extractionProvider: Schema.string(),
   extractionModel: Schema.string(),
   extractionMaxTokens: Schema.number().min(128).max(8192).default(4096),
@@ -116,7 +117,7 @@ export const Config: Schema<Config> = Schema.object({
   trustedShareOrigins: Schema.array(Schema.string()).default([]).description('允许分享导入在指定的精确 Origin 上使用内网 DNS 回流。不支持通配符；已安装远程访问插件时会自动合并其可信 Origin。'),
   artifactArchiveEnabled: Schema.boolean().default(true),
   artifactArchivePath: Schema.string(),
-  artifactArchiveBaseName: Schema.string().default('资料库（上传与解析）'),
+  artifactArchiveBaseName: Schema.string().default('我的上传'),
   artifactArchiveAutoMount: Schema.boolean().default(true),
   artifactArchiveMaxFileBytes: Schema.number().min(1024).max(1024 * 1024 * 1024).default(32 * 1024 * 1024),
   artifactArchiveMaxChars: Schema.number().min(1000).max(2_000_000).default(46_000),
@@ -125,7 +126,8 @@ export const Config: Schema<Config> = Schema.object({
   autoWritableMountEnabled: Schema.boolean().default(true),
   autoWritableMountWriteMode: Schema.union(['direct', 'audit']).default('direct'),
   /** Nightly consolidation of the day's conversations into one Markdown note. */
-  dreamEnabled: Schema.boolean().default(true),
+  dreamEnabled: Schema.boolean().default(false),
+  wikiAutoEnabled: Schema.boolean().default(false),
   dreamTime: Schema.string().default('23:30'),
   dreamTimeZone: Schema.string().default('Asia/Shanghai'),
   dreamBaseName: Schema.string().default('每日整理'),
@@ -222,7 +224,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
     recallMaxChars: config.recallMaxChars ?? 5000,
     trustedShareOrigins: normalizeTrustedShareOrigins(config.trustedShareOrigins ?? []),
     artifactArchiveEnabled: config.artifactArchiveEnabled ?? true,
-    artifactArchiveBaseName: config.artifactArchiveBaseName ?? '资料库（上传与解析）',
+    artifactArchiveBaseName: config.artifactArchiveBaseName ?? '我的上传',
     artifactArchiveAutoMount: config.artifactArchiveAutoMount ?? true,
     artifactArchiveMaxFileBytes: config.artifactArchiveMaxFileBytes ?? 32 * 1024 * 1024,
     artifactArchiveMaxChars: config.artifactArchiveMaxChars ?? 46_000,
@@ -230,7 +232,8 @@ export function resolveConfig(config: Config): ResolvedConfig {
     artifactArchiveExclude: config.artifactArchiveExclude ?? ['**/.env', '**/.git/**'],
     autoWritableMountEnabled: config.autoWritableMountEnabled ?? true,
     autoWritableMountWriteMode: config.autoWritableMountWriteMode ?? 'direct',
-    dreamEnabled: config.dreamEnabled ?? true,
+    dreamEnabled: config.dreamEnabled ?? false,
+  wikiAutoEnabled: config.wikiAutoEnabled ?? false,
     dreamTime: normalizeDreamTime(config.dreamTime ?? '23:30'),
     dreamTimeZone: config.dreamTimeZone ?? 'Asia/Shanghai',
     dreamBaseName: (config.dreamBaseName ?? '每日整理').trim() || '每日整理',
