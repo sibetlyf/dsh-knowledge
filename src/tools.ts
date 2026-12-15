@@ -119,6 +119,7 @@ export function registerKnowledgeTools(
   register(docReadTool(provider))
   register(docApplyEditTool(provider))
   register(wikiBuildTool(ctx, provider))
+  register(wikiSaveAnswerTool(provider))
   register(skillListTool(provider))
   register(skillHarvestTool(ctx, provider))
   register(skillFuelTool(ctx, provider))
@@ -1101,6 +1102,40 @@ function docApplyEditTool(provider: KnowledgeProvider): ToolDefinitionLike {
  * 与 DSH「设置 → 模型」完全一致，插件不另存模型配置。
  * 没有可用路由时明确报错，而不是偷偷用别的模型。
  */
+/** 把一次回答（或综合结论）回填为 Wiki 页，更新 index.md 与 log.md。 */
+function wikiSaveAnswerTool(provider: KnowledgeProvider): ToolDefinitionLike {
+  return {
+    name: 'wiki_save_answer',
+    description: 'Archive a query answer as a Wiki page so valuable synthesis is not lost in chat history. Pass markdown content; the page is filed under answer-* with backlinks and a query log entry. Requires archiveWikiAnswer support.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        title: { type: 'string', description: 'Page title (stable subject).' },
+        content: { type: 'string', description: 'Markdown answer to archive; [[slug]] links become page links.' },
+        summary: { type: 'string', description: 'Optional one-line summary.' },
+        knowledgeBaseId: { type: 'string', description: 'Target knowledge base id; defaults to the default base.' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
+      },
+    },
+    output: textOutput,
+    async execute(raw: unknown): Promise<string> {
+      const args = asRecord(raw)
+      const title = typeof args.title === 'string' ? args.title.trim() : ''
+      const content = typeof args.content === 'string' ? args.content.trim() : ''
+      if (title.length === 0 || content.length === 0) throw new Error('wiki_save_answer needs title and content')
+      if (provider.archiveWikiAnswer === undefined) return 'This knowledge provider does not support archiving Wiki answers.'
+      const result = await provider.archiveWikiAnswer({
+        ...typeof args.knowledgeBaseId === 'string' && args.knowledgeBaseId.trim() ? { kbId: args.knowledgeBaseId.trim() } : {},
+        title, contentMd: content,
+        ...typeof args.summary === 'string' && args.summary.trim() ? { summary: args.summary.trim() } : {},
+        ...Array.isArray(args.tags) ? { tags: args.tags.filter((tag): tag is string => typeof tag === 'string') } : {},
+      })
+      return `Archived Wiki answer: ${result.title} ([[${result.slug}]]) in ${result.kbId}`
+    },
+  }
+}
+
 function wikiBuildTool(ctx: RuntimeContextLike, provider: KnowledgeProvider): ToolDefinitionLike {
   return {
     name: 'wiki_build',

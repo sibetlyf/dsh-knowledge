@@ -20,6 +20,7 @@ import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
 import { createDreamSettingsStore } from './dream-settings.js'
 import { createRulesSettingsStore } from './rules-settings.js'
+import { setWikiSchemaProvider } from './wiki/ingest.js'
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
 import { registerKnowledgeActivityControl } from './activity-control.js'
 import { registerWritebackControl } from './writeback/control.js'
@@ -337,6 +338,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
 
   // 用户自定义抽取规则：写在设置页，注入抽取提示词。
   const rulesSettings = createRulesSettingsStore(resolved.databasePath)
+  setWikiSchemaProvider(() => rulesSettings.read().wikiSchema)
 
   const coordinator = new ExtractionCoordinator(runtime, provider, resolved, () => (
     clientSettings.writebackProvider && clientSettings.writebackModel
@@ -419,7 +421,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return updated.id
   }
   let dreamRunning = false
-  const runDreamNow = async (force = false): Promise<unknown> => {
+  const runDreamNow = async (force = false, scope: { day?: string; all?: boolean } = {}): Promise<unknown> => {
     if (dreamStore === undefined) throw Object.assign(new Error('当前知识库没有可写的本地目录'), { status: 409 })
     if (dreamRunning) throw Object.assign(new Error('每日整理正在运行'), { status: 409 })
     dreamRunning = true
@@ -468,7 +470,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           await dreamStore.recordConsolidated(items)
         },
         log: message => runtime.logger.info(message),
-      }, force)
+      }, force, scope)
     } finally {
       dreamRunning = false
     }
@@ -1010,7 +1012,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             write: (patch: { rules?: string; autoIngest?: boolean }) => rulesSettings.write(patch),
             preview: () => {
               const current = rulesSettings.read()
-              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest }
+              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema }
             },
           },
           task: (id: string) => taskStore.get(id),
@@ -1238,8 +1240,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(dreamSettingsStore.write(patch)))
             return
           }
-          if (req.method === 'POST') {
-            const result = await runDreamNow(true)
+            if (req.method === 'POST') {
+            const chunks: Buffer[] = []
+            for await (const chunk of req) chunks.push(Buffer.from(chunk))
+            let body: { day?: string; all?: boolean } = {}
+            try { body = chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8')) as { day?: string; all?: boolean } } catch { body = {} }
+            const day = typeof body.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.day) ? body.day : undefined
+            const scope = { ...day === undefined ? {} : { day }, ...body.all === true ? { all: true } : {} }
+            const result = await runDreamNow(true, scope)
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(result))
             return
           }

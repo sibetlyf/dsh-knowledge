@@ -68,6 +68,10 @@ const DEFAULT_BUDGET = 8000
 const DEFAULT_MAX_PAGES = 8
 const SECTION_CHAR_BUDGET = 2400
 
+let wikiSchemaProvider: () => string = () => ''
+/** 设置 Wiki Schema 读取器（设置页可编辑），每次编译实时读取。 */
+export function setWikiSchemaProvider(getter: () => string): void { wikiSchemaProvider = getter }
+
 export function buildWikiSectionPrompt(input: {
   documentTitle: string
   section: WikiDocSection
@@ -89,6 +93,7 @@ export function buildWikiSectionPrompt(input: {
     '6. 这是写给人看的页面，不是 agent 记忆：必须包含「## 当前状态」（一段话说明现在进行到哪、读者接下来要做什么）、「## 已定决策」（谁、何时定的、放弃了什么）、「## 未决问题」（负责人 + 下一步）。没有内容的小节写「无」。',
     '7. 失忆测试：如果把这一页交给失忆的自己或一个新人，能否只凭它重建当前状态并继续推进？不能就补充必要事实，不要写流水账；只保留重要决策、待办与结论。',
     '8. 每个小节仍必须带 [c:chunk-id] 引用；「当前状态 / 未决问题」若来自归纳，引用支持该归纳的 chunk。',
+    ...(wikiSchemaProvider().trim().length === 0 ? [] : ['', 'Wiki Schema（用户维护的约定，必须遵守）：', '', wikiSchemaProvider().trim()]),
   ].join('\n')
 
   const parts = [`## 文档：${input.documentTitle}`, `## 本节：${input.section.heading}`, '## 可用来源', chunkText]

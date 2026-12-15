@@ -80,9 +80,9 @@ export interface KnowledgeApiOptions {
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
   rulesSettings?: {
-    read(): { rules: string; autoIngest: boolean }
-    write(patch: { rules?: string; autoIngest?: boolean }): { rules: string; autoIngest: boolean }
-    preview(): { policy: string; system: string; rules: string; autoIngest: boolean }
+    read(): { rules: string; autoIngest: boolean; wikiSchema: string }
+    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string }): { rules: string; autoIngest: boolean; wikiSchema: string }
+    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string }
   }
   task?: (id: string) => unknown
   officePreviewDir?: string
@@ -1359,6 +1359,7 @@ async function dispatch(
       return sendJson(res, 200, options.rulesSettings.write({
         ...typeof body.rules === 'string' ? { rules: body.rules } : {},
         ...typeof body.autoIngest === 'boolean' ? { autoIngest: body.autoIngest } : {},
+        ...typeof body.wikiSchema === 'string' ? { wikiSchema: body.wikiSchema } : {},
       }))
     }
   }

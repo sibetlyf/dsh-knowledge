@@ -162,6 +162,17 @@ export class DreamStore {
     await rename(temporary, join(this.directory, 'consolidated.json'))
   }
 
+  /** 全部日期：按写入顺序返回全部缓冲条目。 */
+  public async readAll(): Promise<DreamEntry[]> {
+    const raw = await readFile(this.bufferPath, 'utf8').catch(() => '')
+    const entries: DreamEntry[] = []
+    for (const line of raw.split('\n')) {
+      if (line.trim().length === 0) continue
+      try { entries.push(JSON.parse(line) as DreamEntry) } catch { /* skip damaged line */ }
+    }
+    return entries
+  }
+
   public async readDay(day: string): Promise<DreamEntry[]> {
     const raw = await readFile(this.bufferPath, 'utf8').catch(() => '')
     const entries: DreamEntry[] = []
@@ -232,23 +243,26 @@ export interface DreamRunResult {
 }
 
 /** Run tonight's consolidation once. Safe to call repeatedly: state guards re-runs. */
-export async function runDream(deps: DreamRunDependencies, force = false): Promise<DreamRunResult> {
+export async function runDream(deps: DreamRunDependencies, force = false, scope: { day?: string; all?: boolean } = {}): Promise<DreamRunResult> {
   const now = deps.now()
-  const { day } = localClock(now, deps.settings.timeZone)
+  const today = localClock(now, deps.settings.timeZone).day
+  const day = scope.day ?? today
+  const all = scope.all === true
   const state = await deps.store.state()
   // A manual run ignores the clock and the failure cooldown; the same-day
   // document is updated in place, so running twice never duplicates it.
-  if (!force && !dreamDue(now, deps.settings, state)) return { status: 'skipped', day, reason: 'not due' }
+  if (!force && !all && scope.day === undefined && !dreamDue(now, deps.settings, state)) return { status: 'skipped', day, reason: 'not due' }
 
-  const entries = await deps.store.readDay(day)
+  const entries = all ? await deps.store.readAll() : await deps.store.readDay(day)
+  if (all && entries.length === 0) return { status: 'skipped', day, reason: 'no entries' }
   if (entries.length === 0) {
-    await deps.store.setState({ ...state, lastRunDay: day, lastRunAt: now })
+    if (!all && scope.day === undefined) await deps.store.setState({ ...state, lastRunDay: day, lastRunAt: now })
     deps.log(`dsh-knowledge: dream ${day} had no conversation text`)
     return { status: 'skipped', day, reason: 'no entries' }
   }
 
-  const prompt = renderDreamPrompt(entries, day, deps.settings.maxInputChars)
-  const todayKnowledge = (await deps.collectTodayKnowledge?.().catch(() => [])) ?? []
+  const prompt = renderDreamPrompt(entries, all ? '全部日期' : day, deps.settings.maxInputChars)
+  const todayKnowledge = all || scope.day !== undefined ? [] : (await deps.collectTodayKnowledge?.().catch(() => [])) ?? []
   const knowledgeBlock = todayKnowledge.length === 0 ? '' : [
     '', '', '## 当天写入 AI 知识库的零散条目（请按场景归并）',
     ...todayKnowledge.slice(0, 20).map((item, index) => `### ${index + 1}. ${item.title}${item.group === undefined ? '' : `（分组：${item.group}）`}\n${item.body.slice(0, 600)}`),
@@ -257,10 +271,11 @@ export async function runDream(deps: DreamRunDependencies, force = false): Promi
     const body = await deps.complete({ system: SYSTEM, user: `日期：${day}\n\n${prompt.text}${knowledgeBlock}` })
     const trimmed = body.trim()
     if (trimmed.length === 0) throw new Error('模型返回了空内容')
-    const documentId = await deps.publish({ title: documentTitle(day), day, body: trimmed })
-    await deps.store.setState({ lastRunDay: day, lastRunAt: now })
-    await deps.markConsolidated?.(todayKnowledge.map(item => ({ id: item.id, updatedAt: item.updatedAt }))).catch(() => {})
-    await deps.store.prune(deps.settings.retentionDays, day).catch(() => {})
+    const title = all ? '每日整理 · 知识库汇总' : documentTitle(day)
+    const documentId = await deps.publish({ title, day: all ? today : day, body: trimmed })
+    if (!all && scope.day === undefined) await deps.store.setState({ lastRunDay: day, lastRunAt: now })
+    if (!all && scope.day === undefined) await deps.markConsolidated?.(todayKnowledge.map(item => ({ id: item.id, updatedAt: item.updatedAt }))).catch(() => {})
+    if (!all && scope.day === undefined) await deps.store.prune(deps.settings.retentionDays, day).catch(() => {})
     deps.log(`dsh-knowledge: dream ${day} wrote ${trimmed.length} chars from ${prompt.sessions} sessions`)
     return { status: 'written', day, sessions: prompt.sessions, turns: prompt.turns, documentId }
   } catch (error) {

@@ -1083,6 +1083,7 @@ export function KnowledgeNativeRepo({
   const [dreamForm, setDreamForm] = useState<DreamForm>()
   const [dreamBusy, setDreamBusy] = useState(false)
   const [dreamNotice, setDreamNotice] = useState('')
+  const [dreamDay, setDreamDay] = useState('')
   const loadDream = async (): Promise<void> => {
     try {
       const response = await fetch('/knowledge-control/v1/dream', {
@@ -1134,7 +1135,7 @@ export function KnowledgeNativeRepo({
       setDreamBusy(false)
     }
   }
-  const runDreamNow = async (): Promise<void> => {
+  const runDreamNow = async (scope: { day?: string; all?: boolean } = {}): Promise<void> => {
     if (dreamBusy) return
     setDreamBusy(true)
     setDreamNotice('正在整理…')
@@ -1142,7 +1143,8 @@ export function KnowledgeNativeRepo({
       const response = await fetch('/knowledge-control/v1/dream', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'x-dsh-knowledge-client': 'management-web' },
+        headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' },
+        body: JSON.stringify(scope),
       })
       const payload = await response.json().catch(() => ({})) as { status?: string; reason?: string; day?: string }
       if (!response.ok) throw new Error(payload.reason ?? `HTTP ${response.status}`)
@@ -1156,7 +1158,7 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string }>()
   const [promptPreview, setPromptPreview] = useState('')
   const [rulesBusy, setRulesBusy] = useState(false)
   const [rulesNotice, setRulesNotice] = useState('')
@@ -1165,7 +1167,7 @@ export function KnowledgeNativeRepo({
     try {
       const value = await requestJson(apiBase, 'rules-settings', undefined)
       const record = value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
-      setRulesForm({ rules: asText(record.rules), autoIngest: record.autoIngest !== false })
+      setRulesForm({ rules: asText(record.rules), autoIngest: record.autoIngest !== false, wikiSchema: asText(record.wikiSchema) })
       const preview = record.preview !== null && typeof record.preview === 'object' ? record.preview as Record<string, unknown> : {}
       setPromptPreview(asText(preview.system))
     } catch (failure) {
@@ -1177,7 +1179,7 @@ export function KnowledgeNativeRepo({
     setRulesBusy(true)
     setRulesNotice('')
     try {
-      await requestJson(apiBase, 'rules-settings', undefined, { method: 'PUT', body: { rules: rulesForm.rules, autoIngest: rulesForm.autoIngest } })
+      await requestJson(apiBase, 'rules-settings', undefined, { method: 'PUT', body: { rules: rulesForm.rules, autoIngest: rulesForm.autoIngest, wikiSchema: rulesForm.wikiSchema } })
       setRulesNotice('已保存，下一次抽取生效')
       void loadRules()
     } catch (failure) {
@@ -1886,7 +1888,9 @@ export function KnowledgeNativeRepo({
               dreamNotice={dreamNotice}
               onDreamChange={next => setDreamForm(next)}
               onDreamSave={() => { void saveDream() }}
-              onDreamRun={() => { void runDreamNow() }}
+              onDreamRun={(day, all) => { void runDreamNow({ ...day.length === 0 ? {} : { day }, ...all === true ? { all: true } : {} }) }}
+              dreamDay={dreamDay}
+              onDreamDayChange={setDreamDay}
               rules={rulesForm}
               rulesBusy={rulesBusy}
               rulesNotice={rulesNotice}
@@ -2158,17 +2162,19 @@ interface RepoConfigPageProps {
   dreamNotice: string
   onDreamChange: (next: RepoDreamForm) => void
   onDreamSave: () => void
-  onDreamRun: () => void
-  rules: { rules: string; autoIngest: boolean } | undefined
+  onDreamRun: (day: string, all?: boolean) => void
+  dreamDay: string
+  onDreamDayChange: (day: string) => void
+  rules: { rules: string; autoIngest: boolean; wikiSchema: string } | undefined
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string; autoIngest: boolean }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string }) => void
   onRulesSave: () => void
   promptPreview: string
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview }: RepoConfigPageProps) {
+function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
@@ -2254,7 +2260,10 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
             </p>
             <div className="dsh-knowledge-repo-create-actions">
               <button type="button" disabled={dreamBusy || dream === undefined} onClick={onDreamSave}>{dreamBusy ? '处理中…' : '保存自动整理'}</button>
-              <button type="button" disabled={dreamBusy} onClick={onDreamRun}>立即整理</button>
+              <button type="button" disabled={dreamBusy} onClick={() => onDreamRun('')}>立即整理（今天）</button>
+              <input type="date" aria-label="整理日期" value={dreamDay} disabled={dreamBusy} onChange={event => onDreamDayChange(event.target.value)} />
+              <button type="button" disabled={dreamBusy || dreamDay.length === 0} onClick={() => onDreamRun(dreamDay)}>整理指定日期</button>
+              <button type="button" disabled={dreamBusy} onClick={() => onDreamRun('', true)}>整理整个知识库</button>
             </div>
             {dreamNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{dreamNotice}</em>}
           </section>
@@ -2284,7 +2293,21 @@ function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose,
               placeholder="每行一条规则…"
               value={rules?.rules ?? ''}
               disabled={rulesBusy}
-              onChange={event => onRulesChange({ rules: event.target.value, autoIngest: rules?.autoIngest ?? true })}
+              onChange={event => onRulesChange({ rules: event.target.value, autoIngest: rules?.autoIngest ?? true, wikiSchema: rules?.wikiSchema ?? '' })}
+            />
+            <label className="dsh-knowledge-repo-config-row">
+              <span>Wiki Schema</span>
+              <span className="dsh-knowledge-repo-config-target">决定 Wiki 编译时遵守的约定（页面结构、命名、维护流程）。</span>
+            </label>
+            <textarea
+              className="dsh-knowledge-repo-config-rules"
+              aria-label="Wiki Schema"
+              rows={6}
+              maxLength={6000}
+              placeholder="Wiki Schema（默认已填，可修改）…"
+              value={rules?.wikiSchema ?? ''}
+              disabled={rulesBusy}
+              onChange={event => rules !== undefined && onRulesChange({ ...rules, wikiSchema: event.target.value })}
             />
             <details className="dsh-knowledge-repo-prompt-preview">
               <summary>{`查看当前生效的提示词（含默认规则，${promptPreview.length} 字符）`}</summary>
