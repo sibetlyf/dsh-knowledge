@@ -5,7 +5,7 @@ import { CloudSyncManager } from './cloud-sync.js'
 import { NoteVault } from './notes/vault.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
@@ -390,6 +390,75 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     }
     return undefined
   }
+  // ---- 自动 Wiki：任何入库（上传、网页、AI 写入、每日整理）完成后，后台把新版本编译成 Wiki 页 ----
+  const wikiAuto = new Map<string, { version: number; failedAt?: number }>()
+  const wikiAutoFile = resolved.databasePath === undefined || resolved.databasePath === ':memory:' ? undefined : join(dirname(resolved.databasePath), 'wiki-auto.json')
+  if (wikiAutoFile !== undefined) {
+    try {
+      const parsed = JSON.parse(readFileSync(wikiAutoFile, 'utf8')) as Record<string, { version?: unknown } | number>
+      for (const [id, value] of Object.entries(parsed)) {
+        const version = typeof value === 'number' ? value : (typeof value?.version === 'number' ? value.version : undefined)
+        if (version !== undefined) wikiAuto.set(id, { version })
+      }
+    } catch { /* first run */ }
+  }
+  const saveWikiAuto = (): void => {
+    if (wikiAutoFile === undefined) return
+    try {
+      writeFileSync(wikiAutoFile, JSON.stringify(Object.fromEntries([...wikiAuto].filter(([, v]) => v.failedAt === undefined).map(([id, v]) => [id, { version: v.version }])), null, 2))
+    } catch { /* best effort */ }
+  }
+  let wikiCompiling = false
+  const compilePendingWiki = async (): Promise<void> => {
+    if (wikiCompiling || provider.buildWikiForEntry === undefined) return
+    const route = await dreamRoute()
+    if (route === undefined) return
+    let entries: Array<{ id: string; version: number; body: string }> = []
+    try { entries = (await provider.list({ status: 'active', limit: 200 })).items } catch { return }
+    const now = Date.now()
+    const pending = entries.filter(entry => {
+      const record = wikiAuto.get(entry.id)
+      if (record !== undefined && record.failedAt !== undefined && now - record.failedAt < 5 * 60_000) return false
+      if (record !== undefined && record.version >= entry.version && record.failedAt === undefined) return false
+      return entry.body.trim().length > 0
+    })
+    if (pending.length === 0) return
+    wikiCompiling = true
+    const callModel = async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
+      let text = ''
+      for await (const chunk of runtime.llm.stream({
+        provider: route.provider, model: route.model, system: request.system,
+        messages: [{ id: randomBytes(8).toString('hex'), role: 'user', source: { kind: 'plugin', plugin: 'dsh-knowledge:wiki-auto' }, content: [{ type: 'text', text: request.user }] }],
+        maxTokens: request.maxTokens, temperature: 0,
+      })) {
+        if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+      }
+      return text
+    }
+    try {
+      for (const entry of pending.slice(0, 3)) {
+        try {
+          const result = await provider.buildWikiForEntry(entry.id, { callModel, maxPages: 6, budgetTokens: 8000 })
+          if (result.status === 'done' || result.status === 'partial') {
+            wikiAuto.set(entry.id, { version: entry.version })
+            saveWikiAuto()
+          } else {
+            wikiAuto.set(entry.id, { version: wikiAuto.get(entry.id)?.version ?? 0, failedAt: Date.now() })
+          }
+        } catch (error) {
+          wikiAuto.set(entry.id, { version: wikiAuto.get(entry.id)?.version ?? 0, failedAt: Date.now() })
+          runtime.logger.warn(`dsh-knowledge: 自动 Wiki 编译失败（${entry.id}）: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    } finally { wikiCompiling = false }
+  }
+  if (provider.buildWikiForEntry !== undefined) {
+    const wikiTimer = setInterval(() => { void compilePendingWiki() }, 30_000)
+    wikiTimer.unref?.()
+    runtime.effect(() => () => clearInterval(wikiTimer))
+    void compilePendingWiki()
+  }
+
   const dreamPublish = async (input: { title: string; day: string; body: string }): Promise<string> => {
     const bases = await provider.listKnowledgeBases()
     let base = bases.find(item => item.name === dreamSettings().baseName)
