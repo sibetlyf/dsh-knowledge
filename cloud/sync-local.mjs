@@ -214,6 +214,11 @@ async function pullCloud(local, remote, map, remoteBases, localBases) {
   let failed = 0
   for (const cloudBase of remoteBases) {
     if (baseFilter !== undefined && cloudBase.name !== baseFilter && cloudBase.id !== baseFilter) continue
+    // map.skipMirror：按云端库 id 或名字跳过镜像（本地删除“云端·*”镜像库后不再自动重建）。
+    if (mirror && Array.isArray(map.skipMirror) && map.skipMirror.some(rule => rule === cloudBase.id || rule === cloudBase.name)) {
+      console.log(`跳过云端镜像库: ${cloudBase.name}`)
+      continue
+    }
     const mappedLocalId = Object.entries(map.bases).find(([, cloudId]) => cloudId === cloudBase.id)?.[0]
     let localBase
     if (mirror) {
