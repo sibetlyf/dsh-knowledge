@@ -397,7 +397,7 @@ export class ArtifactArchiver {
       : this.displayPath(absolute, baseDir)
     const key = pathKey(absolute)
     const skipped = (reason: string): CaptureOutcome => ({ action: 'skipped', item: { path: absolute, display, action: 'skipped', reason }, key })
-    if (this.isExcluded(absolute)) return skipped('命中默认排除目录')
+    if (this.isExcluded(absolute, candidate.source)) return skipped('命中默认排除目录或系统技能文件')
     // Paths inferred from tool arguments and command text are not user intent:
     // keep them inside the session workspace so nothing outside is archived.
     if (this.options.restrictAutoCaptureToWorkspace !== false && baseDir !== undefined
@@ -957,12 +957,22 @@ export class ArtifactArchiver {
     return stripHashPrefix(basename(absolute))
   }
 
-  private isExcluded(absolute: string): boolean {
+  private isExcluded(absolute: string, source?: ArtifactCandidate['source']): boolean {
     const root = pathKey(this.root)
     const key = pathKey(absolute)
     if (key === root) return true
     const prefix = root.endsWith(sep) ? root : `${root}${sep}`
-    return key.startsWith(prefix)
+    if (key.startsWith(prefix)) return true
+    // 自动采集时排除 Agent 技能文件（SKILL.md）及 Ciri / DSH 内部状态目录，避免污染「会话文件」与「Ciri 知识库」
+    if (source !== 'upload') {
+      const posix = toPosix(absolute).toLowerCase()
+      const base = basename(absolute).toLowerCase()
+      if (base === 'skill.md') return true
+      if (/\/(?:\.dsh-ciri|ciri-bridge|ciri-cache|\.dsh|\.agents\/skills|builtin-skills|capability-skills)\//u.test(posix)) {
+        return true
+      }
+    }
+    return false
   }
 
   private blobPath(sha256: string, extension: string): string {

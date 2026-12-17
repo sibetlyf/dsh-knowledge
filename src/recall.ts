@@ -1,6 +1,7 @@
 import type { ResolvedConfig } from './config.js'
 import type { KnowledgeProvider } from './provider.js'
 import { usageRecorder } from './recall-usage.js'
+import { renderKnowledgePrompt } from './knowledge-prompt.js'
 import { formatWikiHits } from './wiki/search.js'
 import {
   formatAutomaticRecall,
@@ -168,6 +169,7 @@ export function registerKnowledgeCatalog(
   provider: KnowledgeProvider,
   _config: ResolvedConfig,
   ciriPolicy?: CiriRecallPolicy,
+  options: { allowSave?: () => boolean } = {},
 ): () => void {
   return ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const transformed = await next()
@@ -177,33 +179,47 @@ export function registerKnowledgeCatalog(
       const ciriBaseName = ciriPolicy?.ciriBaseName()
       const bases = (await provider.listKnowledgeBases(context.signal))
         .filter(base => base.status === 'active' && (!preferCiri || !ciriBaseName || base.name !== ciriBaseName))
-        .sort((a, b) => a.id.localeCompare(b.id))
-      const kbLines: string[] = []
-      for (const base of bases) {
+        .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+      // 每个库一次轻量索引查询（limit:1）取文档数；只读 L0 摘要，不加载正文。
+      const stats = await Promise.all(bases.map(async base => {
+        const count = await provider.listDocumentIndex({ knowledgeBaseIds: [base.id], limit: 1 }, context.signal)
+          .then(result => result.total)
+          .catch(() => 0)
         const abstract = await provider.hierarchyAbstract?.(base.id).catch(() => undefined)
         const firstLine = abstract
           ?.split('\n')
           .map(line => line.trim())
           .find(line => line.length > 0 && !line.startsWith('#'))
-        const desc = (firstLine ?? base.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || '通用知识库'
-        const wikiCount = provider.listWikiPages?.(base.id)?.length ?? 0
-        const wikiNote = wikiCount > 0 ? `（${wikiCount} 页 Wiki）` : ''
-        kbLines.push(`- ${base.name} [${base.id}]：${desc}${wikiNote}`)
+        return {
+          base,
+          count,
+          wikiCount: provider.listWikiPages?.(base.id)?.length ?? 0,
+          desc: (firstLine ?? base.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        }
+      }))
+      const nonEmpty = stats.filter(item => item.count > 0 || item.wikiCount > 0)
+      const empty = stats.filter(item => item.count === 0 && item.wikiCount === 0)
+      const catalogLines: string[] = []
+      // 有内容的库优先展示；数量相同按名称，顺序稳定不抖动。
+      const shown = [...nonEmpty]
+        .sort((a, b) => (b.count - a.count) || a.base.name.localeCompare(b.base.name, 'zh-CN'))
+        .slice(0, 12)
+      for (const item of shown) {
+        const meta = [item.count > 0 ? `${item.count} 篇` : '', item.wikiCount > 0 ? `Wiki ${item.wikiCount} 页` : '']
+          .filter(Boolean)
+          .join(' · ')
+        catalogLines.push(`- **${item.base.name}**（${meta}）：${item.desc || '通用知识库'}`)
       }
-      const baseCatalog = kbLines.join('\n')
-      const sessionId = context.agent.session.id
-      const text = preferCiri
-        ? [
-            '## 知识库（只读）',
-            '个人画像与日常短记忆优先用 Ciri 的 `memory`；查用户资料、上传文件、网页、收藏与 Wiki 调用 `kb_search` / `kb_read`。',
-            ...(baseCatalog ? [baseCatalog] : []),
-          ].join('\n')
-        : [
-            '## 知识库（只读）',
-            '查知识库资料、上传文档、网页、收藏与 Wiki 直接调用 `kb_search`（自动融合 Wiki 与原文），需要正文再调 `kb_read`。',
-            ...(baseCatalog ? [baseCatalog] : []),
-          ].join('\n')
-      if (text.length === 0) return transformed
+      if (nonEmpty.length > shown.length) catalogLines.push(`- … 另有 ${nonEmpty.length - shown.length} 个资料库，可用 kb_search("目录") 查看。`)
+      if (empty.length > 0) {
+        const names = empty.slice(0, 8).map(item => item.base.name).join('、')
+        catalogLines.push(`- 空库（暂无可检索内容）：${names}${empty.length > 8 ? ' 等' : ''}`)
+      }
+      let baseCatalog = catalogLines.join('\n')
+      // L0 目录固定预算，资料库多时也不挤占对话上下文。
+      if (baseCatalog.length > 1600) baseCatalog = `${baseCatalog.slice(0, 1580)}…（完整目录用 kb_search("目录") 查看）`
+      const allowSave = options.allowSave?.() === true
+      const text = renderKnowledgePrompt({ mode: preferCiri ? 'ciri' : 'default', baseCatalog, hasSave: allowSave })
       const existingSections = Array.isArray(transformed.sections)
         ? transformed.sections.filter(item => item.name !== 'dsh-knowledge:mounts')
         : []

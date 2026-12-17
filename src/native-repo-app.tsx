@@ -1458,9 +1458,10 @@ export function KnowledgeNativeRepo({
     const rankOf = (name: string): number => {
       const t = name.trim()
       if (t === '会话文件') return 0
-      if (t === '我的资料') return 1
-      if (isAiBase(t)) return 2
-      if (t === '我的收藏') return 3
+      if (t === '我的上传' || t === '我的资料') return 1
+      if (t === 'Ciri 知识库' || t === 'Ciri 大脑') return 2
+      if (isAiBase(t)) return 3
+      if (t === '我的收藏') return 4
       return 10
     }
     return bases
@@ -2243,7 +2244,7 @@ export function KnowledgeNativeRepo({
           onContextMenu={event => {
             if (event.target === event.currentTarget) {
               event.preventDefault()
-              const fallback = bases.find(b => b.id === openBaseId) ?? bases.find(b => b.name === '我的资料') ?? bases[0]
+              const fallback = bases.find(b => b.id === openBaseId) ?? bases.find(b => b.name === '我的上传') ?? bases[0]
               if (fallback !== undefined) setRowMenu({ kind: 'base', baseId: fallback.id, baseName: fallback.name, x: event.clientX, y: event.clientY })
             }
           }}
@@ -2487,7 +2488,7 @@ export function KnowledgeNativeRepo({
                   }}>抓取网页并追加到当前文档…</button>
                   <button type="button" role="menuitem" onClick={() => {
                     setRowMenu(undefined)
-                    setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的资料')?.id ?? '', group: '网页抓取' })
+                    setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的上传')?.id ?? '', group: '网页抓取' })
                   }}>抓取网页为新文件…</button>
                 </>
                 : <>
@@ -2521,7 +2522,7 @@ export function KnowledgeNativeRepo({
                 }}>导入本地文件夹为资料库…</button>
                 <button type="button" role="menuitem" onClick={() => {
                   setRowMenu(undefined)
-                  setClipDraft({ url: '', mode: 'new', baseId: rowMenu.baseId || bases.find(entry => entry.name === '我的资料')?.id || '', group: '网页抓取' })
+                  setClipDraft({ url: '', mode: 'new', baseId: rowMenu.baseId || bases.find(entry => entry.name === '我的上传')?.id || '', group: '网页抓取' })
                 }}>抓取网页到此资料库…</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewBaseDraft({ name: '' }) }}>新建资料库…</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'recent' ? 'all' : 'recent') }}>{navScope === 'recent' ? '返回全部资料库' : '查看最近更新'}</button>

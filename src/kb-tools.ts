@@ -27,12 +27,12 @@ export function registerMinimalKbTools(
 
   const kbSearch: ToolDefinitionLike = {
     name: 'kb_search',
-    description: '检索用户知识库（自动融合结构化 Wiki 与原始文档/PDF/OCR/网页/收藏）。返回最相关的摘要与可读 ID，需要详情时再调用 kb_read。',
+    description: '在用户资料库中检索：一次调用同时检索结构化 Wiki 与原始文档（PDF / OCR / 网页 / 收藏），返回标题、位置、摘要与可读 id。仅在需要用户保存的资料时调用；摘要不够再用 kb_read。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        query: { type: 'string', description: '检索关键词或问题；传 "目录" 或 "index" 可查看知识库总览。' },
+        query: { type: 'string', description: '检索关键词或问题；传「目录」可查看资料库总览。' },
         limit: { type: 'integer', description: '返回条数，默认 5，最大 10。' },
       },
       required: ['query'],
@@ -101,13 +101,13 @@ export function registerMinimalKbTools(
 
   const kbRead: ToolDefinitionLike = {
     name: 'kb_read',
-    description: '读取知识库中的 Wiki 页面或原始文档正文。自动识别 wiki:<slug>、纯 slug 或文档 ID。',
+    description: '读取 kb_search 返回的 id 对应正文（Wiki 页面或原始文档）。仅在摘要不足或需要引用原文时调用。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: { type: 'string', description: 'kb_search 返回的 id（如 wiki:xxx 或文档 ID）。' },
-        maxChars: { type: 'integer', description: '最大返回字符数，默认 12000。' },
+        id: { type: 'string', description: 'kb_search 返回的 id（如 wiki:xxx 或文档 ID），原样传入，不要自行构造。' },
+        maxChars: { type: 'integer', description: '最多返回字符数，默认 12000，最大 40000。' },
       },
       required: ['id'],
     },

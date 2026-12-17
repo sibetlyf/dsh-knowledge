@@ -19,7 +19,7 @@ import type { LocalKnowledgeProvider } from './local-provider.js'
  */
 
 export const DEFAULT_CIRI_BRAIN_DIR = '~/.dsh-ciri'
-export const DEFAULT_CIRI_BASE_NAME = 'Ciri 大脑'
+export const DEFAULT_CIRI_BASE_NAME = 'Ciri 知识库'
 export const CIRI_DIGEST_REL_PATH = 'memory/areas/knowledge-digest.md'
 export const CIRI_SOURCE_TAG_PREFIX = 'ciri-path:'
 export const CIRI_HASH_TAG_PREFIX = 'ciri-sha:'
@@ -209,28 +209,50 @@ export function scanCiriBrainFiles(brainDir: string): ScannedBrainFile[] {
     }
   }
   if (existsSync(memoryRoot)) walkMemory(memoryRoot, [])
+
+  // 同步 Ciri 自主沉淀的自进化技能（skills/<name>/SKILL.md）到「Ciri 知识库 / 自进化技能」
+  const skillsRoot = join(brainDir, 'skills')
+  if (existsSync(skillsRoot)) {
+    try {
+      const dirs = readdirSync(skillsRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))
+      for (const entry of dirs) {
+        if (!entry.isDirectory() || !validSegment(entry.name)) continue
+        const skillMd = join(skillsRoot, entry.name, 'SKILL.md')
+        if (existsSync(skillMd)) {
+          addFile(skillMd, `skills/${entry.name}/SKILL.md`, '自进化技能', `技能 · ${entry.name}`)
+        }
+      }
+    } catch {
+      // 忽略技能目录读取异常
+    }
+  }
   return files
 }
 
 /** 生成供 dsh-ciri `skillCapabilities` 使用的标准 SKILL.md 文本。 */
+/** 生成供 dsh-ciri `skillCapabilities` 使用的标准 SKILL.md 文本（工具说明与 kb_search / kb_read 对齐）。 */
 export function renderKnowledgeCapabilitySkill(): string {
   return `---
 name: knowledge-base
-description: 深度知识库、PDF/Office/OCR 资料库与结构化 Wiki 图谱检索。当需要查长文档、论文、会议纪要、历史 Wiki 结论或沉淀高价值答案时加载；日常人设、画像和短记忆优先用 Ciri 自己的 memory 工具。
+description: 深度资料库检索：PDF/Office/OCR 文档、论文、会议纪要与结构化 Wiki。需要核对长文档、历史结论或引用原文时加载；个人画像、联系人与日常短记忆优先用 Ciri 的 memory。
 ---
 
-# Knowledge Base（深度知识库与 Wiki 引擎）
+# Knowledge Base（资料库检索）
 
-本能力由 \`dsh-knowledge\` 插件提供，与 Ciri 的轻量化大脑分工协作：
+本能力由 \`dsh-knowledge\` 插件提供，与 Ciri 的轻量大脑分工协作：
 
-- **优先 Ciri**：个人称呼、偏好、联系人、日常短记忆与人生领域入口继续用 Ciri 的 \`memory\` 与大脑目录维护。
-- **交给 Knowledge**：PDF/Office/OCR 归档文档、论文、会议纪要、多文档交叉对比、结构化 Wiki 与关系图谱使用本工具集。
+- **优先 Ciri**：称呼、偏好、联系人、日常短记忆与人生领域继续用 Ciri 的 \`memory\` 与大脑目录维护。
+- **交给资料库**：上传文档、论文、会议纪要、网页收藏、多文档交叉核对与结构化 Wiki。
 
-## 推荐调用顺序（渐进式披露）
-1. 先调用 \`knowledge\` 工具的 \`wiki_search\`（\`mode: "index"\` 看总目录，或传关键词检索结构化 Wiki 命中）。
-2. 命中具体页面后调用 \`wiki_read\` 查看正文，或 \`wiki_graph\` 探索关联概念与社区洞见。
-3. 需要核对原始 PDF / 论文 / OCR 文本时，再调用 \`knowledge_search\` 与 \`doc_read\`。
-4. 得出值得长期复用的深度结论时，可调用 \`wiki_save_answer\` 归档到 Wiki。
+## 怎么查（渐进式披露）
+1. 先用 \`kb_search\` 定位：同时检索结构化 Wiki 与原文，返回摘要和可读 \`id\`；不确定库里有什么时，传 \`query="目录"\` 看总览。
+2. 摘要够用就直接回答，不必为了看全文而读库。
+3. 需要核对或引用原文时，用 \`kb_read\` 原样传回 \`id\`；一次读够就停。
+4. 找不到就说明资料库里没有，可换个关键词再试一次；引用时写明来源。
+
+## 边界
+- 上传附件与生成制品会在本轮结束后自动归档、解析 / OCR 并编译 Wiki；用户要求「存入资料库」时直接确认本轮结束自动入库，不要翻插件源码、写导入脚本或直接改数据库。
+- 只有用户明确要求长期保存结论且 \`kb_save\` 可用时，才写入「我的收藏」。
 `
 }
 
@@ -243,8 +265,8 @@ export function renderSkillCapabilitiesYaml(skillFilePath: string): string {
     '    suppressPromptSections: [plugin:ego-browser:rules]',
     '  - skill: knowledge-base',
     `    skillFile: "${normalized}"`,
-    '    toolNames: [knowledge]',
-    '    toolPrefixes: [knowledge_, wiki_, memory_]',
+    '    toolNames: [kb_search, kb_read]',
+    '    toolPrefixes: [kb_]',
     '    suppressPromptSections: [dsh-knowledge:mounts]',
   ].join('\n')
 }

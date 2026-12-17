@@ -8,7 +8,8 @@
  */
 
 export const BASE_SESSION_FILES = '会话文件'
-export const BASE_MY_MATERIALS = '我的资料'
+export const BASE_MY_MATERIALS = '我的上传'
+export const BASE_CIRI_KNOWLEDGE = 'Ciri 知识库'
 export const BASE_AI_KNOWLEDGE = 'AI 知识库'
 export const BASE_FAVORITES = '我的收藏'
 

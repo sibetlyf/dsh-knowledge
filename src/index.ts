@@ -17,6 +17,7 @@ import { LocalOcrManager } from './local-ocr-manager.js'
 import { CiriBridgeManager, type CiriServiceLike } from './ciri-bridge.js'
 import {
   BASE_AI_KNOWLEDGE,
+  BASE_CIRI_KNOWLEDGE,
   BASE_MY_MATERIALS,
   BASE_SESSION_FILES,
   FOLDER_AI_DAILY,
@@ -1002,7 +1003,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     })
   }
   registerKnowledgeRecall(runtime, provider, resolved, handleCodec, ciriRecallPolicy)
-  registerKnowledgeCatalog(runtime, provider, resolved, ciriRecallPolicy)
+  registerKnowledgeCatalog(runtime, provider, resolved, ciriRecallPolicy, { allowSave: () => rulesSettings.read().allowAgentSave })
   let disposeKbTools = registerMinimalKbTools(runtime, provider, { allowSave: rulesSettings.read().allowAgentSave })
   const refreshKbTools = (): void => {
     disposeKbTools()
@@ -1030,14 +1031,29 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         }
       }
       if (candidates.length === 0) return
+      const uploadCandidates = candidates.filter(candidate => candidate.source === 'upload')
+      const generatedCandidates = candidates.filter(candidate => candidate.source !== 'upload')
+      const baseContext = {
+        sessionId: agent.session.id,
+        ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }),
+        turn,
+        ...lastAssistantRoute(agent.session) === undefined ? {} : { route: lastAssistantRoute(agent.session)! },
+      }
       try {
-        await archive.ingest(candidates, {
-          sessionId: agent.session.id,
-          knowledgeBaseName: '会话文件',
-          ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }),
-          turn,
-          ...lastAssistantRoute(agent.session) === undefined ? {} : { route: lastAssistantRoute(agent.session)! },
-        })
+        // 1) 所有用户上传的附件统一进入「我的上传」
+        if (uploadCandidates.length > 0) {
+          await archive.ingest(uploadCandidates, {
+            ...baseContext,
+            knowledgeBaseName: BASE_MY_MATERIALS,
+          })
+        }
+        // 2) 所有会话中生成/交付的文件与产出统一进入「会话文件」；Ciri 自己沉淀的大脑记忆与自进化技能由 CiriBridge 归档进「Ciri 知识库」
+        if (generatedCandidates.length > 0) {
+          await archive.ingest(generatedCandidates, {
+            ...baseContext,
+            knowledgeBaseName: BASE_SESSION_FILES,
+          })
+        }
       } catch (error) {
         runtime.logger.warn(`dsh-knowledge: 制品归档失败: ${error instanceof Error ? error.message : String(error)}`)
       }
