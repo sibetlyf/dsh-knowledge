@@ -47,6 +47,8 @@ export interface RulesSettings {
   forgetting: ForgettingPolicy
   /** 是否向主会话模型开放 kb_save 写入工具（默认 false，知识库对模型只读） */
   allowAgentSave: boolean
+  /** 是否在用户可见的知识库列表与资料库目录中显示「AI 知识库」（默认 false，隐藏） */
+  showAiKnowledgeBase: boolean
   /** 是否已完成首次使用配置引导 */
   onboardingCompleted: boolean
 }
@@ -86,7 +88,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
   }
   let current: RulesSettings = {
     rules: (defaults.rules ?? '').trim(),
-    autoIngest: defaults.autoIngest ?? true,
+    autoIngest: defaults.autoIngest ?? false,
     wikiSchema: DEFAULT_WIKI_SCHEMA,
     wikiProvider: initWikiProvider,
     wikiModel: initWikiModel,
@@ -95,6 +97,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
     featureRoutes: defaultRoutes,
     forgetting: sanitizeForgettingPolicy(defaults.forgetting ?? DEFAULT_FORGETTING_POLICY),
     allowAgentSave: defaults.allowAgentSave ?? false,
+    showAiKnowledgeBase: defaults.showAiKnowledgeBase ?? false,
     onboardingCompleted: defaults.onboardingCompleted ?? false,
   }
   const path = databasePath === undefined || databasePath === ':memory:' ? undefined : join(dirname(databasePath), FILE)
@@ -118,6 +121,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         featureRoutes: loadedRoutes,
         forgetting: sanitizeForgettingPolicy(raw.forgetting ?? current.forgetting),
         allowAgentSave: typeof raw.allowAgentSave === 'boolean' ? raw.allowAgentSave : current.allowAgentSave,
+        showAiKnowledgeBase: typeof raw.showAiKnowledgeBase === 'boolean' ? raw.showAiKnowledgeBase : current.showAiKnowledgeBase,
         onboardingCompleted: typeof raw.onboardingCompleted === 'boolean' ? raw.onboardingCompleted : current.onboardingCompleted,
       }
     } catch {
@@ -157,6 +161,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
           ? sanitizeForgettingPolicy({ ...current.forgetting, ...patch.forgetting })
           : current.forgetting,
         allowAgentSave: typeof patch.allowAgentSave === 'boolean' ? patch.allowAgentSave : current.allowAgentSave,
+        showAiKnowledgeBase: typeof patch.showAiKnowledgeBase === 'boolean' ? patch.showAiKnowledgeBase : current.showAiKnowledgeBase,
         onboardingCompleted: typeof patch.onboardingCompleted === 'boolean' ? patch.onboardingCompleted : current.onboardingCompleted,
       }
       if (path !== undefined) {

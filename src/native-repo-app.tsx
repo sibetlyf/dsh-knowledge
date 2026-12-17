@@ -3,6 +3,11 @@ import { createMarkdownEditor } from './web-note-editor.js'
 import { marked } from 'marked'
 import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
+
+function isAiKnowledgeBaseDisplayName(name: string): boolean {
+  const trimmed = name.trim()
+  return trimmed === 'AI 知识库' || trimmed === 'AI 知识库（AI 写入）' || trimmed === '默认知识库'
+}
 import { Icon } from './ui-icons.js'
 import { NativeWikiSidebar, NativeWikiView, type WikiGraphNodeItem } from './native-wiki-view.js'
 
@@ -1446,15 +1451,13 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; onboardingCompleted: boolean }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; onboardingCompleted: boolean }>()
   const [onboardingDismissed, setOnboardingDismissed] = useState(false)
   const [onboardingForced, setOnboardingForced] = useState(false)
   const orderedVisibleBases = useMemo(() => {
-    const autoIngestEnabled = rulesForm?.autoIngest ?? true
-    const isAiBase = (name: string) => {
-      const t = name.trim()
-      return t === 'AI 知识库' || t === 'AI 知识库（AI 写入）' || t === '默认知识库'
-    }
+    // AI 知识库默认对用户隐藏；只有设置里开启「显示 AI 知识库」后才出现。
+    const showAiBase = rulesForm?.showAiKnowledgeBase === true
+    const isAiBase = isAiKnowledgeBaseDisplayName
     const rankOf = (name: string): number => {
       const t = name.trim()
       if (t === '会话文件') return 0
@@ -1465,10 +1468,13 @@ export function KnowledgeNativeRepo({
       return 10
     }
     return bases
-      .filter(entry => !(!autoIngestEnabled && isAiBase(entry.name) && entry.count === 0))
+      .filter(entry => showAiBase || !isAiBase(entry.name))
       .slice()
       .sort((a, b) => rankOf(a.name) - rankOf(b.name) || a.name.localeCompare(b.name, 'zh-CN'))
-  }, [bases, rulesForm?.autoIngest])
+  }, [bases, rulesForm?.showAiKnowledgeBase])
+  const hiddenAiBaseIds = useMemo(() => new Set(
+    rulesForm?.showAiKnowledgeBase === true ? [] : bases.filter(entry => isAiKnowledgeBaseDisplayName(entry.name)).map(entry => entry.id),
+  ), [bases, rulesForm?.showAiKnowledgeBase])
   const [availableWikiModels, setAvailableWikiModels] = useState<Array<{ provider: string; model: string }>>([])
   const [promptPreview, setPromptPreview] = useState('')
   const [rulesBusy, setRulesBusy] = useState(false)
@@ -1498,7 +1504,7 @@ export function KnowledgeNativeRepo({
       const threshold = Number(rawForgetting.forgetThreshold)
       setRulesForm({
         rules: asText(record.rules),
-        autoIngest: record.autoIngest !== false,
+        autoIngest: record.autoIngest === true,
         wikiSchema: asText(record.wikiSchema),
         wikiProvider: asText(record.wikiProvider),
         wikiModel: asText(record.wikiModel),
@@ -1511,6 +1517,7 @@ export function KnowledgeNativeRepo({
           forgetThreshold: Number.isFinite(threshold) && threshold >= 0.05 ? Math.min(0.8, Math.round(threshold * 100) / 100) : 0.25,
         },
         allowAgentSave: record.allowAgentSave === true,
+        showAiKnowledgeBase: record.showAiKnowledgeBase === true,
         onboardingCompleted: record.onboardingCompleted === true,
       })
       const availRecord = avail !== null && typeof avail === 'object' ? avail as { models?: Array<{ provider: string; model: string }> } : {}
@@ -1582,6 +1589,7 @@ export function KnowledgeNativeRepo({
           featureRoutes: rulesForm.featureRoutes,
           forgetting: rulesForm.forgetting,
           allowAgentSave: rulesForm.allowAgentSave,
+          showAiKnowledgeBase: rulesForm.showAiKnowledgeBase,
           onboardingCompleted: rulesForm.onboardingCompleted,
         },
       })
@@ -1754,16 +1762,20 @@ export function KnowledgeNativeRepo({
         rememberDocuments(artifactRows)
         setBases(withCounts)
         setArtifacts(artifactRows)
+        // AI 知识库默认不参与初始展开和默认文档选择（除非设置中开启展示）。
+        const displayBases = withCounts.filter(entry => rulesForm?.showAiKnowledgeBase === true || !isAiKnowledgeBaseDisplayName(entry.name))
         setOpenBaseId(current => {
-          if (current !== undefined && withCounts.some(entry => entry.id === current)) return current
+          if (current !== undefined && displayBases.some(entry => entry.id === current)) return current
           const artifactBase = artifactRows.find(row => row.knowledgeBaseId.length > 0)?.knowledgeBaseId
-          return (withCounts.find(entry => entry.id === artifactBase) ?? withCounts[0])?.id
+          return (displayBases.find(entry => entry.id === artifactBase) ?? displayBases[0])?.id
         })
-        // One real row so the center pane always starts with content; the rest loads per folder.
-        const firstValue = await requestJson(apiBase, `documents?index=1&limit=1`, controller.signal).catch(() => undefined)
+        // One real row so the center pane always starts with content; skip hidden AI base documents.
+        const firstValue = await requestJson(apiBase, `documents?index=1&limit=20`, controller.signal).catch(() => undefined)
         if (controller.signal.aborted) return
+        const displayBaseIds = new Set(displayBases.map(entry => entry.id))
         const firstItem = normalizeDocumentPage(firstValue).items
-          .find(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+          .filter(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+          .find(row => displayBaseIds.has(row.knowledgeBaseId))
         setFirstDocument(firstItem ?? artifactRows[0])
         setIndexState('ready')
       } catch (failure) {
@@ -2031,9 +2043,10 @@ export function KnowledgeNativeRepo({
     const seen = new Set<string>()
     return merged
       .filter(row => matchesQuery(row, query))
+      .filter(row => !hiddenAiBaseIds.has(row.knowledgeBaseId))
       .filter(row => { if (seen.has(row.id)) return false; seen.add(row.id); return true })
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-  }, [artifacts, query, recent])
+  }, [artifacts, query, recent, hiddenAiBaseIds])
   const artifactRows = useMemo(() => artifacts.filter(row => matchesQuery(row, query)), [artifacts, query])
 
   const base = bases.find(entry => entry.id === selection?.knowledgeBaseId)
@@ -2756,11 +2769,11 @@ interface RepoConfigPageProps {
   onDreamRun: (day: string, all?: boolean) => void
   dreamDay: string
   onDreamDayChange: (day: string) => void
-  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; onboardingCompleted: boolean } | undefined
+  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; onboardingCompleted: boolean } | undefined
   availableWikiModels: ReadonlyArray<{ provider: string; model: string }>
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; onboardingCompleted: boolean }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; onboardingCompleted: boolean }) => void
   onRulesSave: () => void
   promptPreview: string
   ruleProposals: Array<{ id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }>
@@ -2848,8 +2861,8 @@ function KnowledgeOnboardingModal({
             <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: 10, borderRadius: 8, border: '1px solid #e2e8f0' }}>
               <input type="checkbox" checked={autoIngest} onChange={e => setAutoIngest(e.target.checked)} style={{ marginTop: 3 }} />
               <span>
-                <strong>开启 AI 自动入库与每日 Dream 整理</strong>
-                <div style={{ fontSize: 12, color: '#64748b' }}>开启后会启用「AI 知识库」自动沉淀对话与每日整理；关闭时左侧仅保留「会话文件」「我的资料」「我的收藏」。</div>
+                <strong>开启 AI 自动入库与每日 Dream 整理（默认关闭）</strong>
+                <div style={{ fontSize: 12, color: '#64748b' }}>开启后才会启用「AI 知识库」自动沉淀对话与每日整理（AI 回写）；AI 知识库默认在列表中隐藏，可在设置里单独开启显示。</div>
               </span>
             </label>
             <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: 10, borderRadius: 8, border: '1px solid #e2e8f0' }}>
@@ -3252,20 +3265,20 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
                       onChange={event => rules !== undefined && onRulesChange({ ...rules, autoBuildWiki: event.target.checked })}
                     />
                     <div>
-                      <b>文件增删改 / OCR 后自动更新 Wiki</b>
-                      <small>新增或修改文档自动编译 Wiki 与图谱；删除文档自动清理孤立 Wiki 页。</small>
+                      <b>自动 Wiki 编译与维护（默认开启，可关闭）</b>
+                      <small>开启时文档新增 / 修改后自动编译 Wiki 与图谱，删除后自动清理孤立页；关闭后不再自动编译或清理，仍可在 Wiki 页手动触发。</small>
                     </div>
                   </label>
                   <label className="dsh-kn-cfg-switch-item">
                     <input
                       type="checkbox"
-                      checked={rules?.autoIngest ?? true}
+                      checked={rules?.autoIngest ?? false}
                       disabled={rulesBusy || rules === undefined}
                       onChange={event => rules !== undefined && onRulesChange({ ...rules, autoIngest: event.target.checked })}
                     />
                     <div>
-                      <b>开启 AI 自动入库与「AI 知识库」</b>
-                      <small>关闭后不再自动抽取对话或写入每日整理；左侧只保留「会话文件」「我的资料」「我的收藏」。</small>
+                      <b>开启 AI 自动入库与「AI 知识库」（默认关闭）</b>
+                      <small>开启后自动抽取对话与写入每日整理（AI 回写）；默认关闭，不再自动沉淀。关闭时不影响已有资料与手动上传。</small>
                     </div>
                   </label>
                   <label className="dsh-kn-cfg-switch-item">
@@ -3278,6 +3291,18 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
                     <div>
                       <b>向主会话开放 kb_save 写入工具（默认关闭）</b>
                       <small>保持关闭时资料库对模型纯只读；开启后模型可在你明确要求时将内容保存到「我的收藏」。</small>
+                    </div>
+                  </label>
+                  <label className="dsh-kn-cfg-switch-item">
+                    <input
+                      type="checkbox"
+                      checked={rules?.showAiKnowledgeBase ?? false}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, showAiKnowledgeBase: event.target.checked })}
+                    />
+                    <div>
+                      <b>在资料库列表中显示「AI 知识库」（默认隐藏）</b>
+                      <small>AI 知识库用于自动沉淀对话与每日整理，默认不出现在文件列表与资料库目录中；开启后才会显示。</small>
                     </div>
                   </label>
                 </div>

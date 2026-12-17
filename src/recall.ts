@@ -1,4 +1,5 @@
 import type { ResolvedConfig } from './config.js'
+import { isAiKnowledgeBaseName } from './default-bases.js'
 import type { KnowledgeProvider } from './provider.js'
 import { usageRecorder } from './recall-usage.js'
 import { renderKnowledgePrompt } from './knowledge-prompt.js'
@@ -169,7 +170,7 @@ export function registerKnowledgeCatalog(
   provider: KnowledgeProvider,
   _config: ResolvedConfig,
   ciriPolicy?: CiriRecallPolicy,
-  options: { allowSave?: () => boolean } = {},
+  options: { allowSave?: () => boolean; showAiKnowledgeBase?: () => boolean } = {},
 ): () => void {
   return ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const transformed = await next()
@@ -178,7 +179,9 @@ export function registerKnowledgeCatalog(
       const preferCiri = Boolean(ciriPolicy?.preferCiri() && isCiriSession(ctx, context.agent.session))
       const ciriBaseName = ciriPolicy?.ciriBaseName()
       const bases = (await provider.listKnowledgeBases(context.signal))
-        .filter(base => base.status === 'active' && (!preferCiri || !ciriBaseName || base.name !== ciriBaseName))
+        .filter(base => base.status === 'active'
+          && (!preferCiri || !ciriBaseName || base.name !== ciriBaseName)
+          && (options.showAiKnowledgeBase?.() === true || !isAiKnowledgeBaseName(base.name)))
         .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
       // 每个库一次轻量索引查询（limit:1）取文档数；只读 L0 摘要，不加载正文。
       const stats = await Promise.all(bases.map(async base => {

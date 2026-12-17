@@ -1,4 +1,4 @@
-import { BASE_FAVORITES, FOLDER_FAVORITE_CHAT } from './default-bases.js'
+import { BASE_FAVORITES, FOLDER_FAVORITE_CHAT, isAiKnowledgeBaseName } from './default-bases.js'
 import { normalizeDraft } from './domain.js'
 import type { KnowledgeProvider } from './provider.js'
 import type { RuntimeContextLike, ToolDefinitionLike, ToolRunContextLike } from './runtime.js'
@@ -21,7 +21,7 @@ function asRecord(raw: unknown): Record<string, unknown> {
 export function registerMinimalKbTools(
   ctx: RuntimeContextLike,
   provider: KnowledgeProvider,
-  options: { allowSave?: boolean } = {},
+  options: { allowSave?: boolean; showAiKnowledgeBase?: () => boolean } = {},
 ): () => void {
   const disposers: Array<() => void> = []
 
@@ -53,7 +53,9 @@ export function registerMinimalKbTools(
       // 总览模式
       if (/^(?:index|目录|总览|list)$/iu.test(query)) {
         const lines = ['## 知识库目录']
-        for (const base of bases) {
+        // 「AI 知识库」默认对用户隐藏；仅在设置里明确开启展示时出现在目录里（仍可被检索命中）。
+        const shownBases = bases.filter(base => options.showAiKnowledgeBase?.() === true || !isAiKnowledgeBaseName(base.name))
+        for (const base of shownBases) {
           const wikiCount = provider.listWikiPages?.(base.id)?.length ?? 0
           lines.push(`- **${base.name}**（${wikiCount} 页 Wiki）${base.description ? `：${base.description.slice(0, 60)}` : ''}`)
         }

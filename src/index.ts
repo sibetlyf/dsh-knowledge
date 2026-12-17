@@ -596,6 +596,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   }
   let wikiCompiling = false
   const compilePendingWiki = async (): Promise<void> => {
+    // 自动 Wiki 总开关：设置页关闭「自动 Wiki 编译」后，旧的后台补编译路径也必须停止。
+    if (!rulesSettings.read().autoBuildWiki) return
     if (wikiCompiling || provider.buildWikiForEntry === undefined) return
     const route = await dreamRoute()
     if (route === undefined) return
@@ -760,6 +762,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       void (async () => {
         const settings = dreamSettings()
         if (!settings.enabled) return
+        // 「AI 自动入库」关闭时不自动整理（包括漏日补整理）；手动「立即整理」不受影响。
+        if (!rulesSettings.read().autoIngest) return
         const now = Date.now()
         const { day, minutes } = localClock(now, settings.timeZone)
         const state = await store.state()
@@ -1003,11 +1007,20 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     })
   }
   registerKnowledgeRecall(runtime, provider, resolved, handleCodec, ciriRecallPolicy)
-  registerKnowledgeCatalog(runtime, provider, resolved, ciriRecallPolicy, { allowSave: () => rulesSettings.read().allowAgentSave })
-  let disposeKbTools = registerMinimalKbTools(runtime, provider, { allowSave: rulesSettings.read().allowAgentSave })
+  registerKnowledgeCatalog(runtime, provider, resolved, ciriRecallPolicy, {
+    allowSave: () => rulesSettings.read().allowAgentSave,
+    showAiKnowledgeBase: () => rulesSettings.read().showAiKnowledgeBase,
+  })
+  let disposeKbTools = registerMinimalKbTools(runtime, provider, {
+    allowSave: rulesSettings.read().allowAgentSave,
+    showAiKnowledgeBase: () => rulesSettings.read().showAiKnowledgeBase,
+  })
   const refreshKbTools = (): void => {
     disposeKbTools()
-    disposeKbTools = registerMinimalKbTools(runtime, provider, { allowSave: rulesSettings.read().allowAgentSave })
+    disposeKbTools = registerMinimalKbTools(runtime, provider, {
+      allowSave: rulesSettings.read().allowAgentSave,
+      showAiKnowledgeBase: () => rulesSettings.read().showAiKnowledgeBase,
+    })
   }
   runtime.effect(() => () => disposeKbTools(), 'dsh-knowledge.minimal-kb-tools')
   if (cloudSync !== undefined) runtime.on('agent/turn-stopping', () => cloudSync.scheduleSoon())
@@ -1457,7 +1470,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           tasks: () => taskStore.list(),
           rulesSettings: {
             read: () => rulesSettings.read(),
-            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; onboardingCompleted?: boolean }) => {
+            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; onboardingCompleted?: boolean }) => {
               const prevSave = rulesSettings.read().allowAgentSave
               const saved = rulesSettings.write(patch as Parameters<typeof rulesSettings.write>[0])
               if (patch.wikiConcurrency !== undefined) wikiBuildQueue?.setConcurrency(saved.wikiConcurrency)
@@ -1466,7 +1479,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             },
             preview: () => {
               const current = rulesSettings.read()
-              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, autoBuildWiki: current.autoBuildWiki, featureRoutes: current.featureRoutes, forgetting: current.forgetting, allowAgentSave: current.allowAgentSave, onboardingCompleted: current.onboardingCompleted }
+              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, autoBuildWiki: current.autoBuildWiki, featureRoutes: current.featureRoutes, forgetting: current.forgetting, allowAgentSave: current.allowAgentSave, showAiKnowledgeBase: current.showAiKnowledgeBase, onboardingCompleted: current.onboardingCompleted }
             },
           },
           getSessionRoute: () => resolveHostDefaultModel() ?? lastMainSessionRoute,
