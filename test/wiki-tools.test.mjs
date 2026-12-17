@@ -176,3 +176,35 @@ test('合并后的 Wiki 工具：wiki_search(mode=index)、wiki_graph 及旧名�
   })
   assert.match(legacyArchive, /Archived Wiki answer/)
 })
+
+test('knowledge_search 自动联动 Wiki 且写前实体消歧防止重复页分裂', async t => {
+  const f = await fixture(t)
+  // 即使当前会话未挂载原始文档库，knowledge_search 也应直接命中 Wiki
+  const searchOut = await f.call('knowledge_search', { query: '发布流程' })
+  assert.match(searchOut, /Wiki 结构化命中/)
+  assert.match(searchOut, /发布流程/)
+
+  // knowledge_search(mode="wiki") 直查 Wiki
+  const wikiModeOut = await f.call('knowledge_search', { mode: 'wiki', query: '发布流程' })
+  assert.match(wikiModeOut, /发布流程/)
+
+  // 写前实体消歧：别名/括号变体自动归并到规范 slug
+  const { resolveCanonicalWikiSlug } = await import('../lib/wiki/cot-ingest.js')
+  const existing = [{
+    slug: 'classifier-free-guidance',
+    kbId: 'default',
+    title: 'Classifier-Free Guidance',
+    summary: '无分类器引导技术',
+    contentMd: '---\ntitle: Classifier-Free Guidance\ntype: concept\naliases: [CFG, 无分类器引导]\n---\n正文',
+    citationsJson: '[]',
+    status: 'done',
+    reason: '',
+    pipelineVersion: 2,
+    promptHash: 'cot-v2:concept',
+    updatedAt: new Date().toISOString(),
+  }]
+  const byAlias = resolveCanonicalWikiSlug('cfg', '---\ntitle: CFG\ntype: concept\n---\n', existing)
+  assert.equal(byAlias.slug, 'classifier-free-guidance')
+  const byVariant = resolveCanonicalWikiSlug('classifier-free-guidance-cfg', '---\ntitle: Classifier-Free Guidance (CFG)\ntype: concept\n---\n', existing)
+  assert.equal(byVariant.slug, 'classifier-free-guidance')
+})

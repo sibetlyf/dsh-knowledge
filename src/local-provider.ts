@@ -65,7 +65,7 @@ import { decideGate, proposalHash } from './skills/gate.js'
 import { parseSkillMarkdown } from './skills/schema.js'
 import { runWikiIngest } from './wiki/ingest.js'
 import { runTwoStepCotWikiIngest } from './wiki/cot-ingest.js'
-import { appendLog, formatLogLine, lintWiki, planWikiLintRepairs, renderWikiIndex, type LintReport, type WikiLogKind } from './wiki/maintenance.js'
+import { appendLog, formatLogLine, lintWiki, planCascadeSourceDelete, planWikiLintRepairs, renderWikiIndex, stripDeadWikilinks, type LintReport, type WikiLogKind } from './wiki/maintenance.js'
 import { splitEntrySections } from './wiki/sections.js'
 import { searchWikiPagesWithGraph, type WikiSearchHit } from './wiki/search.js'
 import { extractWikiFrontmatter, type GraphExpansionHit, type WikiGraphSnapshot } from './wiki/graph.js'
@@ -901,6 +901,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     const entry = this.transaction(() => this.insertEntry(draft))
     await this.syncKnowledgeEntryQueued(entry.id)
     this.notifyDocumentsChanged(entry.knowledgeBaseId)
+    this.notifyEntryMutated({ kind: 'create', entryId: entry.id, knowledgeBaseId: entry.knowledgeBaseId, title: entry.title })
     return entry
   }
 
@@ -939,6 +940,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return result
     })
     await this.syncKnowledgeEntryQueued(entry.id)
+    this.notifyDocumentsChanged(entry.knowledgeBaseId)
+    this.notifyEntryMutated({ kind: 'archive', entryId: entry.id, knowledgeBaseId: entry.knowledgeBaseId, title: entry.title })
     return entry
   }
 
@@ -982,6 +985,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     })
     await this.syncKnowledgeEntryQueued(entry.id)
     this.notifyDocumentsChanged(entry.knowledgeBaseId)
+    this.notifyEntryMutated({ kind: 'update', entryId: entry.id, knowledgeBaseId: entry.knowledgeBaseId, title: entry.title })
     return entry
   }
 
@@ -1048,6 +1052,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return updated
     })
     await this.syncKnowledgeEntryQueued(entry.id)
+    this.notifyDocumentsChanged(entry.knowledgeBaseId)
+    this.notifyEntryMutated({ kind: 'archive', entryId: entry.id, knowledgeBaseId: entry.knowledgeBaseId, title: entry.title })
     return entry
   }
 
@@ -1157,6 +1163,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return updated
     })
     await this.syncKnowledgeEntryQueued(entry.id)
+    this.notifyDocumentsChanged(entry.knowledgeBaseId)
+    this.notifyEntryMutated({ kind: 'archive', entryId: entry.id, knowledgeBaseId: entry.knowledgeBaseId, title: entry.title })
     return entry
   }
 
@@ -1171,6 +1179,9 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     })
     if (current !== undefined) await this.syncKnowledgeEntryQueued(current.id)
     this.notifyDocumentsChanged(current?.knowledgeBaseId)
+    if (current !== undefined) {
+      this.notifyEntryMutated({ kind: 'delete', entryId: current.id, knowledgeBaseId: current.knowledgeBaseId, title: current.title })
+    }
   }
 
   async listNotes(request: NoteListRequest = {}): Promise<NoteNode[]> {
@@ -1882,7 +1893,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       file.extension, input.fuelRole ?? 'none', '[]', null, nowIso(),
     )
     if (file.pdfMissingPages !== undefined && file.pdfMissingPages.length > 0 && this.linkedOcrConfig() !== undefined) {
-      void this.enqueueLinkedOcr(entryId, file.path, file.sha256, file.pdfMissingPages).catch(() => undefined)
+      await this.enqueueLinkedOcr(entryId, file.path, file.sha256, file.pdfMissingPages).catch(() => undefined)
     }
     const entry = await this.get(entryId)
     return {
@@ -1979,7 +1990,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       confidence: entry.confidence,
     }, undefined, entry.version)
     if (file.pdfMissingPages !== undefined && file.pdfMissingPages.length > 0 && this.linkedOcrConfig() !== undefined) {
-      void this.enqueueLinkedOcr(entryId, file.path, file.sha256, file.pdfMissingPages).catch(() => undefined)
+      await this.enqueueLinkedOcr(entryId, file.path, file.sha256, file.pdfMissingPages).catch(() => undefined)
     }
     this.db.prepare('UPDATE knowledge_document_sources SET source_sha256=?,source_mtime_ms=?,source_size=?,last_parsed_at=? WHERE entry_id=?')
       .run(file.sha256, file.mtimeMs, file.size, nowIso(), entryId)
@@ -2015,6 +2026,12 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     const sections = splitEntrySections(entry.body)
     if (options.mode === 'cot') {
       const knownChunkIds = sections.flatMap((s) => s.chunks.map((c) => c.id))
+      // 局部 Top-15 相关目录注入（O(1) 恒定上下文，防止大库 index.md 爆炸）
+      const seedQuery = `${entry.title} ${entry.body.slice(0, 320).replace(/\s+/g, ' ')}`
+      const topRelated = await this.searchWiki(seedQuery, { kbIds: [entry.knowledgeBaseId], limit: 15 }, signal).catch(() => [])
+      const localOverview = topRelated.length > 0
+        ? topRelated.map((h) => `- [[${h.slug}]] ${h.title}：${(h.summary || '').slice(0, 80)}`).join('\n')
+        : this.wikiIndexMarkdown().slice(0, 2000)
       const cot = await runTwoStepCotWikiIngest(
         {
           store: this.wikiServiceInstance().wiki,
@@ -2029,7 +2046,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
           content: entry.body,
           knownChunkIds,
           ...(entry.group ? { folderHint: entry.group } : {}),
-          hierarchyOverview: this.wikiIndexMarkdown().slice(0, 3000),
+          hierarchyOverview: localOverview,
           enableWikilinkEnrich: true,
         },
       )
@@ -2174,12 +2191,48 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   /** L0/L1 分层索引（由插件挂载）；内容变更后入队重建。 */
   hierarchyIndexInstance?: HierarchyIndex
   onDocumentsChanged?: (knowledgeBaseIds: string[]) => void
+  onEntryMutated?: (event: { kind: 'create' | 'update' | 'delete' | 'archive'; entryId: string; knowledgeBaseId: string; title?: string }) => void
 
   private notifyDocumentsChanged(...ids: Array<string | undefined>): void {
     try {
       const clean = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))]
       if (clean.length > 0) this.onDocumentsChanged?.(clean)
     } catch { /* index refresh must never break writes */ }
+  }
+
+  private notifyEntryMutated(event: { kind: 'create' | 'update' | 'delete' | 'archive'; entryId: string; knowledgeBaseId: string; title?: string }): void {
+    try {
+      this.onEntryMutated?.(event)
+    } catch { /* mutation hook must never break writes */ }
+  }
+
+  /** 文档被删除或归档时，自动清理来源仅指向该文档的孤立 Wiki 页并刷新 index/log。 */
+  async pruneWikiForRemovedEntry(entryId: string, kbId: string): Promise<{ removedSlugs: string[] }> {
+    const wiki = this.wikiServiceInstance().wiki
+    const pages = wiki.listPages(kbId)
+    const removedSlugs: string[] = []
+    for (const page of pages) {
+      if (page.slug === 'index' || page.slug === 'log' || page.slug === 'overview') continue
+      const content = page.contentMd ?? ''
+      const citations = page.citationsJson ?? ''
+      const mentionsEntry = content.includes(entryId) || citations.includes(entryId)
+      if (!mentionsEntry) continue
+      // 若 frontmatter 中 sources 仅包含被删文档（或未列出其他来源），直接清理该孤立页
+      const sourcesMatch = /^sources:\s*\[([^\]]*)\]/mu.exec(content)
+      const listedSources = sourcesMatch?.[1]
+        ? sourcesMatch[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+        : []
+      const remaining = listedSources.filter(src => src !== entryId)
+      if (remaining.length === 0) {
+        removedSlugs.push(page.slug)
+      }
+    }
+    if (removedSlugs.length > 0) {
+      wiki.deletePages(removedSlugs)
+      this.appendWikiLog('prune', `文档移除自动清理 (${entryId.slice(0, 8)})`, `已移除 ${removedSlugs.length} 页孤立 Wiki`)
+      await this.projectWikiFiles().catch(() => undefined)
+    }
+    return { removedSlugs }
   }
 
   async hierarchyOverview(knowledgeBaseId: string): Promise<string | undefined> {
@@ -2343,6 +2396,84 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   /** 列出某知识库的 Wiki 页（工具层别名） */
   listWikiPages(kbId: string): WikiPageRecord[] {
     return this.wikiPages(kbId)
+  }
+
+  /** 手动编辑并保存单篇 Wiki 正文（自动写入 revision 历史、清图谱缓存并投影落盘） */
+  async updateWikiPageContent(slug: string, contentMd: string): Promise<boolean> {
+    const ok = this.wikiServiceInstance().wiki.patchPageContent(slug, contentMd, 'manual')
+    if (!ok) return false
+    this.wikiGraphCache.clear()
+    await this.projectWikiFiles().catch(() => undefined)
+    return true
+  }
+
+  /** 批量删除 Wiki 页面（支持指定 slugs 或清空整个知识库），并自动无损清理其余页面指向被删页的死链。 */
+  async deleteWikiPages(input: { slugs?: readonly string[]; knowledgeBaseId?: string }): Promise<{ deletedCount: number; cleanedDeadLinks: number }> {
+    const wiki = this.wikiServiceInstance().wiki
+    const targetSlugs = input.slugs && input.slugs.length > 0
+      ? [...new Set(input.slugs.map((s) => s.trim()).filter(Boolean))]
+      : input.knowledgeBaseId
+        ? wiki.listSlugs(input.knowledgeBaseId)
+        : []
+    if (targetSlugs.length === 0) return { deletedCount: 0, cleanedDeadLinks: 0 }
+
+    const deletedCount = wiki.deletePages(targetSlugs)
+    let cleanedDeadLinks = 0
+    if (deletedCount > 0) {
+      const deletedSet = new Set(targetSlugs)
+      const remaining = wiki.listAllPages()
+      for (const page of remaining) {
+        const { content, removed } = stripDeadWikilinks(page.contentMd, deletedSet)
+        if (removed.length > 0) {
+          wiki.patchPageContent(page.slug, content, 'lint-fix')
+          cleanedDeadLinks += removed.length
+        }
+      }
+      this.wikiGraphCache.clear()
+      await this.projectWikiFiles().catch(() => undefined)
+      this.appendWikiLog('lint', `批量删除 ${deletedCount} 页 Wiki（同步清理 ${cleanedDeadLinks} 处死链）`, '')
+    }
+    return { deletedCount, cleanedDeadLinks }
+  }
+
+  /** 批量删除原始知识文档，并可选级联清理被删文档独占的 Wiki 页面（保护共享实体页）。 */
+  async deleteEntriesBatch(input: { ids: readonly string[]; cascadeWiki?: boolean }): Promise<{ deletedCount: number; deletedWikiPages: number; failedIds: string[] }> {
+    const uniqueIds = [...new Set(input.ids.map((id) => id.trim()).filter(Boolean))]
+    let deletedCount = 0
+    let deletedWikiPages = 0
+    const failedIds: string[] = []
+    const wiki = this.wikiServiceInstance().wiki
+
+    for (const id of uniqueIds) {
+      try {
+        const entry = await this.get(id)
+        if (entry === undefined) continue
+        await this.delete(id)
+        deletedCount += 1
+        if (input.cascadeWiki !== false) {
+          const plan = planCascadeSourceDelete(wiki.listPages(entry.knowledgeBaseId, 1000), {
+            sourceFileName: entry.title,
+            documentId: entry.id,
+          })
+          if (plan.deleteSlugs.length > 0) {
+            deletedWikiPages += wiki.deletePages(plan.deleteSlugs)
+          }
+          for (const upd of plan.stripSourceUpdates) {
+            wiki.patchPageContent(upd.slug, upd.updatedContentMd, 'lint-fix')
+          }
+          for (const clean of plan.deadLinkCleanups) {
+            wiki.patchPageContent(clean.slug, clean.updatedContentMd, 'lint-fix')
+          }
+        }
+      } catch {
+        failedIds.push(id)
+      }
+    }
+    if (deletedWikiPages > 0) {
+      this.wikiGraphCache.clear()
+      await this.projectWikiFiles().catch(() => undefined)
+    }
+    return { deletedCount, deletedWikiPages, failedIds }
   }
 
   /** 从 Wiki 页生成技能候选：模型出提案 → 门控（无评测时落 candidate）→ 记录提案 */
@@ -2843,6 +2974,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       pipelineVersion: 1,
       promptHash: 'answer-archive:v1',
       changeKind: 'manual',
+      meta: { type: 'query', ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}) },
     })
     this.appendWikiLog('query', title, `archived as [[${slug}]]`)
     await this.projectWikiFiles().catch(() => undefined)

@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createConnectionClient, ConnectionRequestError, type KnowledgeConnectionView } from './connection-client.js'
-import { WritebackStatusClient } from './writeback/status-client.js'
 import { createNoteMentionSource } from './note-mention-source.js'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
-import { observeWritebackVisibility } from './writeback/status-visibility.js'
-import { subscribeWritebackChanges } from '../web/writeback-live.js'
-import type { WritebackStatus } from './writeback/queue.js'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -50,7 +46,7 @@ const PLUGIN_ID = '@sibetlyf/dsh-knowledge'
 const STYLE_ID = `${PLUGIN_ID}/client`
 // The embedded management page ships a static <title>; never surface it as a
 // "current document" label in the native strip.
-const GENERIC_FRAME_TITLES = new Set(['dsh 知识库', 'dsh knowledge', '知识库', 'knowledge'])
+const GENERIC_FRAME_TITLES = new Set(['dsh 知识库', 'dsh 资料库', 'dsh knowledge', '知识库', '资料库', 'knowledge'])
 
 type SidebarActionProps = PropsRuntime<'sidebar.footer.action'>
 type ConversationSlotProps = PropsRuntime<'conversation'>
@@ -96,7 +92,7 @@ export function apply(ctx: ClientContext): void {
     if (sidebar?.registerTab === undefined) return
     scoped.effect(() => sidebar.registerTab!({
       id: `${PLUGIN_ID}:knowledge`,
-      title: () => '知识库',
+      title: () => '资料库',
       order: 40,
       component: (props: { scope?: { sessionId?: string } }) => (
         <KnowledgeSidebarTab sessionId={props.scope?.sessionId} />
@@ -122,7 +118,7 @@ export function apply(ctx: ClientContext): void {
     name: 'settings.plugins.tab',
     id: 'knowledge',
     order: 20,
-    label: () => '知识库',
+    label: () => '资料库',
   }, KnowledgeConnectionCard))
   ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
     name: 'settings.plugins.tab',
@@ -141,72 +137,6 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({
     name: 'conversation.hero.brand.mark',
   }, props => <HeroMorningCard {...props} />))
-}
-
-function KnowledgeWritebackStatus({
-  sessionId,
-  turn,
-  workspace,
-}: { sessionId: string; turn: number; workspace: KnowledgeWorkspaceController }) {
-  const [state, setState] = useState<WritebackStatus>()
-  const [retrying, setRetrying] = useState(false)
-  const [readError, setReadError] = useState<string>()
-  const client = useRef<WritebackStatusClient>()
-  const container = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    setMemorySession(sessionId, turn)
-    return () => setMemorySession(undefined)
-  }, [sessionId, turn])
-  useEffect(() => {
-    setState(undefined)
-    setRetrying(false)
-    setReadError(undefined)
-    const status = new WritebackStatusClient(
-      `/knowledge-control/v1/writeback-status?sessionId=${encodeURIComponent(sessionId)}&turn=${turn}`,
-      (value, pending, error) => { setState(value); setRetrying(pending); setReadError(error) },
-    )
-    client.current = status
-    const stopVisibility = container.current ? observeWritebackVisibility(container.current, status,
-      () => subscribeWritebackChanges('conversation-web', () => status.invalidate())) : undefined
-    return () => {
-      stopVisibility?.()
-      status.dispose()
-      client.current = undefined
-    }
-  }, [sessionId, turn])
-  if (state === undefined) return <div ref={container}>
-    {readError && <div className="dsh-knowledge-writeback-notice" role="status">{readError}<button type="button" onClick={() => workspace.openDocument({ view: 'writeback', sessionId })}>管理回写</button></div>}
-  </div>
-  // 无需收录 / 无可提取内容属于正常空结果，不占用主对话。
-  if (state.empty === true && (state.destinations ?? []).length === 0) return <div ref={container} hidden />
-  const retry = (): void => client.current?.retry()
-  const destinations = state.destinations ?? []
-  const summary = state.summary.replace(/^知识库回写\s*·\s*/u, '')
-  return <div ref={container} className="dsh-knowledge-writeback-notice" data-status={state.status}>
-    <div className="dsh-knowledge-writeback-summary" role="status" aria-atomic="true">
-      <span>知识库回写</span><strong>@sibetlyf/dsh-knowledge</strong><span title={state.error}>{summary}</span>
-      {(state.buffered || state.status === 'failed' && state.retryable) && <button type="button" disabled={retrying} onClick={() => { void retry() }}>{retrying ? '处理中…' : state.buffered ? '立即回写' : '重试'}</button>}
-      {state.status !== 'completed' && <button type="button" onClick={() => workspace.openDocument({ view: 'writeback', sessionId })}>管理回写</button>}
-    </div>
-    {destinations.length > 0 && <ul className="dsh-knowledge-writeback-destinations" aria-label="回写目标">
-      {destinations.map((destination, index) => <li key={`${destination.knowledgeBaseId}:${destination.documentId ?? destination.documentTitle}:${index}`}>
-        <span className="dsh-knowledge-writeback-base">{destination.knowledgeBaseName}</span>
-        <span className="dsh-knowledge-writeback-separator" aria-hidden="true">/</span>
-        {destination.documentId
-          ? <button
-            type="button"
-            className="dsh-knowledge-writeback-document"
-            title={`打开 ${destination.documentPath ?? destination.documentTitle}`}
-            aria-label={`在知识库中打开 ${destination.documentTitle}`}
-            onClick={() => { workspace.openDocument({ knowledgeBaseId: destination.knowledgeBaseId, documentId: destination.documentId! }) }}
-          ><strong>{destination.documentPath ?? destination.documentTitle}</strong></button>
-          : <strong title={destination.documentTitle}>{`拟新建：${destination.documentTitle}`}</strong>}
-        <small data-disposition={destination.disposition}>{destination.disposition === 'written' ? (destination.documentState === 'resolved' ? '已解决' : destination.documentState === 'complete' ? '已完成' : '已写入') : (destination.documentState ? '待审核 · 标记' + (destination.documentState === 'resolved' ? '解决' : '完成') : '待审核')}</small>
-      </li>)}
-    </ul>}
-    {state.status === 'failed' && state.error && <p className="dsh-knowledge-writeback-error" role="alert">{state.error}</p>}
-    {readError && <p className="dsh-knowledge-writeback-error" role="status">{readError}</p>}
-  </div>
 }
 
 function createKnowledgeWorkspaceController(client: ClientContext, beforeOpen: () => void): KnowledgeWorkspaceController {
@@ -654,17 +584,17 @@ function KnowledgeLauncher({ wide, useSessions, workspace, activity, docked }: S
   }, [activity, currentSessionId])
 
   return (
-    <div className={`dsh-knowledge-launcher${wide ? '' : ' dsh-knowledge-launcher--rail'}`} role="group" aria-label="知识库入口">
+    <div className={`dsh-knowledge-launcher${wide ? '' : ' dsh-knowledge-launcher--rail'}`} role="group" aria-label="资料库入口">
     {wide && <button
       type="button"
       className={`dsh-knowledge-trigger${wide ? '' : ' dsh-knowledge-trigger--rail'}${open ? ' is-active' : ''}`}
-      aria-label={open ? '返回对话' : '打开知识库工作区'}
+      aria-label={open ? '返回对话' : '打开资料库工作区'}
       aria-pressed={open}
-      title={open ? '返回对话' : '打开知识库工作区'}
+      title={open ? '返回对话' : '打开资料库工作区'}
       onClick={() => workspace.toggle()}
     >
       <IconDataOutline16 size={wide ? 16 : 18} />
-      {wide && <span>知识库</span>}
+      {wide && <span>资料库</span>}
     </button>}
     <button
       type="button"
@@ -913,7 +843,7 @@ function KnowledgeWorkspace({
         <div>
           <button type="button" data-knowledge-workspace-close onClick={workspace.close} aria-label="返回会话" title="返回会话"><IconChevronLeftOutline14 size={15} /></button>
           <IconDataOutline16 size={18} />
-          <span><h2 id="dsh-knowledge-workspace-title">知识库</h2><p>文档、审核、挂载与访问管理</p></span>
+          <span><h2 id="dsh-knowledge-workspace-title">资料库</h2><p>文档、Wiki 图谱与资料管理</p></span>
         </div>
       </header>
       <KnowledgeNativeShell

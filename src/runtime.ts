@@ -18,7 +18,7 @@ export interface SessionEventLike {
 
 export interface SessionLike {
   id: string
-  header: { cwd?: string }
+  header: { cwd?: string; agentPreset?: string }
   snapshotEvents(): readonly SessionEventLike[]
 }
 

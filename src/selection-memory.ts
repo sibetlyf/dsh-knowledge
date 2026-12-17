@@ -44,7 +44,7 @@ export function installSelectionMemory(): () => void {
       chip.className = 'dsh-knowledge-memory-chip'
       chip.setAttribute('role', 'button')
       chip.tabIndex = 0
-      chip.textContent = '存入知识库'
+      chip.textContent = '★ 收藏'
       chip.addEventListener('mousedown', event => {
         event.preventDefault()
         void persist(text)
@@ -69,13 +69,13 @@ export function installSelectionMemory(): () => void {
         method: 'POST',
         credentials: 'include',
         headers: HEADERS,
-        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, group: '经验之谈', knowledgeBaseId: baseId, type: 'fact', scope: { kind: 'global' }, confidence: 0.8, tags: ['经验之谈', trace], source: { ...(memorySession.sessionId === undefined ? {} : { sessionId: memorySession.sessionId }), ...(memorySession.turn === undefined ? {} : { turn: memorySession.turn }), evidence: 'explicit' } } }),
+        body: JSON.stringify({ draft: { title: firstTitle(text), body: text, group: '对话收藏', knowledgeBaseId: baseId, type: 'fact', scope: { kind: 'global' }, confidence: 0.9, tags: ['我的收藏', '对话收藏', trace], source: { ...(memorySession.sessionId === undefined ? {} : { sessionId: memorySession.sessionId }), ...(memorySession.turn === undefined ? {} : { turn: memorySession.turn }), evidence: 'explicit' } } }),
       })
       if (!response.ok) {
         const payload = await response.json().catch(() => ({})) as { error?: unknown }
         throw new Error(typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`)
       }
-      toast('已存入「经验之谈」')
+      toast('已收藏到「我的收藏 / 对话收藏」')
     } catch (error) {
       toast(`存入失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -85,20 +85,20 @@ export function installSelectionMemory(): () => void {
   const ensureBase = async (): Promise<string> => {
     const listed = await fetch(`${API}/knowledge-bases`, { credentials: 'include', headers: HEADERS })
     const bases = listed.ok ? (await listed.json().catch(() => [])) as Array<{ id?: string; name?: string }> : []
-    const existing = Array.isArray(bases) ? bases.find(base => base.name === '经验之谈') : undefined
+    const existing = Array.isArray(bases) ? bases.find(base => base.name === '我的收藏') : undefined
     if (existing?.id !== undefined) return existing.id
     const created = await fetch(`${API}/knowledge-bases`, {
       method: 'POST',
       credentials: 'include',
       headers: HEADERS,
-      body: JSON.stringify({ draft: { name: '经验之谈', description: '用户在对话中主动选定并保存的经验与结论。', defaultTags: ['经验之谈'], extractionInstructions: '只收录用户显式选择保存的内容，不自动改写。', writebackPolicy: 'conservative' } }),
+      body: JSON.stringify({ draft: { name: '我的收藏', description: '用户点击收藏按钮主动保存的对话摘录与重点文档（按 对话收藏 / 文档收藏 分层）。', defaultTags: ['我的收藏'], extractionInstructions: '只收录用户显式收藏的内容，不自动改写。', writebackPolicy: 'conservative' } }),
     })
     if (!created.ok) {
       const payload = await created.json().catch(() => ({})) as { error?: unknown }
-      throw new Error(typeof payload.error === 'string' ? payload.error : `创建「经验之谈」失败（HTTP ${created.status}）`)
+      throw new Error(typeof payload.error === 'string' ? payload.error : `创建「我的收藏」失败（HTTP ${created.status}）`)
     }
     const base = await created.json().catch(() => ({})) as { id?: string }
-    if (typeof base.id !== 'string' || base.id.length === 0) throw new Error('创建「经验之谈」后未返回标识')
+    if (typeof base.id !== 'string' || base.id.length === 0) throw new Error('创建「我的收藏」后未返回标识')
     return base.id
   }
 

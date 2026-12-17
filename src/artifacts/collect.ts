@@ -16,6 +16,8 @@ export type ArtifactSource = 'presented' | 'file-tool' | 'upload' | 'reference' 
 export interface ArtifactCandidate {
   /** Absolute path, or a path relative to the Session working directory. */
   path?: string
+  /** Optional clean display file name (without random upload hash prefixes). */
+  displayName?: string
   upload?: ArtifactUploadCandidate
   source: ArtifactSource
   description?: string

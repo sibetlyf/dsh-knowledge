@@ -61,9 +61,60 @@ export async function recognizeDocument(
   return trimmed.length === 0 ? undefined : trimmed
 }
 
+const PDF_RENDER_PY = `
+import sys, os
+import pypdfium2 as pdfium
+
+pdf_path, prefix, first_p, last_p, dpi = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+doc = pdfium.PdfDocument(pdf_path)
+total = len(doc)
+scale = dpi / 72.0
+start = max(1, first_p)
+end = min(total, last_p)
+for p in range(start, end + 1):
+    page = doc[p - 1]
+    bitmap = page.render(scale=scale)
+    pil = bitmap.to_pil()
+    out = f"{prefix}-{p:04d}.png"
+    pil.save(out, "PNG")
+    page.close()
+doc.close()
+`.trim()
+
+async function renderPdfPagesToPng(
+  source: string,
+  prefix: string,
+  first: number,
+  last: number,
+  directory: string,
+): Promise<boolean> {
+  // 1) 优先使用系统自带 pdftoppm（最快）
+  const viaPoppler = await new Promise<boolean>(resolve => {
+    execFile(
+      'pdftoppm',
+      ['-r', String(RENDER_DPI), '-f', String(first), '-l', String(last), '-png', source, prefix],
+      { windowsHide: true, timeout: 600_000 },
+      error => resolve(error === null),
+    )
+  })
+  if (viaPoppler) return true
+
+  // 2) Windows/无 Poppler 环境自动兜底：通过 uv + pypdfium2 渲染高清 PNG
+  const scriptPath = join(directory, 'render_pdf.py')
+  await writeFile(scriptPath, PDF_RENDER_PY, 'utf8')
+  return new Promise<boolean>(resolve => {
+    execFile(
+      'uv',
+      ['run', '--with', 'pypdfium2', '--with', 'pillow', scriptPath, source, prefix, String(first), String(last), String(RENDER_DPI)],
+      { windowsHide: true, timeout: 600_000 },
+      error => resolve(error === null),
+    )
+  })
+}
+
 /**
- * Rasterise a PDF with poppler's pdftoppm in small batches and OCR each batch,
- * releasing page images as it goes. Returns undefined when nothing was read.
+ * Rasterise a PDF with poppler's pdftoppm (or uv + pypdfium2 fallback) in small
+ * batches and OCR each batch, releasing page images as it goes.
  */
 export async function recognizePdf(bytes: Buffer, options: OcrOptions, signal?: AbortSignal, onlyPages?: readonly number[]): Promise<string | undefined> {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-knowledge-ocr-'))
@@ -91,12 +142,11 @@ export async function recognizePdf(bytes: Buffer, options: OcrOptions, signal?: 
         else runs.push({ first: page, last: page })
       }
     }
+    let lastOcrError: string | undefined
     for (const run of runs) {
       if (signal?.aborted === true) break
       const prefix = join(directory, `b${run.first}`)
-      const rendered = await new Promise<boolean>(resolve => {
-        execFile('pdftoppm', ['-r', String(RENDER_DPI), '-f', String(run.first), '-l', String(run.last), '-png', source, prefix], { windowsHide: true, timeout: 600_000 }, error => resolve(error === null))
-      })
+      const rendered = await renderPdfPagesToPng(source, prefix, run.first, run.last, directory)
       if (!rendered) break
       const batch = (await readdir(directory)).filter(name => name.startsWith(`b${run.first}-`) && name.endsWith('.png')).sort()
       if (batch.length === 0) break
@@ -111,7 +161,10 @@ export async function recognizePdf(bytes: Buffer, options: OcrOptions, signal?: 
           if (page === undefined) continue
           const pageBytes = await readFile(join(directory, page)).catch(() => undefined)
           if (pageBytes === undefined) continue
-          results[index] = await recognizeDocument(pageBytes, 'image/png', options, signal).catch(() => undefined)
+          results[index] = await recognizeDocument(pageBytes, 'image/png', options, signal).catch(err => {
+            lastOcrError = err instanceof Error ? err.message : String(err)
+            return undefined
+          })
         }
       }
       await Promise.all(Array.from({ length: Math.min(PDF_OCR_CONCURRENCY, batch.length) }, worker))
@@ -121,9 +174,10 @@ export async function recognizePdf(bytes: Buffer, options: OcrOptions, signal?: 
       }
       await Promise.all(batch.map(name => rm(join(directory, name), { force: true }).catch(() => undefined)))
     }
+    if (parts.length === 0 && lastOcrError) {
+      throw new Error(lastOcrError)
+    }
     return parts.length === 0 ? undefined : parts.join('\n\n')
-  } catch {
-    return undefined
   } finally {
     await rm(directory, { recursive: true, force: true }).catch(() => undefined)
   }

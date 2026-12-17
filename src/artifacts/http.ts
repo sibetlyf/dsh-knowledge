@@ -84,17 +84,20 @@ export async function listArtifacts(deps: ArtifactsHttpDeps, query: URLSearchPar
 }
 
 export async function readArtifactBytes(deps: ArtifactsHttpDeps, id: string): Promise<ArtifactsHttpResult> {
-  const result = await listArtifacts(deps, new URLSearchParams({ limit: '200' }))
-  const entries = (result.body as { artifacts?: { id: string; blob?: string }[] } | undefined)?.artifacts
-  if (!Array.isArray(entries)) return { status: 500, body: { error: 'artifact index is unreadable' } }
-  const indexRaw = await readFile(join(deps.root, 'index.json'), 'utf8').catch(() => '')
+  // Windows 并发上传写 index.json 瞬间可能短暂 EBUSY/半写，做 3 次轻量重试避免其他会话读 PDF 404
+  let indexRaw = ''
   let blob = ''
-  try {
-    const parsed = JSON.parse(indexRaw) as IndexFile
-    const hit = Object.values(parsed.artifacts ?? {}).find((item) => item.id === id)
-    blob = hit?.blob ?? ''
-  } catch {
-    blob = ''
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    indexRaw = await readFile(join(deps.root, 'index.json'), 'utf8').catch(() => '')
+    try {
+      const parsed = JSON.parse(indexRaw) as IndexFile
+      const hit = Object.values(parsed.artifacts ?? {}).find((item) => item.id === id)
+      blob = hit?.blob ?? ''
+      if (blob.length > 0) break
+    } catch {
+      blob = ''
+    }
+    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 60))
   }
   if (blob.length === 0) return { status: 404, body: { error: `artifact ${id} was not found` } }
 
@@ -115,12 +118,38 @@ export async function readArtifactBytes(deps: ArtifactsHttpDeps, id: string): Pr
     }
     const bytes = new Uint8Array(await readFile(realTarget))
     const parsed = JSON.parse(await readFile(join(deps.root, 'index.json'), 'utf8')) as IndexFile
-    const entry = Object.values(parsed.artifacts ?? {}).find((item) => item.id === id)
+    const allEntries = Object.values(parsed.artifacts ?? {})
+    const entry = allEntries.find((item) => item.id === id)
+    const isPdf = (entry?.extension ?? '').toLowerCase() === 'pdf' || (entry?.mediaType ?? '').toLowerCase() === 'application/pdf'
+    const hasPdfMagic = (buf: Uint8Array) => buf.length >= 4 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46
+    if (isPdf && !hasPdfMagic(bytes)) {
+      // 历史损坏假 PDF 自愈兜底：尝试从同归档中按同文件名查找完好的 %PDF 副本
+      const cleanBase = (name: string) => name.split(/[\\/]/u).pop()?.replace(/^[0-9a-f]{16,64}[-_]+/iu, '').toLowerCase() ?? ''
+      const wanted = cleanBase(entry?.display ?? '')
+      if (wanted.length > 0) {
+        for (const alt of allEntries) {
+          if (alt.id === id || !alt.blob) continue
+          if (cleanBase(alt.display ?? '') !== wanted) continue
+          const altTarget = resolve(rootResolved, alt.blob)
+          if (altTarget !== rootResolved && !altTarget.startsWith(rootResolved + sep)) continue
+          const altBytes = await readFile(altTarget).then(b => new Uint8Array(b)).catch(() => undefined)
+          if (altBytes && hasPdfMagic(altBytes)) {
+            return {
+              status: 200,
+              bytes: altBytes,
+              contentType: 'application/pdf',
+              fileName: entry?.display.split(/[\\/]/u).pop() ?? `${id}.pdf`,
+            }
+          }
+        }
+      }
+      return { status: 422, body: { error: '该归档文件不是有效的 PDF 二进制内容（疑似历史文本误存为 .pdf），请切换「OCR / 解析文本」查看' } }
+    }
     return {
       status: 200,
       bytes,
       contentType: entry?.mediaType ?? 'application/octet-stream',
-      fileName: entry?.display.split('/').pop() ?? `${id}.bin`,
+      fileName: entry?.display.split(/[\\/]/u).pop() ?? `${id}.bin`,
     }
   } catch {
     return { status: 404, body: { error: 'artifact blob is missing' } }

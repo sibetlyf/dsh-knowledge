@@ -169,8 +169,14 @@ export class WikiStore {
     pipelineVersion: number
     promptHash: string
     changeKind?: 'ingest' | 'merge' | 'manual'
+    /** 若提供已校验的完整 Markdown（含 frontmatter type/category/sources/related/tags），直接保留落库避免丢元数据 */
+    rawContentMd?: string
+    /** 可选页面元信息（未提供 rawContentMd 时写入 frontmatter） */
+    meta?: { type?: string; category?: string; sources?: string[]; related?: string[]; tags?: string[] }
   }): { version: number } {
-    const contentMd = renderForStore(input.draft)
+    const contentMd = typeof input.rawContentMd === 'string' && input.rawContentMd.trim().length > 0
+      ? input.rawContentMd
+      : renderForStore(input.draft, input.meta)
     const citations = input.draft.sections.flatMap((s) => s.citations)
     const reason = input.issues.map((i) => i.code + (i.section ? `(${i.section})` : '')).join('; ').slice(0, 300)
     const nowIso = this.now().toISOString()
@@ -249,6 +255,29 @@ export class WikiStore {
     return true
   }
 
+  /** 批量删除指定 slug 的 Wiki 页面（含 FTS 索引清理）。 */
+  deletePages(slugs: readonly string[]): number {
+    if (slugs.length === 0) return 0
+    const unique = [...new Set(slugs.map((s) => s.trim()).filter(Boolean))]
+    if (unique.length === 0) return 0
+    const delPage = this.db.prepare('DELETE FROM wiki_pages WHERE slug=?')
+    const delFts = this.db.prepare('DELETE FROM wiki_pages_fts WHERE slug=?')
+    let count = 0
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const slug of unique) {
+        const res = delPage.run(slug)
+        if (Number(res.changes ?? 0) > 0) count += 1
+        try { delFts.run(slug) } catch { /* fts optional */ }
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return count
+  }
+
   /** 回滚到指定版本（保留历史，不回删） */
   rollback(slug: string, version: number): boolean {
     const row = this.db.prepare('SELECT content_md FROM wiki_revisions WHERE slug=? AND version=?').get(slug, version) as Row | undefined
@@ -274,12 +303,24 @@ export class WikiStore {
   }
 }
 
-function renderForStore(draft: WikiDraft): string {
+function renderForStore(
+  draft: WikiDraft,
+  meta?: { type?: string; category?: string; sources?: string[]; related?: string[]; tags?: string[] },
+): string {
+  const fmLines = ['---', `title: ${draft.title}`]
+  if (draft.summary) fmLines.push(`summary: ${draft.summary}`)
+  if (meta?.type) fmLines.push(`type: ${meta.type}`)
+  if (meta?.category) fmLines.push(`category: ${meta.category}`)
+  const links = [...new Set([...draft.links, ...(meta?.related ?? [])])]
+  if (links.length > 0) fmLines.push(`links: [${links.join(', ')}]`)
+  if (meta?.sources && meta.sources.length > 0) fmLines.push(`sources: [${meta.sources.join(', ')}]`)
+  if (meta?.tags && meta.tags.length > 0) fmLines.push(`tags: [${meta.tags.join(', ')}]`)
+  fmLines.push('---', '')
   const body = draft.sections.map((s) => {
     const refs = s.citations.map((id) => `[c:${id}]`).join(' ')
     return `## ${s.heading}\n\n${s.body}${refs ? `\n\n${refs}` : ''}`
   })
-  return `# ${draft.title}\n\n${draft.summary}\n\n${body.join('\n\n')}\n`
+  return `${fmLines.join('\n')}# ${draft.title}\n\n${draft.summary}\n\n${body.join('\n\n')}\n`
 }
 
 function toPage(row: Row): WikiPageRecord {

@@ -4,7 +4,7 @@ import { marked } from 'marked'
 import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 import { Icon } from './ui-icons.js'
-import { NativeWikiView } from './native-wiki-view.js'
+import { NativeWikiSidebar, NativeWikiView, type WikiGraphNodeItem } from './native-wiki-view.js'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -330,36 +330,175 @@ function matchesQuery(document: RepoDocument, query: string): boolean {
 }
 
 /** File rows shared by every folder, so a row looks the same wherever it appears. */
-function FileRows({ items, selectedId, onOpen, onMenu }: {
+function FileRows({ items, selectedId, onOpen, onMenu, selectMode, checkedIds, onToggleCheck }: {
   items: readonly RepoDocument[]
   selectedId: string | undefined
   onOpen: (document: RepoDocument) => void
   onMenu?: (document: RepoDocument, event: React.MouseEvent) => void
   onMenuBase?: (event: React.MouseEvent) => void
+  selectMode?: boolean
+  checkedIds?: ReadonlySet<string>
+  onToggleCheck?: (id: string) => void
 }) {
   return (
     <ul className="dsh-knowledge-repo-file-list">
-      {items.map(document => (
-        <li key={document.id}>
-          <button
-            type="button"
-            className={`dsh-knowledge-repo-file${selectedId === document.id ? ' is-active' : ''}`}
-            aria-current={selectedId === document.id ? 'page' : undefined}
-            title={document.sourcePath ?? document.relPath}
-            onClick={() => onOpen(document)}
-            onContextMenu={event => { if (onMenu !== undefined) { event.preventDefault(); onMenu(document, event) } }}
-          >
-            <span className="dsh-knowledge-repo-file-icon" data-ext={(document.relPath || document.title).split('.').pop()?.toLowerCase()}>
-              {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
-            </span>
-            <span className="dsh-knowledge-repo-file-text">
-              <span className="dsh-knowledge-repo-file-name">{document.title}</span>
-            </span>
-          </button>
-        </li>
-      ))}
+      {items.map(document => {
+        const isChecked = Boolean(selectMode && checkedIds?.has(document.id))
+        return (
+          <li key={document.id}>
+            <button
+              type="button"
+              className={`dsh-knowledge-repo-file${selectedId === document.id ? ' is-active' : ''}`}
+              aria-current={selectedId === document.id ? 'page' : undefined}
+              title={document.sourcePath ?? document.relPath}
+              style={isChecked ? { background: 'rgba(239,68,68,0.1)' } : undefined}
+              onClick={() => selectMode && onToggleCheck ? onToggleCheck(document.id) : onOpen(document)}
+              onContextMenu={event => { if (onMenu !== undefined) { event.preventDefault(); onMenu(document, event) } }}
+            >
+              {selectMode && (
+                <input type="checkbox" readOnly checked={isChecked} style={{ margin: '0 4px 0 0', flexShrink: 0 }} />
+              )}
+              <span className="dsh-knowledge-repo-file-icon" data-ext={(document.relPath || document.title).split('.').pop()?.toLowerCase()}>
+                {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
+              </span>
+              <span className="dsh-knowledge-repo-file-text">
+                <span className="dsh-knowledge-repo-file-name">{document.title}</span>
+              </span>
+            </button>
+          </li>
+        )
+      })}
     </ul>
   )
+}
+
+interface RepoFolderNode {
+  name: string
+  path: string
+  folders: Map<string, RepoFolderNode>
+  items: RepoDocument[]
+  totalCount: number
+}
+
+function splitGroupSegments(group: string): string[] {
+  const trimmed = group.trim()
+  if (trimmed.length === 0) return []
+  return trimmed
+    .split(/\s*(?:\/|·)\s*/u)
+    .map(part => part.trim())
+    .filter(part => part.length > 0)
+}
+
+function buildRepoFolderTree(items: readonly RepoDocument[]): RepoFolderNode {
+  const root: RepoFolderNode = { name: '', path: '', folders: new Map(), items: [], totalCount: 0 }
+  for (const row of items) {
+    const segments = splitGroupSegments(row.group)
+    let cursor = root
+    cursor.totalCount += 1
+    for (const seg of segments) {
+      let child = cursor.folders.get(seg)
+      if (child === undefined) {
+        child = {
+          name: seg,
+          path: cursor.path.length > 0 ? `${cursor.path}/${seg}` : seg,
+          folders: new Map(),
+          items: [],
+          totalCount: 0,
+        }
+        cursor.folders.set(seg, child)
+      }
+      child.totalCount += 1
+      cursor = child
+    }
+    cursor.items.push(row)
+  }
+  return root
+}
+
+function FolderTreeRows({
+  items,
+  selectedId,
+  forceExpand,
+  onOpen,
+  onMenu,
+  selectMode,
+  checkedIds,
+  onToggleCheck,
+}: {
+  items: readonly RepoDocument[]
+  selectedId: string | undefined
+  forceExpand: boolean
+  onOpen: (row: RepoDocument) => void
+  onMenu?: (document: RepoDocument, event: React.MouseEvent) => void
+  selectMode?: boolean
+  checkedIds?: ReadonlySet<string>
+  onToggleCheck?: (id: string) => void
+}) {
+  const tree = useMemo(() => buildRepoFolderTree(items), [items])
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleFolder = (folderPath: string) => {
+    setCollapsed(prev => {
+      const next = new Set(prev)
+      if (next.has(folderPath)) next.delete(folderPath)
+      else next.add(folderPath)
+      return next
+    })
+  }
+  if (tree.folders.size === 0) {
+    return (
+      <FileRows
+        items={items}
+        selectedId={selectedId}
+        onOpen={onOpen}
+        {...onMenu === undefined ? {} : { onMenu }}
+        {...selectMode === undefined ? {} : { selectMode }}
+        {...checkedIds === undefined ? {} : { checkedIds }}
+        {...onToggleCheck === undefined ? {} : { onToggleCheck }}
+      />
+    )
+  }
+  const renderNode = (node: RepoFolderNode, depth: number): React.ReactNode => {
+    const children = [...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    return (
+      <>
+        {children.map(folder => {
+          const isOpen = forceExpand || !collapsed.has(folder.path)
+          return (
+            <div key={folder.path} style={{ marginLeft: depth > 0 ? 10 : 0 }}>
+              <button
+                type="button"
+                className="dsh-knowledge-repo-base"
+                style={{ padding: '4px 6px', fontSize: 12, opacity: 0.92 }}
+                aria-expanded={isOpen}
+                onClick={() => toggleFolder(folder.path)}
+              >
+                <span className="dsh-knowledge-repo-base-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                <span className="dsh-knowledge-repo-base-name" style={{ fontWeight: 500 }}>{`📁 ${folder.name}`}</span>
+                <small>{folder.totalCount}</small>
+              </button>
+              {isOpen && (
+                <div style={{ marginLeft: 10, borderLeft: '1px solid rgba(148,163,184,0.22)', paddingLeft: 4 }}>
+                  {renderNode(folder, depth + 1)}
+                </div>
+              )}
+            </div>
+          )
+        })}
+        {node.items.length > 0 && (
+          <FileRows
+            items={node.items}
+            selectedId={selectedId}
+            onOpen={onOpen}
+            {...onMenu === undefined ? {} : { onMenu }}
+            {...selectMode === undefined ? {} : { selectMode }}
+            {...checkedIds === undefined ? {} : { checkedIds }}
+            {...onToggleCheck === undefined ? {} : { onToggleCheck }}
+          />
+        )}
+      </>
+    )
+  }
+  return <>{renderNode(tree, 0)}</>
 }
 
 interface TeamBaseGroupProps {
@@ -376,13 +515,16 @@ interface TeamBaseGroupProps {
   onToggle: () => void
   onOpen: (document: RepoDocument) => void
   onLoaded: (rows: readonly RepoDocument[]) => void
+  selectMode?: boolean
+  checkedIds?: ReadonlySet<string>
+  onToggleCheck?: (id: string) => void
 }
 
 /**
  * One collapsible team folder. Documents load the first time it expands and stay
  * cached while it stays mounted, so collapsing never costs another request.
  */
-function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken, artifacts, onToggle, onOpen, onLoaded, onMenu, onMenuBase }: TeamBaseGroupProps) {
+function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken, artifacts, onToggle, onOpen, onLoaded, onMenu, onMenuBase, selectMode, checkedIds, onToggleCheck }: TeamBaseGroupProps) {
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [rows, setRows] = useState<readonly RepoDocument[]>([])
   const [error, setError] = useState('')
@@ -391,14 +533,20 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
 
   useEffect(() => {
     if (!expanded) return undefined
-    if (fetched.current === `${reloadToken}:${attempt}`) return undefined
+    const token = `${reloadToken}:${attempt}`
+    if (fetched.current === token) return undefined
     const controller = new AbortController()
-    fetched.current = `${reloadToken}:${attempt}`
+    fetched.current = token
     setState('loading')
     setError('')
     void requestJson(apiBase, `documents?index=1&knowledgeBaseId=${encodeURIComponent(base.id)}&limit=${DOCUMENT_PAGE_LIMIT}`, controller.signal)
       .then(value => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted) {
+          // 请求被取消（例如列表提前折叠/父组件重渲染）时不能把 token 留成“已加载”，
+          // 否则下次展开会直接跳过请求并显示空列表。
+          if (fetched.current === token) fetched.current = undefined
+          return
+        }
         const next = normalizeDocumentPage(value).items
           .filter(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
           .sort((left, right) => String(right.updatedAt ?? '').localeCompare(String(left.updatedAt ?? '')))
@@ -407,12 +555,17 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
         onLoaded(next)
       })
       .catch(failure => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted) {
+          if (fetched.current === token) fetched.current = undefined
+          return
+        }
         setError(errorMessage(failure))
         setState('error')
       })
     return () => { controller.abort() }
-  }, [apiBase, artifacts, attempt, base.id, expanded, reloadToken])
+    // artifacts 只参与渲染层合并，不触发请求；把它放进依赖会让父组件每次重渲染都
+    // 取消正在进行的加载并永久停在旧状态。
+  }, [apiBase, attempt, base.id, expanded, reloadToken])
 
   // Archived rows and knowledge documents are merged: a base can hold both, and
   // the artifact manifest alone is not a complete listing.
@@ -450,7 +603,16 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
             </div>
           )}
           {visible.length > 0
-            ? <FileRows items={visible} selectedId={selectedId} onOpen={onOpen} {...onMenu === undefined ? {} : { onMenu }} />
+            ? <FolderTreeRows
+                items={visible}
+                selectedId={selectedId}
+                forceExpand={query.trim().length > 0}
+                onOpen={onOpen}
+                {...onMenu === undefined ? {} : { onMenu }}
+                {...selectMode === undefined ? {} : { selectMode }}
+                {...checkedIds === undefined ? {} : { checkedIds }}
+                {...onToggleCheck === undefined ? {} : { onToggleCheck }}
+              />
             : state === 'ready' || artifacts !== undefined
               ? <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '这个知识库还没有可显示的文件。'}</p>
               : null}
@@ -815,6 +977,52 @@ export function KnowledgeNativeRepo({
       showToast(`无法定位文件：${errorMessage(failure)}`, 'error')
     }
   }
+  const favoriteRow = async (row: RepoDocument): Promise<void> => {
+    setRowMenu(undefined)
+    if (apiBase === undefined) return
+    try {
+      let favBase = bases.find(item => item.name === '我的收藏')
+      if (favBase === undefined) {
+        const created = await requestJson(apiBase, 'knowledge-bases', undefined, {
+          method: 'POST',
+          body: {
+            draft: {
+              name: '我的收藏',
+              description: '用户点击收藏按钮主动保存的对话摘录与重点文档（按 对话收藏 / 文档收藏 分层）。',
+              defaultTags: ['我的收藏'],
+              extractionInstructions: '只收录用户显式收藏的内容，不自动改写。',
+              writebackPolicy: 'conservative',
+            },
+          },
+        }) as { id?: string; name?: string }
+        if (typeof created.id === 'string' && created.id.length > 0) {
+          favBase = { id: created.id, name: created.name || '我的收藏', count: 0 }
+        }
+      }
+      if (favBase === undefined) throw new Error('无法定位「我的收藏」知识库')
+      const textData = await requestJson(apiBase, `docs/${encodeURIComponent(row.id)}/text`, undefined) as { body?: string; content?: string }
+      const body = typeof textData.body === 'string' ? textData.body : (typeof textData.content === 'string' ? textData.content : row.title)
+      await requestJson(apiBase, 'entries', undefined, {
+        method: 'POST',
+        body: {
+          draft: {
+            knowledgeBaseId: favBase.id,
+            title: row.title,
+            body,
+            group: '文档收藏',
+            type: 'fact',
+            scope: { kind: 'global' },
+            confidence: 0.9,
+            tags: ['我的收藏', '文档收藏'],
+          },
+        },
+      })
+      showToast(`已收藏「${row.title}」到「我的收藏 / 文档收藏」`)
+      refresh()
+    } catch (error) {
+      showToast(`收藏失败：${errorMessage(error)}`, 'error')
+    }
+  }
   const openMoveDialog = (row: RepoDocument): void => {
     setRowMenu(undefined)
     setMoveDraft({ row, baseId: row.knowledgeBaseId || bases[0]?.id || '', group: '', wholeGroup: false })
@@ -890,9 +1098,18 @@ export function KnowledgeNativeRepo({
     showToast('正在识别，请稍候…')
     try {
       const result = await requestJson(apiBase, `artifacts/${encodeURIComponent(artifactId)}/ocr`, undefined, { method: 'POST', body: { entryId: row.id } })
-      const chars = result !== null && typeof result === 'object' ? asCount((result as Record<string, unknown>).chars) : 0
-      showToast(`识别完成，已写入 ${chars} 字`)
+      const rec = result !== null && typeof result === 'object' ? result as Record<string, unknown> : {}
+      const chars = asCount(rec.chars)
+      const savedId = asText(rec.entryId)
+      const savedTitle = asText(rec.title) || `${row.title} (OCR).md`
+      const savedKbId = asText(rec.knowledgeBaseId) || row.knowledgeBaseId
+      showToast(`识别完成（${chars} 字），已保存为「${savedTitle}」`)
       setReloadToken(value => value + 1)
+      if (savedId.length > 0) {
+        setWikiView(false)
+        setConfigView(false)
+        selectDocument({ id: savedId, knowledgeBaseId: savedKbId, title: savedTitle, relPath: savedTitle })
+      }
     } catch (failure) {
       showToast(`识别失败：${errorMessage(failure)}`, 'error')
     }
@@ -1067,6 +1284,75 @@ export function KnowledgeNativeRepo({
   const [createError, setCreateError] = useState('')
   const [configView, setConfigView] = useState(false)
   const [wikiView, setWikiView] = useState(false)
+  const [wikiNodes, setWikiNodes] = useState<WikiGraphNodeItem[]>([])
+  const [wikiSelectedSlug, setWikiSelectedSlug] = useState<string>('')
+  const [wikiReloadToken, setWikiReloadToken] = useState(0)
+  const [docSelectMode, setDocSelectMode] = useState(false)
+  const [docCheckedIds, setDocCheckedIds] = useState<Set<string>>(new Set())
+  const [docBatchDeleting, setDocBatchDeleting] = useState(false)
+  const [centerCollapsed, setCenterCollapsed] = useState(false)
+  const [sessionCollapsed, setSessionCollapsed] = useState(false)
+
+  const toggleLeftPane = (): void => {
+    setSidebarCollapsed(prev => {
+      const next = !prev
+      if (next && centerCollapsed && sessionCollapsed) return prev
+      return next
+    })
+  }
+  const toggleCenterPane = (): void => {
+    setCenterCollapsed(prev => {
+      const next = !prev
+      if (next && sidebarCollapsed && sessionCollapsed) return prev
+      return next
+    })
+  }
+  const toggleRightPane = (): void => {
+    setSessionCollapsed(prev => {
+      const next = !prev
+      if (next && sidebarCollapsed && centerCollapsed) return prev
+      return next
+    })
+  }
+
+  const toggleDocCheck = (id: string): void => {
+    setDocCheckedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const batchDeleteWikiPages = async (slugs: string[]): Promise<void> => {
+    if (apiBase === undefined || slugs.length === 0) return
+    await requestJson(apiBase, 'wiki/pages/batch-delete', undefined, {
+      method: 'POST',
+      body: { slugs },
+    })
+    if (slugs.includes(wikiSelectedSlug)) setWikiSelectedSlug('')
+    setWikiReloadToken(v => v + 1)
+  }
+
+  const batchDeleteDocuments = async (): Promise<void> => {
+    if (apiBase === undefined || docCheckedIds.size === 0 || docBatchDeleting) return
+    if (!window.confirm(`确定要批量删除选中的 ${docCheckedIds.size} 篇文档吗？将同步清理其独占的 Wiki 页面。`)) return
+    setDocBatchDeleting(true)
+    try {
+      const ids = [...docCheckedIds]
+      await requestJson(apiBase, 'documents/batch-delete', undefined, {
+        method: 'POST',
+        body: { ids, cascadeWiki: true },
+      })
+      if (selection !== undefined && docCheckedIds.has(selection.id)) setSelection(undefined)
+      setDocCheckedIds(new Set())
+      setDocSelectMode(false)
+      setReloadToken(v => v + 1)
+      setWikiReloadToken(v => v + 1)
+    } finally {
+      setDocBatchDeleting(false)
+    }
+  }
   const [ocrBusy, setOcrBusy] = useState(false)
   const [ocrNotice, setOcrNotice] = useState('')
   const [ocrForm, setOcrForm] = useState<{ enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number }>()
@@ -1160,7 +1446,28 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; onboardingCompleted: boolean }>()
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false)
+  const [onboardingForced, setOnboardingForced] = useState(false)
+  const orderedVisibleBases = useMemo(() => {
+    const autoIngestEnabled = rulesForm?.autoIngest ?? true
+    const isAiBase = (name: string) => {
+      const t = name.trim()
+      return t === 'AI 知识库' || t === 'AI 知识库（AI 写入）' || t === '默认知识库'
+    }
+    const rankOf = (name: string): number => {
+      const t = name.trim()
+      if (t === '会话文件') return 0
+      if (t === '我的资料') return 1
+      if (isAiBase(t)) return 2
+      if (t === '我的收藏') return 3
+      return 10
+    }
+    return bases
+      .filter(entry => !(!autoIngestEnabled && isAiBase(entry.name) && entry.count === 0))
+      .slice()
+      .sort((a, b) => rankOf(a.name) - rankOf(b.name) || a.name.localeCompare(b.name, 'zh-CN'))
+  }, [bases, rulesForm?.autoIngest])
   const [availableWikiModels, setAvailableWikiModels] = useState<Array<{ provider: string; model: string }>>([])
   const [promptPreview, setPromptPreview] = useState('')
   const [rulesBusy, setRulesBusy] = useState(false)
@@ -1195,12 +1502,15 @@ export function KnowledgeNativeRepo({
         wikiProvider: asText(record.wikiProvider),
         wikiModel: asText(record.wikiModel),
         wikiConcurrency: Number.isFinite(concurrencyNum) && concurrencyNum >= 1 ? Math.min(6, Math.round(concurrencyNum)) : 3,
+        autoBuildWiki: record.autoBuildWiki !== false,
         featureRoutes,
         forgetting: {
           enabled: rawForgetting.enabled !== false,
           halfLifeDays: Number.isFinite(halfLife) && halfLife >= 3 ? Math.min(365, Math.round(halfLife)) : 30,
           forgetThreshold: Number.isFinite(threshold) && threshold >= 0.05 ? Math.min(0.8, Math.round(threshold * 100) / 100) : 0.25,
         },
+        allowAgentSave: record.allowAgentSave === true,
+        onboardingCompleted: record.onboardingCompleted === true,
       })
       const availRecord = avail !== null && typeof avail === 'object' ? avail as { models?: Array<{ provider: string; model: string }> } : {}
       setAvailableWikiModels(Array.isArray(availRecord.models) ? availRecord.models : [])
@@ -1267,8 +1577,11 @@ export function KnowledgeNativeRepo({
           wikiProvider: rulesForm.wikiProvider,
           wikiModel: rulesForm.wikiModel,
           wikiConcurrency: rulesForm.wikiConcurrency,
+          autoBuildWiki: rulesForm.autoBuildWiki,
           featureRoutes: rulesForm.featureRoutes,
           forgetting: rulesForm.forgetting,
+          allowAgentSave: rulesForm.allowAgentSave,
+          onboardingCompleted: rulesForm.onboardingCompleted,
         },
       })
       setRulesNotice('已保存，下一次抽取与 Wiki 编译生效')
@@ -1279,6 +1592,12 @@ export function KnowledgeNativeRepo({
       setRulesBusy(false)
     }
   }
+
+  useEffect(() => {
+    if (apiBase !== undefined && rulesForm === undefined) {
+      void loadRules()
+    }
+  }, [apiBase])
 
   const loadOcr = async (): Promise<void> => {
     if (apiBase === undefined) return
@@ -1592,43 +1911,84 @@ export function KnowledgeNativeRepo({
     }
   }, [apiBase, createTargetBase, creatingBusy, newTitle, reloadListThen])
 
-  const uploadFiles = useCallback(async (files: FileList | null): Promise<void> => {
-    if (files === null || files.length === 0 || apiBase === undefined || uploading) return
+  const [uploadBatch, setUploadBatch] = useState<{ total: number; done: number; succeeded: number; failed: number; current: string } | undefined>()
+  const [dragOverUpload, setDragOverUpload] = useState(false)
+
+  const uploadFiles = useCallback(async (files: FileList | readonly File[] | null, explicitBaseName?: string): Promise<void> => {
+    const list = files === null ? [] : Array.from(files)
+    if (list.length === 0 || apiBase === undefined || uploading) return
     setUploading(true)
     setUploadingName('')
     setIndexError('')
-    try {
-      for (const file of Array.from(files)) {
-        setUploadingName(file.name)
-        if (!isAllowedRepoFile(file.name)) {
-          throw new Error(`只接收 md / PDF / Office 文件：${file.name}`)
+    const activeBaseName = explicitBaseName
+      ?? bases.find(b => b.id === openBaseId)?.name
+      ?? bases.find(b => b.id === selection?.knowledgeBaseId)?.name
+    const total = list.length
+    let done = 0
+    let succeeded = 0
+    let failed = 0
+    const errors: string[] = []
+    setUploadBatch({ total, done: 0, succeeded: 0, failed: 0, current: list[0]?.name ?? '' })
+    let cursor = 0
+    const concurrency = Math.min(3, total)
+
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const index = cursor++
+        if (index >= total) return
+        const file = list[index]
+        if (file === undefined) return
+        setUploadingName(`(${Math.min(done + 1, total)}/${total}) ${file.name}`)
+        setUploadBatch({ total, done, succeeded, failed, current: file.name })
+        try {
+          if (!isAllowedRepoFile(file.name)) {
+            throw new Error(`不支持的文件类型：${file.name}`)
+          }
+          const baseParam = activeBaseName ? `&baseName=${encodeURIComponent(activeBaseName)}` : ''
+          const response = await fetch(`${apiBase}/documents/upload?name=${encodeURIComponent(file.name)}${baseParam}`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { ...CLIENT_HEADERS, 'content-type': 'application/octet-stream' },
+            body: await file.arrayBuffer(),
+          })
+          if (!response.ok) {
+            const payload = await response.json().catch(() => ({})) as { error?: unknown }
+            throw new Error(typeof payload.error === 'string' ? payload.error : `上传失败（HTTP ${response.status}）`)
+          }
+          const accepted = await response.json().catch(() => ({})) as { jobId?: unknown }
+          const jobId = asText((accepted as Record<string, unknown>).jobId)
+          if (jobId.length > 0) {
+            await waitForUpload(apiBase, jobId, file.name, next => {
+              setUploadingName(`(${Math.min(done + 1, total)}/${total}) ${next}`)
+            })
+          }
+          succeeded++
+        } catch (failure) {
+          failed++
+          errors.push(`${file.name}：${errorMessage(failure)}`)
+        } finally {
+          done++
+          setUploadBatch({ total, done, succeeded, failed, current: file.name })
         }
-        const response = await fetch(`${apiBase}/documents/upload?name=${encodeURIComponent(file.name)}`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { ...CLIENT_HEADERS, 'content-type': 'application/octet-stream' },
-          body: await file.arrayBuffer(),
-        })
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({})) as { error?: unknown }
-          throw new Error(typeof payload.error === 'string' ? payload.error : `上传失败（HTTP ${response.status}）`)
-        }
-        const accepted = await response.json().catch(() => ({})) as { jobId?: unknown }
-        const jobId = asText((accepted as Record<string, unknown>).jobId)
-        if (jobId.length > 0) await waitForUpload(apiBase, jobId, file.name, next => setUploadingName(next))
       }
+    }
+
+    try {
+      await Promise.all(Array.from({ length: concurrency }, () => worker()))
       refresh()
       setIndexState('ready')
       setIndexError('')
-    } catch (failure) {
-      setIndexError(errorMessage(failure))
-      setIndexState('error')
-      showToast(errorMessage(failure), 'error')
+      if (failed === 0) {
+        showToast(total === 1 ? `已上传并解析「${list[0]?.name}」` : `批量上传解析完成：共 ${succeeded} 个文件`)
+      } else {
+        showToast(`批量上传完成：成功 ${succeeded} 个，失败 ${failed} 个（${errors[0] ?? ''}）`, succeeded > 0 ? 'info' : 'error')
+      }
     } finally {
       setUploading(false)
+      setUploadBatch(undefined)
       if (uploadInput.current !== null) uploadInput.current.value = ''
     }
-  }, [apiBase, refresh, uploading])
+  }, [apiBase, bases, openBaseId, refresh, selection?.knowledgeBaseId, showToast, uploading])
 
   const query = search.trim().toLowerCase()
   const [searchHits, setSearchHits] = useState<readonly RepoDocument[]>([])
@@ -1701,6 +2061,9 @@ export function KnowledgeNativeRepo({
     <div
       className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}
       data-native-repo="true"
+      data-collapse-left={sidebarCollapsed ? 'true' : 'false'}
+      data-collapse-center={centerCollapsed ? 'true' : 'false'}
+      data-collapse-right={sessionCollapsed ? 'true' : 'false'}
       style={{ ['--kn-files' as string]: `${filesWidth}px`, ['--kn-rail' as string]: `${railWidth}px` }}
       onContextMenu={event => {
         // 整片中间区域都可右键：左栏与右栏的菜单由各自的行处理。
@@ -1741,13 +2104,9 @@ export function KnowledgeNativeRepo({
           />
         </header>
         <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
-          <button type="button" className={navScope === 'all' && !wikiView && !configView ? 'is-active' : ''} onClick={() => { setNavScope('all'); setWikiView(false); setConfigView(false); setCreating(false); setFolderForm(false); setCreateError('') }}><Icon.database /> 知识库</button>
+          <button type="button" className={navScope === 'all' && !wikiView && !configView ? 'is-active' : ''} onClick={() => { setNavScope('all'); setWikiView(false); setConfigView(false); setCreating(false); setFolderForm(false); setCreateError('') }}><Icon.database /> 资料库</button>
           <button type="button" className={wikiView ? 'is-active' : ''} onClick={() => { setWikiView(value => !value); setConfigView(false); setCreating(false); setFolderForm(false) }}><Icon.sparkles /> Wiki 与图谱</button>
-          <button type="button" className={creating ? 'is-active' : ''} onClick={() => { setNavScope('all'); setWikiView(false); setCreating(true); setCreateError('') }}><Icon.add /> 新建</button>
-          <button type="button" className={folderForm ? 'is-active' : ''} onClick={() => { setWikiView(false); setFolderForm(value => !value); setFolderError(''); setFolderNotice('') }}><Icon.folder /> 文件夹</button>
           <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setWikiView(false); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}><Icon.settings /> 配置</button>
-          <button type="button" className={navScope === 'recent' ? 'is-active' : ''} onClick={() => { setWikiView(false); setNavScope(current => current === 'recent' ? 'all' : 'recent') }}><Icon.clock /> 最近</button>
-          <button type="button" className={navScope === 'artifacts' ? 'is-active' : ''} onClick={() => { setWikiView(false); setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts') }}><Icon.folder /> 本地产物</button>
         </nav>
         {creating && (
           <form
@@ -1864,10 +2223,49 @@ export function KnowledgeNativeRepo({
             <button type="button" aria-label="关闭提示" onClick={() => setToast(undefined)}>×</button>
           </div>
         )}
-        <div className="dsh-knowledge-repo-files-body">
+        <div
+          className="dsh-knowledge-repo-files-body"
+          style={dragOverUpload ? { outline: '2px dashed #2563eb', outlineOffset: -4, background: 'rgba(37,99,235,0.05)' } : undefined}
+          onDragOver={event => {
+            if (event.dataTransfer?.types?.includes('Files')) {
+              event.preventDefault()
+              setDragOverUpload(true)
+            }
+          }}
+          onDragLeave={() => setDragOverUpload(false)}
+          onDrop={event => {
+            event.preventDefault()
+            setDragOverUpload(false)
+            if (event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
+              void uploadFiles(event.dataTransfer.files)
+            }
+          }}
+          onContextMenu={event => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault()
+              const fallback = bases.find(b => b.id === openBaseId) ?? bases.find(b => b.name === '我的资料') ?? bases[0]
+              if (fallback !== undefined) setRowMenu({ kind: 'base', baseId: fallback.id, baseName: fallback.name, x: event.clientX, y: event.clientY })
+            }
+          }}
+        >
+          {dragOverUpload && <div className="dsh-knowledge-repo-upload-progress" role="status">松开鼠标批量上传并解析文件…</div>}
           {indexState === 'loading' && <p className="dsh-knowledge-repo-hint" role="status">正在加载文档列表…</p>}
           {rowNotice.length > 0 && <p className="dsh-knowledge-repo-hint" role="status">{rowNotice}</p>}
-          {uploading && <div className="dsh-knowledge-repo-upload-progress" role="status"><span className="dsh-knowledge-repo-spinner" />正在上传并解析 {uploadingName}</div>}
+          {uploading && (
+            <div className="dsh-knowledge-repo-ocr-progress" role="status">
+              <div className="dsh-knowledge-repo-ocr-progress-head">
+                <span className="dsh-knowledge-repo-spinner" />
+                <span>{uploadBatch && uploadBatch.total > 1 ? `批量上传解析中：${uploadBatch.current}` : `正在上传并解析 ${uploadingName}`}</span>
+                {uploadBatch && <em>{uploadBatch.done}/{uploadBatch.total}</em>}
+              </div>
+              {uploadBatch && uploadBatch.total > 1 && (
+                <div className="dsh-knowledge-repo-ocr-bar" aria-hidden="true">
+                  <i style={{ width: `${Math.round((uploadBatch.done / uploadBatch.total) * 100)}%` }} />
+                </div>
+              )}
+              {uploadBatch && uploadBatch.failed > 0 && <small>{`成功 ${uploadBatch.succeeded} · 失败 ${uploadBatch.failed}`}</small>}
+            </div>
+          )}
           {ocrProgress !== undefined && (
             <div className="dsh-knowledge-repo-ocr-progress" role="status">
               <div className="dsh-knowledge-repo-ocr-progress-head">
@@ -1881,46 +2279,73 @@ export function KnowledgeNativeRepo({
               {ocrProgress.failed > 0 && <small>{ocrProgress.failed} 个识别失败（不影响文件）</small>}
             </div>
           )}
-          {indexState === 'error'
-            ? <div className="dsh-knowledge-repo-error-block" role="alert">
-              <p>{indexError}</p>
-              <button type="button" onClick={refresh}>重试</button>
-            </div>
-            : bodyHint !== undefined
-              ? <p className="dsh-knowledge-repo-hint" role="status">{bodyHint}</p>
-              : <div className="dsh-knowledge-repo-groups">
-                <section className="dsh-knowledge-repo-group">
-                  <div className="dsh-knowledge-repo-group-head">
-                    <h4>{navScope === 'recent' ? '最近' : navScope === 'artifacts' ? '本地产物' : '团队空间'}</h4>
-                    <div>
-                      <button type="button" title="新建 Markdown" onClick={() => { setCreating(value => !value); setCreateError('') }}>＋</button>
-                      <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>{uploading ? '处理中…' : '↥'}</button>
+          {wikiView
+            ? <NativeWikiSidebar
+                nodes={wikiNodes}
+                selectedSlug={wikiSelectedSlug}
+                onSelectSlug={slug => setWikiSelectedSlug(slug)}
+                onBatchDelete={batchDeleteWikiPages}
+              />
+            : indexState === 'error'
+              ? <div className="dsh-knowledge-repo-error-block" role="alert">
+                <p>{indexError}</p>
+                <button type="button" onClick={refresh}>重试</button>
+              </div>
+              : bodyHint !== undefined
+                ? <p className="dsh-knowledge-repo-hint" role="status">{bodyHint}</p>
+                : <div className="dsh-knowledge-repo-groups">
+                  <section className="dsh-knowledge-repo-group">
+                    <div className="dsh-knowledge-repo-group-head">
+                      <h4>{navScope === 'recent' ? '最近' : navScope === 'artifacts' ? '本地产物' : '团队空间'}</h4>
+                      <div>
+                        <button
+                          type="button"
+                          title={docSelectMode ? '退出多选' : '批量多选删除'}
+                          style={docSelectMode ? { color: '#dc2626', fontWeight: 700 } : undefined}
+                          onClick={() => { setDocSelectMode(v => !v); setDocCheckedIds(new Set()) }}
+                        >{docSelectMode ? '✕' : '☑'}</button>
+                        <button type="button" title="新建 Markdown" onClick={() => { setCreating(value => !value); setCreateError('') }}>＋</button>
+                        <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>{uploading ? '处理中…' : '↥'}</button>
+                      </div>
                     </div>
-                  </div>
-                  {navScope === 'recent' && (recentRows.length > 0
-                    ? <FileRows items={recentRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} />
-                    : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '还没有最近更新的文件。'}</p>)}
-                  {navScope === 'artifacts' && (artifactRows.length > 0
-                    ? <FileRows items={artifactRows.filter(row => !trashIds.has(row.id))} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} />
-                    : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '暂无本地制品文件。'}</p>)}
-                </section>
-                {navScope === 'all' && bases.map(entry => (
-                  <TeamBaseGroup
-                    key={entry.id}
-                    apiBase={apiBase as string}
-                    base={entry}
-                    expanded={openBaseId === entry.id}
-                    selectedId={selection?.id}
-                    query={query}
-                    reloadToken={reloadToken}
-                    {...artifactsByBase.has(entry.id) ? { artifacts: (artifactsByBase.get(entry.id) as RepoDocument[]).filter(row => !trashIds.has(row.id)) } : {}}
-                    onToggle={() => setOpenBaseId(current => current === entry.id ? undefined : entry.id)}
-                    onOpen={row => selectDocument(toSelection(row))}
-                    onLoaded={rememberDocuments}
-                    onMenu={openRowMenu}
-                    onMenuBase={event => openBaseMenu(entry.id, entry.name, event)}
-                  />
-                ))}
+                    {docSelectMode && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '4px 0 8px', padding: '5px 8px', borderRadius: 6, background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)', fontSize: 11.5 }}>
+                        <span style={{ flex: 1 }}>已选 {docCheckedIds.size} 篇</span>
+                        <button
+                          type="button"
+                          disabled={docCheckedIds.size === 0 || docBatchDeleting}
+                          onClick={() => { void batchDeleteDocuments() }}
+                          style={{ padding: '2px 8px', borderRadius: 4, border: 0, background: docCheckedIds.size > 0 ? '#dc2626' : '#94a3b8', color: '#fff', fontSize: 11, fontWeight: 600, cursor: docCheckedIds.size > 0 ? 'pointer' : 'default' }}
+                        >{docBatchDeleting ? '删除中…' : '批量删除'}</button>
+                      </div>
+                    )}
+                    {navScope === 'recent' && (recentRows.length > 0
+                      ? <FileRows items={recentRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} selectMode={docSelectMode} checkedIds={docCheckedIds} onToggleCheck={toggleDocCheck} />
+                      : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '还没有最近更新的文件。'}</p>)}
+                    {navScope === 'artifacts' && (artifactRows.length > 0
+                      ? <FileRows items={artifactRows.filter(row => !trashIds.has(row.id))} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} selectMode={docSelectMode} checkedIds={docCheckedIds} onToggleCheck={toggleDocCheck} />
+                      : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '暂无本地制品文件。'}</p>)}
+                  </section>
+                  {navScope === 'all' && orderedVisibleBases.map(entry => (
+                    <TeamBaseGroup
+                      key={entry.id}
+                      apiBase={apiBase as string}
+                      base={entry}
+                      expanded={openBaseId === entry.id}
+                      selectedId={selection?.id}
+                      query={query}
+                      reloadToken={reloadToken}
+                      {...artifactsByBase.has(entry.id) ? { artifacts: (artifactsByBase.get(entry.id) as RepoDocument[]).filter(row => !trashIds.has(row.id)) } : {}}
+                      onToggle={() => setOpenBaseId(current => current === entry.id ? undefined : entry.id)}
+                      onOpen={row => selectDocument(toSelection(row))}
+                      onLoaded={rememberDocuments}
+                      onMenu={openRowMenu}
+                      onMenuBase={event => openBaseMenu(entry.id, entry.name, event)}
+                      selectMode={docSelectMode}
+                      checkedIds={docCheckedIds}
+                      onToggleCheck={toggleDocCheck}
+                    />
+                  ))}
                 {query.length > 0 && (
                   <section className="dsh-knowledge-repo-group">
                     <h4>{searching ? '搜索中…' : `搜索结果 ${searchHits.length}`}</h4>
@@ -1970,10 +2395,17 @@ export function KnowledgeNativeRepo({
               apiBase={apiBase ?? DEFAULT_MANAGEMENT_API_BASE}
               bases={bases}
               selectedBaseId={base?.id}
+              externalSidebar
+              selectedSlug={wikiSelectedSlug}
+              onSelectSlug={setWikiSelectedSlug}
+              onNodesLoaded={setWikiNodes}
+              reloadToken={wikiReloadToken}
               onClose={() => setWikiView(false)}
             />
           : configView
           ? <RepoConfigPage
+              apiBase={apiBase ?? DEFAULT_MANAGEMENT_API_BASE}
+              onReloadOcr={() => { void loadOcr() }}
               form={ocrForm}
               busy={ocrBusy}
               notice={ocrNotice}
@@ -2000,6 +2432,7 @@ export function KnowledgeNativeRepo({
               proposalBusy={proposalBusy}
               onProposalGenerate={() => { void generateRuleProposal() }}
               onProposalDecide={(id, decision) => { void decideRuleProposal(id, decision) }}
+              onStartOnboarding={() => { setOnboardingDismissed(false); setOnboardingForced(true) }}
               promptPreview={promptPreview}
             />
           : selection === undefined
@@ -2033,6 +2466,7 @@ export function KnowledgeNativeRepo({
           <div className="dsh-knowledge-repo-menu" role="menu" style={{ left: rowMenu.x, top: rowMenu.y }} onMouseDown={event => event.stopPropagation()}>
             {rowMenu.kind === 'row'
               ? <>
+                <button type="button" role="menuitem" onClick={() => { void favoriteRow(rowMenu.row) }}>★ 收藏到「我的收藏」</button>
                 <button type="button" role="menuitem" onClick={() => { void ocrRow(rowMenu.row) }}>识别文字（OCR）</button>
                 <button type="button" role="menuitem" onClick={() => { void revealRow(rowMenu.row) }}>在资源管理器中打开</button>
                 <button type="button" role="menuitem" onClick={() => openMoveDialog(rowMenu.row)}>移动到…</button>
@@ -2049,17 +2483,19 @@ export function KnowledgeNativeRepo({
                   <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => { void copyTitle() }}>复制标题</button>
                   <button type="button" role="menuitem" onClick={() => {
                     setRowMenu(undefined)
-                    setClipDraft({ url: '', mode: 'append', baseId: '', group: '网页剪藏' })
+                    setClipDraft({ url: '', mode: 'append', baseId: '', group: '网页抓取' })
                   }}>抓取网页并追加到当前文档…</button>
                   <button type="button" role="menuitem" onClick={() => {
                     setRowMenu(undefined)
-                    setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '网页抓取')?.id ?? '', group: '网页剪藏' })
+                    setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的资料')?.id ?? '', group: '网页抓取' })
                   }}>抓取网页为新文件…</button>
                 </>
                 : <>
                 <button type="button" role="menuitem" onClick={() => {
                   setRowMenu(undefined)
                   setNavScope('all')
+                  setWikiView(false)
+                  setConfigView(false)
                   setOpenBaseId(rowMenu.baseId)
                   setCreateBaseId(rowMenu.baseId)
                   setCreating(true)
@@ -2069,11 +2505,27 @@ export function KnowledgeNativeRepo({
                 <button type="button" role="menuitem" onClick={() => {
                   setRowMenu(undefined)
                   setNavScope('all')
+                  setWikiView(false)
+                  setConfigView(false)
                   setOpenBaseId(rowMenu.baseId)
                   setCreateBaseId(rowMenu.baseId)
                   uploadInput.current?.click()
-                }}>上传文件到此知识库</button>
-                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewBaseDraft({ name: '' }) }}>新建知识库…</button>
+                }}>批量上传文件到此资料库…</button>
+                <button type="button" role="menuitem" onClick={() => {
+                  setRowMenu(undefined)
+                  setWikiView(false)
+                  setConfigView(false)
+                  setFolderForm(true)
+                  setFolderError('')
+                  setFolderNotice('')
+                }}>导入本地文件夹为资料库…</button>
+                <button type="button" role="menuitem" onClick={() => {
+                  setRowMenu(undefined)
+                  setClipDraft({ url: '', mode: 'new', baseId: rowMenu.baseId || bases.find(entry => entry.name === '我的资料')?.id || '', group: '网页抓取' })
+                }}>抓取网页到此资料库…</button>
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewBaseDraft({ name: '' }) }}>新建资料库…</button>
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'recent' ? 'all' : 'recent') }}>{navScope === 'recent' ? '返回全部资料库' : '查看最近更新'}</button>
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts') }}>{navScope === 'artifacts' ? '返回全部资料库' : '查看本地产物'}</button>
               </>}
           </div>
         </div>
@@ -2106,7 +2558,7 @@ export function KnowledgeNativeRepo({
       {newBaseDraft !== undefined && (
         <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setNewBaseDraft(undefined)}>
           <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void createBaseFromMenu() }} onMouseDown={event => event.stopPropagation()}>
-            <h4>新建知识库</h4>
+            <h4>新建资料库</h4>
             <label>
               <span>名称</span>
               <input type="text" value={newBaseDraft.name} maxLength={120} autoFocus placeholder="例如：项目规范" onChange={event => setNewBaseDraft({ name: event.target.value })} />
@@ -2132,6 +2584,33 @@ export function KnowledgeNativeRepo({
             </footer>
           </form>
         </div>
+      )}
+      {apiBase !== undefined && rulesForm !== undefined && (onboardingForced || (!rulesForm.onboardingCompleted && !onboardingDismissed)) && (
+        <KnowledgeOnboardingModal
+          apiBase={apiBase}
+          initial={{
+            autoIngest: rulesForm.autoIngest,
+            autoBuildWiki: rulesForm.autoBuildWiki,
+            allowAgentSave: rulesForm.allowAgentSave,
+          }}
+          onClose={() => { setOnboardingDismissed(true); setOnboardingForced(false) }}
+          onCompleted={async (patch) => {
+            await requestJson(apiBase, 'rules-settings', undefined, {
+              method: 'PUT',
+              body: {
+                autoIngest: patch.autoIngest,
+                autoBuildWiki: patch.autoBuildWiki,
+                allowAgentSave: patch.allowAgentSave,
+                onboardingCompleted: true,
+              },
+            })
+            setOnboardingDismissed(true)
+            setOnboardingForced(false)
+            await loadRules()
+            void loadOcr()
+            showToast('首次配置已完成，知识库已按你的偏好就绪')
+          }}
+        />
       )}
       {clipDraft !== undefined && (
         <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => { if (!clipBusy) setClipDraft(undefined) }}>
@@ -2221,6 +2700,11 @@ export function KnowledgeNativeRepo({
         </button>
       )}
       {sessionPane?.({ file: sessionFile, apiBase })}
+      <div className="dsh-knowledge-repo-pane-toggles" role="toolbar" aria-label="三栏折叠控制">
+        <button type="button" className={!sidebarCollapsed ? 'is-open' : undefined} title="展开/折叠左侧资料库栏" onClick={toggleLeftPane}>左栏</button>
+        <button type="button" className={!centerCollapsed ? 'is-open' : undefined} title="展开/折叠中间文档与Wiki栏" onClick={toggleCenterPane}>中栏</button>
+        <button type="button" className={!sessionCollapsed ? 'is-open' : undefined} title="展开/折叠右侧会话栏" onClick={toggleRightPane}>会话</button>
+      </div>
     </div>
   )
 }
@@ -2253,6 +2737,8 @@ interface RepoDreamForm {
 }
 
 interface RepoConfigPageProps {
+  apiBase: string
+  onReloadOcr: () => void
   form: { enabled: boolean; baseUrl: string; model: string; apiKey: string; apiKeySet: boolean; timeoutMs: number; maxPages: number } | undefined
   busy: boolean
   notice: string
@@ -2269,287 +2755,797 @@ interface RepoConfigPageProps {
   onDreamRun: (day: string, all?: boolean) => void
   dreamDay: string
   onDreamDayChange: (day: string) => void
-  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } } | undefined
+  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; onboardingCompleted: boolean } | undefined
   availableWikiModels: ReadonlyArray<{ provider: string; model: string }>
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; onboardingCompleted: boolean }) => void
   onRulesSave: () => void
   promptPreview: string
   ruleProposals: Array<{ id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }>
   proposalBusy: boolean
   onProposalGenerate: () => void
   onProposalDecide: (id: string, decision: 'approve' | 'reject') => void
+  onStartOnboarding: () => void
+}
+
+function KnowledgeOnboardingModal({
+  apiBase,
+  initial,
+  onClose,
+  onCompleted,
+}: {
+  apiBase: string
+  initial: { autoIngest: boolean; autoBuildWiki: boolean; allowAgentSave: boolean }
+  onClose: () => void
+  onCompleted: (patch: { autoIngest: boolean; autoBuildWiki: boolean; allowAgentSave: boolean }) => Promise<void>
+}) {
+  const [step, setStep] = useState<1 | 2 | 3>(1)
+  const [autoIngest, setAutoIngest] = useState(initial.autoIngest)
+  const [autoBuildWiki, setAutoBuildWiki] = useState(initial.autoBuildWiki)
+  const [allowAgentSave, setAllowAgentSave] = useState(initial.allowAgentSave)
+  const [ciriEnabled, setCiriEnabled] = useState(true)
+  const [ciriInfo, setCiriInfo] = useState<{ detected: boolean; brainDir: string; exists: boolean } | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    void requestJson(apiBase, 'ciri-bridge/status', undefined)
+      .then((res: unknown) => {
+        const d = res as { ciriServiceDetected?: boolean; resolvedBrainDir?: string; brainDirExists?: boolean; settings?: { enabled?: boolean } }
+        setCiriInfo({
+          detected: d.ciriServiceDetected === true,
+          brainDir: d.resolvedBrainDir || '~/.dsh-ciri',
+          exists: d.brainDirExists === true,
+        })
+        if (typeof d.settings?.enabled === 'boolean') setCiriEnabled(d.settings.enabled)
+      })
+      .catch(() => {})
+  }, [apiBase])
+
+  const finish = async () => {
+    setSaving(true)
+    try {
+      await requestJson(apiBase, 'ciri-bridge/config', undefined, {
+        method: 'PUT',
+        body: { enabled: ciriEnabled, preferCiriInCiriMode: true },
+      }).catch(() => {})
+      await onCompleted({ autoIngest, autoBuildWiki, allowAgentSave })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="dsh-knowledge-repo-menu-backdrop" style={{ zIndex: 1200 }}>
+      <div
+        className="dsh-knowledge-repo-dialog"
+        style={{ width: 560, maxWidth: '92vw', maxHeight: '86vh', overflowY: 'auto', padding: 20 }}
+        onMouseDown={e => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <strong style={{ fontSize: 15 }}>欢迎使用资料库 · 首次使用配置引导（{step}/3）</strong>
+          <button type="button" onClick={onClose} style={{ border: 0, background: 'transparent', fontSize: 16, cursor: 'pointer' }}>×</button>
+        </div>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+          {[1, 2, 3].map(n => (
+            <div key={n} style={{ flex: 1, height: 4, borderRadius: 4, background: n <= step ? '#2563eb' : '#e2e8f0' }} />
+          ))}
+        </div>
+
+        {step === 1 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
+            <p style={{ margin: 0, color: '#475569' }}>
+              知识库默认对主会话模型保持<strong>极简只读</strong>（仅暴露 <code>kb_search</code> 和 <code>kb_read</code>），所有整理与 Wiki 维护由知识库插件后台自动完成。请按你的习惯选择：
+            </p>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: 10, borderRadius: 8, border: '1px solid #e2e8f0' }}>
+              <input type="checkbox" checked={autoBuildWiki} onChange={e => setAutoBuildWiki(e.target.checked)} style={{ marginTop: 3 }} />
+              <span>
+                <strong>文件增删改自动更新 Wiki（推荐）</strong>
+                <div style={{ fontSize: 12, color: '#64748b' }}>上传、修改、抓取或删除文档时，后台自动编译/清理对应 Wiki 与图谱，默认跟随 DSH 主会话模型。</div>
+              </span>
+            </label>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: 10, borderRadius: 8, border: '1px solid #e2e8f0' }}>
+              <input type="checkbox" checked={autoIngest} onChange={e => setAutoIngest(e.target.checked)} style={{ marginTop: 3 }} />
+              <span>
+                <strong>开启 AI 自动入库与每日 Dream 整理</strong>
+                <div style={{ fontSize: 12, color: '#64748b' }}>开启后会启用「AI 知识库」自动沉淀对话与每日整理；关闭时左侧仅保留「会话文件」「我的资料」「我的收藏」。</div>
+              </span>
+            </label>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: 10, borderRadius: 8, border: '1px solid #e2e8f0' }}>
+              <input type="checkbox" checked={allowAgentSave} onChange={e => setAllowAgentSave(e.target.checked)} style={{ marginTop: 3 }} />
+              <span>
+                <strong>允许主会话模型调用 kb_save（默认关闭）</strong>
+                <div style={{ fontSize: 12, color: '#64748b' }}>保持关闭时知识库对模型纯只读；开启后模型可在你明确要求时将内容保存到「我的收藏」。</div>
+              </span>
+            </label>
+          </div>
+        )}
+
+        {step === 2 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
+            <p style={{ margin: 0, color: '#475569' }}>
+              扫描件 PDF 或图片可启用<strong>本地轻量 OCR</strong> 自动识别并生成结构化 Markdown（已有文字层的 PDF 会直接提取，不走 OCR）。如果暂时不需要可直接点「下一步」跳过。
+            </p>
+            <LocalOcrPicker apiBase={apiBase} onConfigured={() => {}} />
+          </div>
+        )}
+
+        {step === 3 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
+            <p style={{ margin: 0, color: '#475569' }}>
+              <strong>Ciri 个人助理大脑联动</strong>：保持两个插件完全解耦、优先 Ciri。Ciri 管理你的人设与日常短记忆，知识库管理你的资料与 Wiki 图谱。
+            </p>
+            <div style={{ padding: 10, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 12 }}>
+              <div>Ciri 服务状态：{ciriInfo?.detected ? '● 已检测到 Ciri' : '○ 独立待机（未安装或未启动 Ciri）'}</div>
+              <div style={{ marginTop: 4 }}>大脑目录：<code>{ciriInfo?.brainDir ?? '~/.dsh-ciri'}</code>（{ciriInfo?.exists ? '目录已就绪' : '初始化 Ciri 后自动同步'}）</div>
+            </div>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: 10, borderRadius: 8, border: '1px solid #e2e8f0' }}>
+              <input type="checkbox" checked={ciriEnabled} onChange={e => setCiriEnabled(e.target.checked)} style={{ marginTop: 3 }} />
+              <span>
+                <strong>只读镜像 Ciri 大脑到知识库（推荐）</strong>
+                <div style={{ fontSize: 12, color: '#64748b' }}>自动同步 Ciri 大脑的 Markdown 记忆参与全文检索与 Wiki 图谱编译，绝不改写 Ciri 原文件。</div>
+              </span>
+            </label>
+          </div>
+        )}
+
+        <footer style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 18 }}>
+          <button type="button" onClick={onClose} disabled={saving}>稍后再说</button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {step > 1 && <button type="button" onClick={() => setStep(s => (s === 3 ? 2 : 1))} disabled={saving}>上一步</button>}
+            {step < 3
+              ? <button type="button" onClick={() => setStep(s => (s === 1 ? 2 : 3))}>下一步</button>
+              : <button type="button" disabled={saving} onClick={() => void finish()}>{saving ? '正在保存…' : '完成配置'}</button>}
+          </div>
+        </footer>
+      </div>
+    </div>
+  )
+}
+
+interface LocalOcrPresetItem {
+  id: string
+  name: string
+  engine: 'rapidocr' | 'ollama'
+  model: string
+  sizeLabel: string
+  hardwareLabel: string
+  description: string
+  installed: boolean
+}
+
+interface LocalOcrStatusPayload {
+  presets: LocalOcrPresetItem[]
+  ollamaOnline: boolean
+  uvAvailable: boolean
+  rapidOcrRunning: boolean
+  job: { state: 'idle' | 'running' | 'done' | 'error'; presetId?: string; progress: number; detail: string; error?: string }
+}
+
+function CiriBridgeCard({ apiBase }: { apiBase: string }) {
+  interface CiriBridgeView {
+    settings: {
+      enabled: boolean
+      brainDir: string
+      baseName: string
+      autoSync: boolean
+      exportDigestToCiri: boolean
+      preferCiriInCiriMode: boolean
+    }
+    ciriServiceDetected: boolean
+    ciriVersion?: string
+    resolvedBrainDir: string
+    brainDirExists: boolean
+    syncedCount: number
+    syncing: boolean
+    watching: boolean
+    lastSync?: {
+      ok: boolean
+      skipped?: boolean
+      reason?: string
+      scanned: number
+      created: number
+      updated: number
+      unchanged: number
+      archived: number
+      digestExported: boolean
+      syncedAt: string
+    }
+    lastError?: string
+    skillFilePath: string
+    skillCapabilitiesYaml: string
+  }
+  const [data, setData] = useState<CiriBridgeView | null>(null)
+  const [form, setForm] = useState<CiriBridgeView['settings'] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  const load = async () => {
+    try {
+      const res = await requestJson(apiBase, 'ciri-bridge/status', undefined) as CiriBridgeView
+      setData(res)
+      setForm(res.settings)
+    } catch {
+      // 远端或未启用模式静默忽略
+    }
+  }
+
+  useEffect(() => { void load() }, [apiBase])
+
+  const save = async () => {
+    if (!form) return
+    setBusy(true)
+    setNotice('')
+    try {
+      const res = await requestJson(apiBase, 'ciri-bridge/config', undefined, {
+        method: 'PUT',
+        body: form,
+      }) as CiriBridgeView
+      setData(res)
+      setForm(res.settings)
+      setNotice('Ciri 桥接配置已保存')
+    } catch (error) {
+      setNotice(`保存失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const triggerSync = async (forceExportDigest = false) => {
+    setBusy(true)
+    setNotice('')
+    try {
+      const res = await requestJson(apiBase, 'ciri-bridge/sync', undefined, {
+        method: 'POST',
+        body: { forceExportDigest },
+      }) as { result?: CiriBridgeView['lastSync']; status?: CiriBridgeView }
+      if (res.status) {
+        setData(res.status)
+        setForm(res.status.settings)
+      }
+      const r = res.result
+      if (r?.skipped) {
+        setNotice(r.reason || '已跳过同步')
+      } else if (r) {
+        setNotice(`同步完成：扫描 ${r.scanned} · 新增 ${r.created} · 更新 ${r.updated} · 归档 ${r.archived}${r.digestExported ? ' · 已导出 Wiki 摘要到 Ciri' : ''}`)
+      }
+    } catch (error) {
+      setNotice(`同步失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const copyYaml = () => {
+    if (!data?.skillCapabilitiesYaml) return
+    void navigator.clipboard?.writeText(data.skillCapabilitiesYaml).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    })
+  }
+
+  if (!data || !form) return null
+  return (
+    <section className="dsh-knowledge-repo-config-card">
+      <div className="dsh-knowledge-repo-config-head">
+        <div>
+          <strong>Ciri 个人助理桥接（解耦 · 优先 Ciri）</strong>
+          <span>将 Ciri 大脑只读镜像到知识库参与 Wiki/图谱编译；在 Ciri 模式下自动退让 Prompt 与召回，避免双大脑冲突。</span>
+        </div>
+        <span style={{ fontSize: 12, color: data.ciriServiceDetected ? '#15803d' : '#64748b' }}>
+          {data.ciriServiceDetected ? `● 已检测到 Ciri${data.ciriVersion ? ` v${data.ciriVersion}` : ''}` : '○ 独立待机（未检测到 Ciri 服务）'}
+        </span>
+      </div>
+      <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+        当前大脑目录：<code>{data.resolvedBrainDir}</code>（{data.brainDirExists ? `存在 · 已镜像 ${data.syncedCount} 篇${data.watching ? ' · 监听中' : ''}` : '目录尚不存在，安装并初始化 Ciri 后自动同步'}）
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span>大脑目录覆盖（留空自动跟随 Ciri）</span>
+          <input
+            type="text"
+            placeholder="默认跟随 Ciri 或 ~/.dsh-ciri"
+            value={form.brainDir}
+            disabled={busy}
+            onChange={e => setForm({ ...form, brainDir: e.target.value })}
+          />
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span>镜像目标知识库名</span>
+          <input
+            type="text"
+            value={form.baseName}
+            disabled={busy}
+            onChange={e => setForm({ ...form, baseName: e.target.value })}
+          />
+        </label>
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, marginBottom: 10, fontSize: 12.5 }}>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <input type="checkbox" checked={form.enabled} disabled={busy} onChange={e => setForm({ ...form, enabled: e.target.checked })} />
+          <span>启用桥接</span>
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <input type="checkbox" checked={form.autoSync} disabled={busy} onChange={e => setForm({ ...form, autoSync: e.target.checked })} />
+          <span>文件变动自动同步</span>
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <input type="checkbox" checked={form.preferCiriInCiriMode} disabled={busy} onChange={e => setForm({ ...form, preferCiriInCiriMode: e.target.checked })} />
+          <span>Ciri 模式优先 Ciri（精简 L0、不重复召回）</span>
+        </label>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <input type="checkbox" checked={form.exportDigestToCiri} disabled={busy} onChange={e => setForm({ ...form, exportDigestToCiri: e.target.checked })} />
+          <span>同步时导出 Wiki 摘要到 Ciri（memory/areas/knowledge-digest.md）</span>
+        </label>
+      </div>
+      <div className="dsh-knowledge-repo-create-actions">
+        <button type="button" disabled={busy} onClick={() => void save()}>{busy ? '处理中…' : '保存桥接配置'}</button>
+        <button type="button" disabled={busy} onClick={() => void triggerSync(false)}>立即同步 Ciri 大脑</button>
+        <button type="button" disabled={busy} onClick={() => void triggerSync(true)}>导出 Wiki 摘要给 Ciri</button>
+      </div>
+      {notice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status" style={{ display: 'block', marginTop: 6 }}>{notice}</em>}
+      {data.lastError && <em style={{ display: 'block', marginTop: 4, fontSize: 12, color: '#dc2626' }}>{`上次错误：${data.lastError}`}</em>}
+      <details className="dsh-knowledge-repo-prompt-preview" style={{ marginTop: 8 }}>
+        <summary>查看 Ciri 按需工具门控配置（skillCapabilities，零常驻 Token）</summary>
+        <div style={{ fontSize: 12, color: '#64748b', margin: '6px 0' }}>
+          已自动生成 Capability Skill：<code>{data.skillFilePath}</code>。将下面片段粘贴到 DSH profile 的 <code>ciri</code> 配置下即可实现 Ciri 按需加载知识库工具：
+        </div>
+        <pre>{data.skillCapabilitiesYaml}</pre>
+        <button type="button" onClick={copyYaml} style={{ marginTop: 6 }}>{copied ? '已复制 YAML' : '复制 YAML 片段'}</button>
+      </details>
+    </section>
+  )
+}
+
+function LocalOcrPicker({ apiBase, onConfigured }: { apiBase: string; onConfigured: () => void }) {
+  const [status, setStatus] = useState<LocalOcrStatusPayload | null>(null)
+  const [selectedId, setSelectedId] = useState<string>('rapidocr-cpu')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const prevStateRef = useRef<string>('idle')
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await requestJson(apiBase, 'ocr-local/status', undefined) as LocalOcrStatusPayload
+      setStatus(data)
+      if (prevStateRef.current === 'running' && data.job.state === 'done') {
+        onConfigured()
+      }
+      prevStateRef.current = data.job.state
+    } catch { /* ignore */ }
+  }, [apiBase, onConfigured])
+
+  useEffect(() => { void refresh() }, [refresh])
+
+  useEffect(() => {
+    if (status?.job.state !== 'running') return
+    const timer = window.setInterval(() => { void refresh() }, 1500)
+    return () => window.clearInterval(timer)
+  }, [refresh, status?.job.state])
+
+  const startInstall = async () => {
+    if (busy || status?.job.state === 'running') return
+    setBusy(true)
+    setErr('')
+    try {
+      await requestJson(apiBase, 'ocr-local/install', undefined, {
+        method: 'POST',
+        body: { presetId: selectedId },
+      })
+      prevStateRef.current = 'running'
+      await refresh()
+    } catch (failure) {
+      setErr(errorMessage(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const presets = status?.presets ?? []
+  const currentPreset = presets.find(p => p.id === selectedId) ?? presets[0]
+  const isRunning = busy || status?.job.state === 'running'
+
+  return (
+    <div style={{ padding: '10px 12px', marginBottom: 12, borderRadius: 8, border: '1px solid var(--knowledge-border, #cbd5e1)', background: 'var(--knowledge-surface-2, rgba(248,250,252,0.8))', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+        <strong style={{ fontSize: 12.5 }}>一键配置本地轻量级 OCR 模型</strong>
+        <span style={{ fontSize: 11.5, opacity: 0.78 }}>
+          {status?.uvAvailable ? '🟢 uv 就绪' : '⚪ 未装 uv'} · {status?.ollamaOnline ? '🟢 Ollama 在线' : '⚪ Ollama 未运行'} {status?.rapidOcrRunning ? '· 🟢 RapidOCR 运行中' : ''}
+        </span>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8, alignItems: 'center' }}>
+        <select
+          aria-label="选择本地 OCR 模型"
+          disabled={isRunning || presets.length === 0}
+          value={selectedId}
+          onChange={e => setSelectedId(e.target.value)}
+          style={{ height: 30, borderRadius: 6, border: '1px solid var(--knowledge-border, #cbd5e1)', padding: '0 8px', fontSize: 12.5 }}
+        >
+          {presets.map(p => (
+            <option key={p.id} value={p.id}>
+              {`${p.name} · ${p.sizeLabel} · ${p.hardwareLabel}${p.installed ? ' ✓已就绪' : ''}`}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          disabled={isRunning || presets.length === 0}
+          onClick={() => { void startInstall() }}
+          style={{ height: 30, padding: '0 12px', borderRadius: 6, border: 0, background: '#4f46e5', color: '#fff', fontSize: 12, fontWeight: 600, cursor: isRunning ? 'wait' : 'pointer' }}
+        >{isRunning ? '安装配置中…' : currentPreset?.installed ? '直接应用配置' : '下载并自动配置'}</button>
+      </div>
+      {currentPreset && (
+        <div style={{ fontSize: 11.5, opacity: 0.75 }}>{currentPreset.description}</div>
+      )}
+      {status?.job && status.job.state !== 'idle' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ height: 6, borderRadius: 99, background: 'rgba(148,163,184,0.22)', overflow: 'hidden' }}>
+            <div style={{ height: '100%', width: `${Math.round(Math.max(0, Math.min(1, status.job.progress)) * 100)}%`, background: status.job.state === 'error' ? '#dc2626' : status.job.state === 'done' ? '#10b981' : '#4f46e5', transition: 'width .25s ease' }} />
+          </div>
+          <div style={{ fontSize: 11.5, color: status.job.state === 'error' ? '#dc2626' : status.job.state === 'done' ? '#059669' : 'inherit' }}>
+            {status.job.detail}
+          </div>
+        </div>
+      )}
+      {err && <div style={{ fontSize: 11.5, color: '#dc2626' }}>{err}</div>}
+    </div>
+  )
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide }: RepoConfigPageProps) {
+function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide, onStartOnboarding }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
+  const [tab, setTab] = useState<'general' | 'models' | 'ocr' | 'dream' | 'ciri'>('general')
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
     onChange({ ...form, ...next })
   }
+  const tabs: Array<{ id: 'general' | 'models' | 'ocr' | 'dream' | 'ciri'; label: string }> = [
+    { id: 'general', label: '常规与权限' },
+    { id: 'models', label: '模型与 Wiki' },
+    { id: 'ocr', label: '本地 OCR' },
+    { id: 'dream', label: '每日整理' },
+    { id: 'ciri', label: 'Ciri 桥接' },
+  ]
   return (
-    <div className="dsh-knowledge-repo-config-page">
-      <header>
+    <div className="dsh-knowledge-repo-config-page dsh-kn-cfg">
+      <header className="dsh-kn-cfg-header">
         <div>
-          <h3>文件处理配置</h3>
-          <p>所有上传的文件都按这里的规则处理：能解析就解析，Office 永远走解析，只有图片与扫描版 PDF 才使用 OCR。</p>
+          <h3>资料库配置</h3>
+          <p>按模块管理自动化、模型路由、本地 OCR 与 Ciri 桥接{baseName ? ` · 当前：${baseName}` : ''}。</p>
         </div>
-        <button type="button" onClick={onClose}>返回文件</button>
+        <div className="dsh-kn-cfg-head-actions">
+          <button type="button" className="dsh-kn-cfg-btn-ghost" onClick={onStartOnboarding}>配置引导</button>
+          <button type="button" className="dsh-kn-cfg-btn-ghost" onClick={onClose}>返回文件</button>
+        </div>
       </header>
+      <div className="dsh-kn-cfg-tabs" role="tablist" aria-label="配置分组">
+        {tabs.map(item => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            className={`dsh-kn-cfg-tab${tab === item.id ? ' is-active' : ''}`}
+            onClick={() => setTab(item.id)}
+          >{item.label}</button>
+        ))}
+      </div>
       {form === undefined
         ? <p className="dsh-knowledge-repo-hint" role="status">正在读取配置…</p>
-        : <form className="dsh-knowledge-repo-config-form" onSubmit={event => { event.preventDefault(); onSave() }}>
-          <section>
-            <h4>解析优先规则</h4>
-            <ul>
-              <li>Markdown / 文本：直接解析，不调用模型。</li>
-              <li>Office（docx / xlsx / pptx）：只解析，<b>永不送 OCR</b>。</li>
-              <li>PDF：先抽文本层；抽不到文字才逐页 OCR。</li>
-              <li>图片（png / jpg / webp / gif）：直接 OCR。</li>
-            </ul>
-          </section>
-          <section>
-            <h4>OCR</h4>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>启用 OCR</span>
-              <input type="checkbox" checked={form.enabled} onChange={event => patch({ enabled: event.target.checked })} />
-              <em>{form.enabled ? '已启用' : '已关闭（图片不入正文）'}</em>
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>模型</span>
-              <input type="text" value={form.model} placeholder="deepseek-ai/DeepSeek-OCR" onChange={event => patch({ model: event.target.value })} />
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>服务地址</span>
-              <input type="text" value={form.baseUrl} placeholder="https://api.siliconflow.cn/v1" onChange={event => patch({ baseUrl: event.target.value })} />
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>API Key</span>
-              <input type="password" value={form.apiKey} placeholder={form.apiKeySet ? '已保存，留空则不修改' : 'sk-...'} onChange={event => patch({ apiKey: event.target.value })} />
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>请求超时(ms)</span>
-              <input type="number" min={1000} value={form.timeoutMs} onChange={event => patch({ timeoutMs: Number(event.target.value) || 120000 })} />
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>单次最大页数</span>
-              <input type="number" min={1} value={form.maxPages} onChange={event => patch({ maxPages: Number(event.target.value) || 20 })} />
-              <em>PDF 并行识别的页数上限，0 表示不限。</em>
-            </label>
-          </section>
-          <section>
-            <h4>自动整理</h4>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>启用</span>
-              <input type="checkbox" checked={dream?.enabled ?? false} onChange={event => dream !== undefined && onDreamChange({ ...dream, enabled: event.target.checked })} />
-              <em>每天到点把当天会话整理成一篇文档</em>
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>时间</span>
-              <input type="time" value={dream?.time ?? '23:30'} onChange={event => dream !== undefined && onDreamChange({ ...dream, time: event.target.value })} />
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>时区</span>
-              <input type="text" value={dream?.timeZone ?? 'Asia/Shanghai'} onChange={event => dream !== undefined && onDreamChange({ ...dream, timeZone: event.target.value })} />
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>目标知识库</span>
-              <input type="text" value={dream?.baseName ?? '每日整理'} onChange={event => dream !== undefined && onDreamChange({ ...dream, baseName: event.target.value })} />
-            </label>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>保留天数</span>
-              <input type="number" min={1} value={dream?.retentionDays ?? 14} onChange={event => dream !== undefined && onDreamChange({ ...dream, retentionDays: Number(event.target.value) || 14 })} />
-            </label>
-            <p className="dsh-knowledge-repo-config-target">
-              {`今天已记录 ${dream?.todayTurns ?? 0} 条会话`}
-              {dream?.lastRunDay ? ` · 上次运行：${dream.lastRunDay}` : ' · 尚未运行'}
-              {dream?.lastError ? ` · 上次错误：${dream.lastError}` : ''}
-            </p>
-            <div className="dsh-knowledge-repo-create-actions">
-              <button type="button" disabled={dreamBusy || dream === undefined} onClick={onDreamSave}>{dreamBusy ? '处理中…' : '保存自动整理'}</button>
-              <button type="button" disabled={dreamBusy} onClick={() => onDreamRun('')}>立即整理（今天）</button>
-              <input type="date" aria-label="整理日期" value={dreamDay} disabled={dreamBusy} onChange={event => onDreamDayChange(event.target.value)} />
-              <button type="button" disabled={dreamBusy || dreamDay.length === 0} onClick={() => onDreamRun(dreamDay)}>整理指定日期</button>
-              <button type="button" disabled={dreamBusy} onClick={() => onDreamRun('', true)}>整理整个知识库</button>
-            </div>
-            {dreamNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{dreamNotice}</em>}
-          </section>
-          <section>
-            <h4>自定义规则</h4>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>自动入库</span>
-              <input
-                type="checkbox"
-                checked={rules?.autoIngest ?? true}
-                disabled={rulesBusy || rules === undefined}
-                onChange={event => rules !== undefined && onRulesChange({ ...rules, autoIngest: event.target.checked })}
-              />
-              <em>关闭后，每次会话结束都不再自动抽取与写入；手动创建、上传、网页抓取不受影响。</em>
-            </label>
-            <p className="dsh-knowledge-repo-config-target">这些规则会作为硬约束注入抽取提示词，决定什么内容能进知识库。每行一条，例如：</p>
-            <ul className="dsh-knowledge-repo-config-rules-hint">
-              <li>不要收录会议闲聊、临时调试输出与一次性命令</li>
-              <li>只要涉及部署，就归到「部署运维」分组</li>
-              <li>前端实现细节只记项目范围，不要写成全局</li>
-            </ul>
-            <textarea
-              className="dsh-knowledge-repo-config-rules"
-              aria-label="自定义规则"
-              rows={6}
-              maxLength={4000}
-              placeholder="每行一条规则…"
-              value={rules?.rules ?? ''}
-              disabled={rulesBusy}
-              onChange={event => rules !== undefined && onRulesChange({ ...rules, rules: event.target.value })}
-            />
-            <label className="dsh-knowledge-repo-config-row">
-              <span>任务模型路由（7 项）与 Wiki 并发</span>
-              <span className="dsh-knowledge-repo-config-target">留空默认跟随 DSH 主会话模型；Wiki 编译推荐快速非思考模型（如 deepseek-chat / flash）。</span>
-            </label>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
-              {([
-                ['extract', '知识抽取 (extract)'],
-                ['wiki', 'Wiki 编译 (wiki)'],
-                ['skill-propose', '技能生成 (skill-propose)'],
-                ['skill-judge', '技能评判 (skill-judge)'],
-                ['embed', '向量嵌入 (embed)'],
-                ['rerank', '检索重排 (rerank)'],
-                ['image', '视觉理解 (image)'],
-              ] as const).map(([feature, label]) => {
-                const route = rules?.featureRoutes?.[feature] ?? (feature === 'wiki' && rules?.wikiProvider && rules?.wikiModel ? { provider: rules.wikiProvider, model: rules.wikiModel } : undefined)
-                const value = route ? `${route.provider}::${route.model}` : ''
-                return (
-                  <div key={feature} style={{ display: 'grid', gridTemplateColumns: '170px 1fr', gap: 8, alignItems: 'center' }}>
-                    <span style={{ fontSize: 12.5 }}>{label}</span>
-                    <select
-                      aria-label={label}
+        : <form className="dsh-knowledge-repo-config-form dsh-kn-cfg-body" onSubmit={event => { event.preventDefault(); onSave() }}>
+          {tab === 'general' && (
+            <>
+              <section className="dsh-kn-cfg-card">
+                <div className="dsh-kn-cfg-card-head">
+                  <strong>核心开关与只读策略</strong>
+                  <span>默认主会话对资料库纯只读（仅暴露 kb_search / kb_read），所有整理与 Wiki 维护由后台完成。</span>
+                </div>
+                <div className="dsh-kn-cfg-switches">
+                  <label className="dsh-kn-cfg-switch-item">
+                    <input
+                      type="checkbox"
+                      checked={rules?.autoBuildWiki ?? true}
                       disabled={rulesBusy || rules === undefined}
-                      value={value}
-                      onChange={event => {
-                        if (rules === undefined) return
-                        const raw = event.target.value
-                        const nextRoutes = { ...rules.featureRoutes }
-                        if (!raw) {
-                          delete nextRoutes[feature]
-                        } else {
-                          const [p, m] = raw.split('::')
-                          if (p && m) nextRoutes[feature] = { provider: p, model: m }
-                        }
-                        onRulesChange({
-                          ...rules,
-                          featureRoutes: nextRoutes,
-                          ...(feature === 'wiki' ? { wikiProvider: nextRoutes.wiki?.provider ?? '', wikiModel: nextRoutes.wiki?.model ?? '' } : {}),
-                        })
-                      }}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, autoBuildWiki: event.target.checked })}
+                    />
+                    <div>
+                      <b>文件增删改 / OCR 后自动更新 Wiki</b>
+                      <small>新增或修改文档自动编译 Wiki 与图谱；删除文档自动清理孤立 Wiki 页。</small>
+                    </div>
+                  </label>
+                  <label className="dsh-kn-cfg-switch-item">
+                    <input
+                      type="checkbox"
+                      checked={rules?.autoIngest ?? true}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, autoIngest: event.target.checked })}
+                    />
+                    <div>
+                      <b>开启 AI 自动入库与「AI 知识库」</b>
+                      <small>关闭后不再自动抽取对话或写入每日整理；左侧只保留「会话文件」「我的资料」「我的收藏」。</small>
+                    </div>
+                  </label>
+                  <label className="dsh-kn-cfg-switch-item">
+                    <input
+                      type="checkbox"
+                      checked={rules?.allowAgentSave ?? false}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, allowAgentSave: event.target.checked })}
+                    />
+                    <div>
+                      <b>向主会话开放 kb_save 写入工具（默认关闭）</b>
+                      <small>保持关闭时资料库对模型纯只读；开启后模型可在你明确要求时将内容保存到「我的收藏」。</small>
+                    </div>
+                  </label>
+                </div>
+              </section>
+
+              <section className="dsh-kn-cfg-card">
+                <div className="dsh-kn-cfg-card-head">
+                  <strong>自动遗忘与时间置信度衰减</strong>
+                  <span>按艾宾浩斯半衰期随时间衰减记忆置信度，命中自动续命，跌破阈值自动软归档（红线约束永不遗忘）。</span>
+                </div>
+                <div className="dsh-kn-cfg-grid3">
+                  <label className="dsh-kn-cfg-inline-check">
+                    <input
+                      type="checkbox"
+                      checked={rules?.forgetting?.enabled ?? true}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, enabled: event.target.checked } })}
+                    />
+                    <span>开启自动遗忘</span>
+                  </label>
+                  <label className="dsh-kn-cfg-field">
+                    <span>基准半衰期（天）</span>
+                    <input
+                      type="number"
+                      min={3}
+                      max={365}
+                      value={rules?.forgetting?.halfLifeDays ?? 30}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, halfLifeDays: Math.max(3, Math.min(365, Number(event.target.value) || 30)) } })}
+                    />
+                  </label>
+                  <label className="dsh-kn-cfg-field">
+                    <span>归档置信度阈值</span>
+                    <input
+                      type="number"
+                      min={0.05}
+                      max={0.8}
+                      step={0.05}
+                      value={rules?.forgetting?.forgetThreshold ?? 0.25}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, forgetThreshold: Math.max(0.05, Math.min(0.8, Number(event.target.value) || 0.25)) } })}
+                    />
+                  </label>
+                </div>
+                <div className="dsh-kn-cfg-actions">
+                  <button type="button" className="dsh-kn-cfg-btn-primary" disabled={rulesBusy || rules === undefined} onClick={onRulesSave}>{rulesBusy ? '保存中…' : '保存常规配置'}</button>
+                  {rulesNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{rulesNotice}</em>}
+                </div>
+              </section>
+            </>
+          )}
+
+          {tab === 'models' && (
+            <>
+              <section className="dsh-kn-cfg-card">
+                <div className="dsh-kn-cfg-card-head">
+                  <strong>任务模型路由与 Wiki 并发</strong>
+                  <span>留空默认实时跟随 DSH 主会话默认模型；Wiki 编译推荐快速非思考模型。</span>
+                </div>
+                <div className="dsh-kn-cfg-route-list">
+                  {([
+                    ['wiki', 'Wiki 编译 (wiki)'],
+                    ['extract', '知识抽取 (extract)'],
+                    ['skill-propose', '技能生成 (skill-propose)'],
+                    ['skill-judge', '技能评判 (skill-judge)'],
+                    ['embed', '向量嵌入 (embed)'],
+                    ['rerank', '检索重排 (rerank)'],
+                    ['image', '视觉理解 (image)'],
+                  ] as const).map(([feature, label]) => {
+                    const route = rules?.featureRoutes?.[feature] ?? (feature === 'wiki' && rules?.wikiProvider && rules?.wikiModel ? { provider: rules.wikiProvider, model: rules.wikiModel } : undefined)
+                    const value = route ? `${route.provider}::${route.model}` : ''
+                    return (
+                      <div key={feature} className="dsh-kn-cfg-route-row">
+                        <span>{label}</span>
+                        <select
+                          aria-label={label}
+                          disabled={rulesBusy || rules === undefined}
+                          value={value}
+                          onChange={event => {
+                            if (rules === undefined) return
+                            const raw = event.target.value
+                            const nextRoutes = { ...rules.featureRoutes }
+                            if (!raw) {
+                              delete nextRoutes[feature]
+                            } else {
+                              const [p, m] = raw.split('::')
+                              if (p && m) nextRoutes[feature] = { provider: p, model: m }
+                            }
+                            onRulesChange({
+                              ...rules,
+                              featureRoutes: nextRoutes,
+                              ...(feature === 'wiki' ? { wikiProvider: nextRoutes.wiki?.provider ?? '', wikiModel: nextRoutes.wiki?.model ?? '' } : {}),
+                            })
+                          }}
+                        >
+                          <option value="">{feature === 'skill-judge' ? '跟随会话 / 人工审核' : '跟随 DSH 主会话默认模型'}</option>
+                          {availableWikiModels.map(item => (
+                            <option key={`${item.provider}::${item.model}`} value={`${item.provider}::${item.model}`}>
+                              {`${item.provider} / ${item.model}`}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )
+                  })}
+                  <div className="dsh-kn-cfg-route-row">
+                    <span>Wiki 编译并发数</span>
+                    <select
+                      aria-label="Wiki 并发数"
+                      disabled={rulesBusy || rules === undefined}
+                      value={String(rules?.wikiConcurrency ?? 3)}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, wikiConcurrency: Number(event.target.value) || 3 })}
                     >
-                      <option value="">{feature === 'skill-judge' ? '未单独指定（跟随会话 / 人工审核）' : '跟随 DSH 主会话默认模型'}</option>
-                      {availableWikiModels.map(item => (
-                        <option key={`${item.provider}::${item.model}`} value={`${item.provider}::${item.model}`}>
-                          {`${item.provider} / ${item.model}`}
-                        </option>
-                      ))}
+                      {[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={String(n)}>{`并发 ${n}`}</option>)}
                     </select>
                   </div>
-                )
-              })}
-              <div style={{ display: 'grid', gridTemplateColumns: '170px 140px', gap: 8, alignItems: 'center', marginTop: 4 }}>
-                <span style={{ fontSize: 12.5 }}>Wiki 编译并发数</span>
-                <select
-                  aria-label="Wiki 并发数"
-                  disabled={rulesBusy || rules === undefined}
-                  value={String(rules?.wikiConcurrency ?? 3)}
-                  onChange={event => rules !== undefined && onRulesChange({ ...rules, wikiConcurrency: Number(event.target.value) || 3 })}
-                >
-                  {[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={String(n)}>{`并发 ${n}`}</option>)}
-                </select>
+                </div>
+                <div className="dsh-kn-cfg-actions">
+                  <button type="button" className="dsh-kn-cfg-btn-primary" disabled={rulesBusy || rules === undefined} onClick={onRulesSave}>{rulesBusy ? '保存中…' : '保存模型配置'}</button>
+                  {rulesNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{rulesNotice}</em>}
+                </div>
+              </section>
+
+              <section className="dsh-kn-cfg-card">
+                <div className="dsh-kn-cfg-card-head">
+                  <strong>抽取规则与 Wiki Schema（高级）</strong>
+                  <span>每行一条硬约束，控制抽取边界与 Wiki 生成结构。</span>
+                </div>
+                <details className="dsh-knowledge-repo-prompt-preview" open>
+                  <summary>{`自定义抽取规则（${(rules?.rules ?? '').length}/4000）`}</summary>
+                  <textarea
+                    className="dsh-knowledge-repo-config-rules"
+                    aria-label="自定义规则"
+                    rows={5}
+                    maxLength={4000}
+                    placeholder="每行一条规则，例如：不要收录会议闲聊与一次性命令…"
+                    value={rules?.rules ?? ''}
+                    disabled={rulesBusy}
+                    onChange={event => rules !== undefined && onRulesChange({ ...rules, rules: event.target.value })}
+                  />
+                </details>
+                <details className="dsh-knowledge-repo-prompt-preview">
+                  <summary>编辑 Wiki Schema</summary>
+                  <textarea
+                    className="dsh-knowledge-repo-config-rules"
+                    aria-label="Wiki Schema"
+                    rows={6}
+                    maxLength={6000}
+                    placeholder="Wiki Schema（默认已填，可修改）…"
+                    value={rules?.wikiSchema ?? ''}
+                    disabled={rulesBusy}
+                    onChange={event => rules !== undefined && onRulesChange({ ...rules, wikiSchema: event.target.value })}
+                  />
+                </details>
+                <details className="dsh-knowledge-repo-prompt-preview">
+                  <summary>{`查看当前生效提示词（${promptPreview.length} 字符）`}</summary>
+                  <pre aria-label="当前生效的抽取提示词">{promptPreview.length === 0 ? '读取中…' : promptPreview}</pre>
+                </details>
+                <div className="dsh-kn-cfg-actions">
+                  <button type="button" className="dsh-kn-cfg-btn-primary" disabled={rulesBusy || rules === undefined} onClick={onRulesSave}>{rulesBusy ? '保存中…' : '保存规则'}</button>
+                  <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={proposalBusy} onClick={onProposalGenerate}>{proposalBusy ? '处理中…' : '让 AI 建议规则修订'}</button>
+                </div>
+                {ruleProposals.length > 0 && (
+                  <ul className="dsh-knowledge-repo-rule-proposals">
+                    {ruleProposals.map(proposal => (
+                      <li key={proposal.id}>
+                        <div><strong>AI 提议的规则修订</strong><em>{proposal.reason}</em></div>
+                        <details><summary>查看完整提议</summary><pre>{`## 规则\n${proposal.rules}\n\n## Wiki Schema\n${proposal.wikiSchema}`}</pre></details>
+                        <div className="dsh-knowledge-repo-create-actions">
+                          <button type="button" disabled={proposalBusy} onClick={() => onProposalDecide(proposal.id, 'approve')}>采纳</button>
+                          <button type="button" disabled={proposalBusy} onClick={() => onProposalDecide(proposal.id, 'reject')}>忽略</button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+
+          {tab === 'ocr' && (
+            <section className="dsh-kn-cfg-card">
+              <div className="dsh-kn-cfg-card-head">
+                <strong>本地轻量 OCR 与解析策略</strong>
+                <span>有文字层的 PDF、Office 与 Markdown 优先直接解析；仅图片与扫描版 PDF 走 OCR。</span>
               </div>
-            </div>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>自动遗忘与时间置信度衰减</span>
-              <span className="dsh-knowledge-repo-config-target">随时间按艾宾浩斯半衰期衰减置信度；每次命中自动续命；跌破阈值自动软归档（红线约束永不遗忘）。</span>
-            </label>
-            <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr 1fr', gap: 8, alignItems: 'center', marginBottom: 10 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
-                <input
-                  type="checkbox"
-                  checked={rules?.forgetting?.enabled ?? true}
-                  disabled={rulesBusy || rules === undefined}
-                  onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, enabled: event.target.checked } })}
-                />
-                <span>开启自动遗忘</span>
-              </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                <span>基准半衰期(天)</span>
-                <input
-                  type="number"
-                  min={3}
-                  max={365}
-                  value={rules?.forgetting?.halfLifeDays ?? 30}
-                  disabled={rulesBusy || rules === undefined}
-                  style={{ width: 72 }}
-                  onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, halfLifeDays: Math.max(3, Math.min(365, Number(event.target.value) || 30)) } })}
-                />
-              </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                <span>归档置信度阈值</span>
-                <input
-                  type="number"
-                  min={0.05}
-                  max={0.8}
-                  step={0.05}
-                  value={rules?.forgetting?.forgetThreshold ?? 0.25}
-                  disabled={rulesBusy || rules === undefined}
-                  style={{ width: 72 }}
-                  onChange={event => rules !== undefined && onRulesChange({ ...rules, forgetting: { ...rules.forgetting, forgetThreshold: Math.max(0.05, Math.min(0.8, Number(event.target.value) || 0.25)) } })}
-                />
-              </label>
-            </div>
-            <label className="dsh-knowledge-repo-config-row">
-              <span>Wiki Schema</span>
-              <span className="dsh-knowledge-repo-config-target">决定 Wiki 编译时遵守的约定（页面结构、命名、维护流程）。</span>
-            </label>
-            <textarea
-              className="dsh-knowledge-repo-config-rules"
-              aria-label="Wiki Schema"
-              rows={6}
-              maxLength={6000}
-              placeholder="Wiki Schema（默认已填，可修改）…"
-              value={rules?.wikiSchema ?? ''}
-              disabled={rulesBusy}
-              onChange={event => rules !== undefined && onRulesChange({ ...rules, wikiSchema: event.target.value })}
-            />
-            <details className="dsh-knowledge-repo-prompt-preview">
-              <summary>{`查看当前生效的提示词（含默认规则，${promptPreview.length} 字符）`}</summary>
-              <pre aria-label="当前生效的抽取提示词">{promptPreview.length === 0 ? '读取中…' : promptPreview}</pre>
-            </details>
-            <div className="dsh-knowledge-repo-create-actions">
-              <button type="button" disabled={rulesBusy || rules === undefined} onClick={onRulesSave}>{rulesBusy ? '保存中…' : '保存规则'}</button>
-              <button type="button" disabled={proposalBusy} onClick={onProposalGenerate}>{proposalBusy ? '处理中…' : '让 AI 建议规则修订'}</button>
-              <span className="dsh-knowledge-repo-config-target">{`${(rules?.rules ?? '').length}/4000`}</span>
-            </div>
-            {ruleProposals.length > 0 && (
-              <ul className="dsh-knowledge-repo-rule-proposals">
-                {ruleProposals.map(proposal => (
-                  <li key={proposal.id}>
-                    <div><strong>AI 提议的规则修订</strong><em>{proposal.reason}</em></div>
-                    <details><summary>查看完整提议</summary><pre>{`## 规则\n${proposal.rules}\n\n## Wiki Schema\n${proposal.wikiSchema}`}</pre></details>
-                    <div className="dsh-knowledge-repo-create-actions">
-                      <button type="button" disabled={proposalBusy} onClick={() => onProposalDecide(proposal.id, 'approve')}>采纳</button>
-                      <button type="button" disabled={proposalBusy} onClick={() => onProposalDecide(proposal.id, 'reject')}>忽略</button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {rulesNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{rulesNotice}</em>}
-          </section>
-          <footer>
-            <button type="submit" disabled={busy}>{busy ? '保存中…' : '保存配置'}</button>
-            <span className="dsh-knowledge-repo-config-target">生效范围：全部上传文件{baseName === undefined ? '' : ' · 当前知识库：' + baseName}</span>
-            {notice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{notice}</em>}
-          </footer>
+              <LocalOcrPicker apiBase={apiBase} onConfigured={onReloadOcr} />
+              <details className="dsh-knowledge-repo-prompt-preview">
+                <summary>高级：手动配置 OpenAI 兼容 OCR 接口</summary>
+                <div className="dsh-kn-cfg-grid2" style={{ marginTop: 10 }}>
+                  <label className="dsh-kn-cfg-inline-check" style={{ gridColumn: '1 / -1' }}>
+                    <input type="checkbox" checked={form.enabled} onChange={event => patch({ enabled: event.target.checked })} />
+                    <span>{form.enabled ? '已启用 OCR（扫描件 PDF / 图片自动识别并结构化）' : '已关闭 OCR'}</span>
+                  </label>
+                  <label className="dsh-kn-cfg-field">
+                    <span>模型名称</span>
+                    <input type="text" value={form.model} placeholder="rapidocr-local 或视觉模型" onChange={event => patch({ model: event.target.value })} />
+                  </label>
+                  <label className="dsh-kn-cfg-field">
+                    <span>服务地址</span>
+                    <input type="text" value={form.baseUrl} placeholder="http://127.0.0.1:18432/v1" onChange={event => patch({ baseUrl: event.target.value })} />
+                  </label>
+                  <label className="dsh-kn-cfg-field">
+                    <span>API Key</span>
+                    <input type="password" value={form.apiKey} placeholder={form.apiKeySet ? '已保存，留空不修改' : 'sk-...'} onChange={event => patch({ apiKey: event.target.value })} />
+                  </label>
+                  <div className="dsh-kn-cfg-grid2">
+                    <label className="dsh-kn-cfg-field">
+                      <span>超时 (ms)</span>
+                      <input type="number" min={1000} value={form.timeoutMs} onChange={event => patch({ timeoutMs: Number(event.target.value) || 120000 })} />
+                    </label>
+                    <label className="dsh-kn-cfg-field">
+                      <span>最大页数</span>
+                      <input type="number" min={1} value={form.maxPages} onChange={event => patch({ maxPages: Number(event.target.value) || 20 })} />
+                    </label>
+                  </div>
+                </div>
+              </details>
+              <div className="dsh-kn-cfg-actions">
+                <button type="submit" className="dsh-kn-cfg-btn-primary" disabled={busy}>{busy ? '保存中…' : '保存 OCR 配置'}</button>
+                {notice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{notice}</em>}
+              </div>
+            </section>
+          )}
+
+          {tab === 'dream' && (
+            <section className="dsh-kn-cfg-card">
+              <div className="dsh-kn-cfg-card-head">
+                <strong>每日自动整理（Dream）</strong>
+                <span>每天定时汇总当天会话文本与 AI 知识库零散条目，生成一篇精简 Markdown 笔记。</span>
+              </div>
+              <div className="dsh-kn-cfg-grid2">
+                <label className="dsh-kn-cfg-inline-check" style={{ gridColumn: '1 / -1' }}>
+                  <input type="checkbox" checked={dream?.enabled ?? false} onChange={event => dream !== undefined && onDreamChange({ ...dream, enabled: event.target.checked })} />
+                  <span>启用每晚自动整理（需同时开启「常规与权限」里的 AI 自动入库）</span>
+                </label>
+                <label className="dsh-kn-cfg-field">
+                  <span>执行时间</span>
+                  <input type="time" value={dream?.time ?? '23:30'} onChange={event => dream !== undefined && onDreamChange({ ...dream, time: event.target.value })} />
+                </label>
+                <label className="dsh-kn-cfg-field">
+                  <span>时区</span>
+                  <input type="text" value={dream?.timeZone ?? 'Asia/Shanghai'} onChange={event => dream !== undefined && onDreamChange({ ...dream, timeZone: event.target.value })} />
+                </label>
+                <label className="dsh-kn-cfg-field">
+                  <span>目标知识库</span>
+                  <input type="text" value={dream?.baseName ?? 'AI 知识库'} onChange={event => dream !== undefined && onDreamChange({ ...dream, baseName: event.target.value })} />
+                </label>
+                <label className="dsh-kn-cfg-field">
+                  <span>对话缓冲保留天数</span>
+                  <input type="number" min={1} value={dream?.retentionDays ?? 14} onChange={event => dream !== undefined && onDreamChange({ ...dream, retentionDays: Number(event.target.value) || 14 })} />
+                </label>
+              </div>
+              <p className="dsh-knowledge-repo-config-target" style={{ marginTop: 8 }}>
+                {`今天已记录 ${dream?.todayTurns ?? 0} 条会话`}
+                {dream?.lastRunDay ? ` · 上次运行：${dream.lastRunDay}` : ' · 尚未运行'}
+                {dream?.lastError ? ` · 上次错误：${dream.lastError}` : ''}
+              </p>
+              <div className="dsh-kn-cfg-actions" style={{ flexWrap: 'wrap' }}>
+                <button type="button" className="dsh-kn-cfg-btn-primary" disabled={dreamBusy || dream === undefined} onClick={onDreamSave}>{dreamBusy ? '处理中…' : '保存整理设置'}</button>
+                <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={dreamBusy} onClick={() => onDreamRun('')}>立即整理今天</button>
+                <input type="date" aria-label="整理日期" value={dreamDay} disabled={dreamBusy} onChange={event => onDreamDayChange(event.target.value)} style={{ height: 30 }} />
+                <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={dreamBusy || dreamDay.length === 0} onClick={() => onDreamRun(dreamDay)}>整理该日</button>
+              </div>
+              {dreamNotice.length > 0 && <em className="dsh-knowledge-repo-config-notice" role="status">{dreamNotice}</em>}
+            </section>
+          )}
+
+          {tab === 'ciri' && <CiriBridgeCard apiBase={apiBase} />}
         </form>}
     </div>
   )
@@ -2946,11 +3942,15 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       : `${apiBase}/${selection.artifactUrl}`
 
   const [previewUrl, setPreviewUrl] = useState<string>()
+  const [previewError, setPreviewError] = useState('')
+  const previewMetaRef = useRef({ relPath: selection.relPath, title: selection.title })
+  previewMetaRef.current = { relPath: selection.relPath, title: selection.title }
   useEffect(() => {
     if (editable || office || fileUrl === undefined) return undefined
     const controller = new AbortController()
     let objectUrl: string | undefined
     setPreviewUrl(undefined)
+    setPreviewError('')
     void fetch(fileUrl, {
       credentials: 'include',
       cache: 'no-store',
@@ -2958,13 +3958,31 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       signal: controller.signal,
     }).then(async response => {
       if (!response.ok) throw new Error(`预览读取失败（HTTP ${response.status}）`)
-      const blob = await response.blob()
+      const buf = await response.arrayBuffer()
+      if (buf.byteLength === 0) throw new Error('文件内容为空，无法预览')
+      const contentType = response.headers.get('content-type') ?? ''
+      const head = new Uint8Array(buf.slice(0, 5))
+      const hasPdfMagic = head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46 // %PDF
+      const isPdf = hasPdfMagic || /\.pdf$/i.test(previewMetaRef.current.relPath || previewMetaRef.current.title) || contentType.includes('pdf')
+      if (isPdf && !hasPdfMagic) {
+        throw new Error('返回的不是有效 PDF 文件内容，请刷新或切换「OCR / 解析文本」查看')
+      }
+      const blob = new Blob([buf], { type: isPdf ? 'application/pdf' : (contentType || 'application/octet-stream') })
       objectUrl = URL.createObjectURL(blob)
       setPreviewUrl(objectUrl)
-    }).catch(() => { if (!controller.signal.aborted) setPreviewUrl(undefined) })
+    }).catch(failure => {
+      if (!controller.signal.aborted) {
+        setPreviewUrl(undefined)
+        setPreviewError(errorMessage(failure))
+      }
+    })
     return () => {
       controller.abort()
-      if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
+      // 延迟释放 blob URL，避免 Chrome 内置 PDF 查看器异步读取中被提前 revoke 报「未能加载 PDF 文档」
+      if (objectUrl !== undefined) {
+        const toRevoke = objectUrl
+        globalThis.setTimeout(() => URL.revokeObjectURL(toRevoke), 3000)
+      }
     }
   }, [editable, fileUrl, office])
 
@@ -3040,6 +4058,28 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       loadedDocument.current = undefined
     }
   }, [state, sourceMode, readOnly, reloadToken, preferBundled])
+  const [previewTab, setPreviewTab] = useState<'file' | 'ocr'>('file')
+  const [ocrBody, setOcrBody] = useState<string>('')
+  const [ocrLoading, setOcrLoading] = useState(false)
+  useEffect(() => {
+    setPreviewTab('file')
+    setOcrBody('')
+  }, [selection.id])
+  const openOcrTextTab = async (): Promise<void> => {
+    setPreviewTab('ocr')
+    if (apiBase === undefined) return
+    setOcrLoading(true)
+    try {
+      const data = await requestJson(apiBase, `entries/${encodeURIComponent(selection.id)}`, undefined) as { entry?: { body?: string }; body?: string }
+      const text = typeof data?.entry?.body === 'string' ? data.entry.body : typeof data?.body === 'string' ? data.body : ''
+      setOcrBody(text)
+    } catch {
+      setOcrBody('')
+    } finally {
+      setOcrLoading(false)
+    }
+  }
+
   if (!editable) {
     return (
       <div className="dsh-knowledge-repo-preview" data-repo-preview={office ? 'univer' : 'file'}>
@@ -3050,6 +4090,20 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
             <h3>{title}</h3>
             
           </div>
+          {!office && (
+            <div style={{ display: 'inline-flex', gap: 4 }}>
+              <button
+                type="button"
+                onClick={() => setPreviewTab('file')}
+                style={{ padding: '4px 10px', borderRadius: 6, fontSize: 12, cursor: 'pointer', border: '1px solid var(--knowledge-border, #cbd5e1)', background: previewTab === 'file' ? '#4f46e5' : 'transparent', color: previewTab === 'file' ? '#fff' : 'inherit' }}
+              >原件预览</button>
+              <button
+                type="button"
+                onClick={() => { void openOcrTextTab() }}
+                style={{ padding: '4px 10px', borderRadius: 6, fontSize: 12, cursor: 'pointer', border: '1px solid var(--knowledge-border, #cbd5e1)', background: previewTab === 'ocr' ? '#4f46e5' : 'transparent', color: previewTab === 'ocr' ? '#fff' : 'inherit' }}
+              >OCR / 解析文本</button>
+            </div>
+          )}
           {office && univerUrl === undefined && univerError.length > 0 && <button type="button" className="dsh-knowledge-repo-save"
             disabled={!enabled || openingOffice || sessionId === undefined} onClick={() => { void openOffice() }}>
             {openingOffice ? '正在打开…' : '重试 Univer 编辑'}
@@ -3063,7 +4117,26 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         </header>
         {univerError && <p className="dsh-knowledge-repo-error" role="alert">{univerError}</p>}
         {officeNotice && <p className="dsh-knowledge-repo-hint" role="status">{officeNotice}</p>}
-        {office
+        {!office && previewTab === 'ocr' ? (
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, opacity: 0.78 }}>
+              <span>存储位置：当前知识库条目正文（<code>id: {selection.id}</code>），共 {ocrBody.length} 字</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" onClick={() => { void openOcrTextTab() }} style={{ padding: '3px 8px', borderRadius: 5, border: '1px solid var(--knowledge-border, #cbd5e1)', background: 'transparent', fontSize: 11.5, cursor: 'pointer' }}>刷新</button>
+                {ocrBody.length > 0 && (
+                  <button type="button" onClick={() => { void navigator.clipboard?.writeText(ocrBody).catch(() => {}) }} style={{ padding: '3px 8px', borderRadius: 5, border: '1px solid var(--knowledge-border, #cbd5e1)', background: 'transparent', fontSize: 11.5, cursor: 'pointer' }}>复制全文</button>
+                )}
+              </div>
+            </div>
+            {ocrLoading ? (
+              <p className="dsh-knowledge-repo-hint">正在读取识别文本…</p>
+            ) : ocrBody.trim().length === 0 ? (
+              <p className="dsh-knowledge-repo-hint">当前条目还没有提取或 OCR 识别出的文本。请右键左侧该文件点击「识别文字（OCR）」。</p>
+            ) : (
+              <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', lineHeight: 1.75, fontSize: 13.5, margin: 0, padding: 14, borderRadius: 8, border: '1px solid var(--knowledge-border, #e2e8f0)', background: 'var(--knowledge-surface-2, rgba(248,250,252,0.7))' }}>{ocrBody}</pre>
+            )}
+          </div>
+        ) : office
           ? univerUrl === undefined
             ? <>
               {officePdfUrl !== undefined && <iframe className="dsh-knowledge-repo-file-frame" src={officePdfUrl} title={`${title} · PDF`} />}
@@ -3076,9 +4149,11 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
               </p>
             </>
             : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
-          : previewUrl === undefined
-            ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
-            : <iframe className="dsh-knowledge-repo-file-frame" src={previewUrl} title={`${title} 文件预览`} />}
+          : previewError.length > 0
+            ? <p className="dsh-knowledge-repo-error" role="alert">{previewError}（可点击上方「OCR / 解析文本」查看已提取内容）</p>
+            : previewUrl === undefined
+              ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
+              : <iframe key={previewUrl} className="dsh-knowledge-repo-file-frame" src={previewUrl} title={`${title} 文件预览`} />}
       </div>
     )
   }

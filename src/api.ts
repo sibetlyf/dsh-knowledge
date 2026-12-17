@@ -65,6 +65,15 @@ export interface KnowledgeApiOptions {
   /** 制品根目录（预览用，只读） */
   artifactsRoot?: string
   ocrSettings?: { read(): Record<string, unknown>; write(patch: Record<string, unknown>): Promise<Record<string, unknown>> }
+  localOcr?: {
+    status(): Promise<unknown>
+    install(presetId: string): unknown
+  }
+  ciriBridge?: {
+    status(): unknown
+    updateSettings(patch: Record<string, unknown>): unknown
+    sync(options?: { forceExportDigest?: boolean }): Promise<unknown>
+  }
   folderAsBase?: (input: { path: string }) => Promise<{ baseId: string; name: string; imported: number; skipped: number; truncated: boolean }>
   service?: {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
@@ -77,7 +86,7 @@ export interface KnowledgeApiOptions {
   /** 零拷贝外链文件登记（仅本地 Provider 支持）。 */
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
-  uploadDocument?: (input: { name: string; bytes: Uint8Array }) => Promise<unknown>
+  uploadDocument?: (input: { name: string; bytes: Uint8Array; baseName?: string }) => Promise<unknown>
   uploadJobStatus?: (jobId: string) => unknown
   archiveStatus?: () => unknown
   revealPath?: (input: { path: string }) => Promise<unknown>
@@ -85,9 +94,9 @@ export interface KnowledgeApiOptions {
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
   rulesSettings?: {
-    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }
-    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }
-    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number } }
+    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; onboardingCompleted?: boolean }
+    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; onboardingCompleted?: boolean }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; onboardingCompleted?: boolean }
+    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; onboardingCompleted?: boolean }
   }
   task?: (id: string) => unknown
   officePreviewDir?: string
@@ -582,22 +591,24 @@ async function dispatch(
   if (segments[0] === 'docs' && segments[2] === 'file' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
     const id = segments[1] as string
-    if (provider.linkedSourcePath === undefined) throw httpError(404, 'this document has no linked local source')
-    const source = await provider.linkedSourcePath(id)
-    if (source === undefined) throw httpError(404, 'this document has no linked local source')
-    const name = source.split(/[\\/]/u).pop() ?? id
-    const extension = name.split('.').pop()?.toLowerCase() ?? ''
-    const media = extension === 'pdf' ? 'application/pdf'
-      : extension === 'png' ? 'image/png'
-        : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg'
-          : extension === 'webp' ? 'image/webp'
-            : extension === 'gif' ? 'image/gif'
-              : 'application/octet-stream'
-    const direct = await readFile(source).catch(() => undefined)
-    if (direct !== undefined) return sendOpaqueFile(res, name, media, direct, false)
+    const source = provider.linkedSourcePath === undefined ? undefined : await provider.linkedSourcePath(id)
+    const mediaFromName = (fileName: string): string => {
+      const extension = fileName.split('.').pop()?.toLowerCase() ?? ''
+      return extension === 'pdf' ? 'application/pdf'
+        : extension === 'png' ? 'image/png'
+          : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg'
+            : extension === 'webp' ? 'image/webp'
+              : extension === 'gif' ? 'image/gif'
+                : 'application/octet-stream'
+    }
+    if (source !== undefined) {
+      const name = source.split(/[\\/]/u).pop() ?? id
+      const direct = await readFile(source).catch(() => undefined)
+      if (direct !== undefined) return sendOpaqueFile(res, name, mediaFromName(name), direct, false)
+    }
     const archived = await archivedArtifactBytes(options.artifactsRoot, id)
     if (archived === undefined) throw httpError(404, '源文件已不存在，归档副本也无法读取')
-    return sendOpaqueFile(res, archived.name, media, archived.bytes, false)
+    return sendOpaqueFile(res, archived.name, mediaFromName(archived.name), archived.bytes, false)
   }
   if (segments[0] === 'docs' && segments[2] === 'office-preview' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
@@ -662,7 +673,8 @@ async function dispatch(
     }
     const bytes = await readBinary(req, 64 * 1024 * 1024)
     if (bytes.byteLength === 0) throw httpError(400, 'empty file')
-    return sendJson(res, 201, await options.uploadDocument({ name, bytes }))
+    const baseName = url.searchParams.get('baseName')?.trim() || undefined
+    return sendJson(res, 201, await options.uploadDocument({ name, bytes, ...(baseName ? { baseName } : {}) }))
   }
   if (segments[0] === 'documents' && segments[1] === 'upload' && segments.length === 3 && segments[2] !== undefined && method === 'GET') {
     requirePermission(actor.permissions, 'read')
@@ -1278,6 +1290,14 @@ async function dispatch(
       requirePermission(actor.permissions, 'write')
       return sendJson(res, 200, await provider.archiveDocument(segments[1] as string))
     }
+    if (method === 'POST' && segments[1] === 'batch-delete' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 200) : []
+      if (ids.length === 0) throw httpError(400, 'ids is required')
+      const cascadeWiki = body.cascadeWiki !== false
+      return sendJson(res, 200, await provider.deleteEntriesBatch({ ids, cascadeWiki }))
+    }
     if (method === 'POST' && segments[1] === 'cleanup' && segments.length === 2 && options.documentCleanup !== undefined) {
       requirePermission(actor.permissions, 'admin')
       const body = await readObject(req)
@@ -1376,6 +1396,9 @@ async function dispatch(
         ...typeof body.wikiProvider === 'string' ? { wikiProvider: body.wikiProvider } : {},
         ...typeof body.wikiModel === 'string' ? { wikiModel: body.wikiModel } : {},
         ...typeof body.wikiConcurrency === 'number' ? { wikiConcurrency: body.wikiConcurrency } : {},
+        ...typeof body.autoBuildWiki === 'boolean' ? { autoBuildWiki: body.autoBuildWiki } : {},
+        ...typeof body.allowAgentSave === 'boolean' ? { allowAgentSave: body.allowAgentSave } : {},
+        ...typeof body.onboardingCompleted === 'boolean' ? { onboardingCompleted: body.onboardingCompleted } : {},
         ...(body.featureRoutes !== null && typeof body.featureRoutes === 'object' ? { featureRoutes: body.featureRoutes as Record<string, { provider: string; model: string }> } : {}),
         ...(body.forgetting !== null && typeof body.forgetting === 'object' ? { forgetting: body.forgetting as { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } } : {}),
       }))
@@ -1410,6 +1433,46 @@ async function dispatch(
     const path = requiredString(body.path, 'path').trim()
     if (path.length === 0) throw httpError(400, '文件夹路径不能为空')
     return sendJson(res, 201, await options.folderAsBase({ path }))
+  }
+  if (segments[0] === 'ocr-local') {
+    if (options.localOcr === undefined) throw httpError(501, '本地 OCR 管理未启用')
+    if (method === 'GET' && segments[1] === 'status' && segments.length === 2) {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, await options.localOcr.status())
+    }
+    if (method === 'POST' && segments[1] === 'install' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      const presetId = requiredString(body.presetId, 'presetId')
+      return sendJson(res, 200, options.localOcr.install(presetId))
+    }
+  }
+  if (segments[0] === 'ciri-bridge') {
+    if (options.ciriBridge === undefined) throw httpError(501, 'Ciri 桥接未启用')
+    if (method === 'GET' && segments[1] === 'status' && segments.length === 2) {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, options.ciriBridge.status())
+    }
+    if (method === 'PUT' && segments[1] === 'config' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      const patch: Record<string, unknown> = {}
+      if (typeof body.enabled === 'boolean') patch.enabled = body.enabled
+      if (typeof body.brainDir === 'string') patch.brainDir = body.brainDir
+      if (typeof body.baseName === 'string') patch.baseName = body.baseName
+      if (typeof body.autoSync === 'boolean') patch.autoSync = body.autoSync
+      if (typeof body.exportDigestToCiri === 'boolean') patch.exportDigestToCiri = body.exportDigestToCiri
+      if (typeof body.preferCiriInCiriMode === 'boolean') patch.preferCiriInCiriMode = body.preferCiriInCiriMode
+      options.ciriBridge.updateSettings(patch)
+      return sendJson(res, 200, options.ciriBridge.status())
+    }
+    if (method === 'POST' && segments[1] === 'sync' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req).catch(() => ({} as Record<string, unknown>))
+      const forceExportDigest = body.forceExportDigest === true
+      const result = await options.ciriBridge.sync({ forceExportDigest })
+      return sendJson(res, 200, { result, status: options.ciriBridge.status() })
+    }
   }
   if (segments[0] === 'ocr-settings') {
     if (options.ocrSettings === undefined) throw httpError(501, 'OCR 设置未启用')

@@ -449,7 +449,10 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
           : await response.blob()
         if (controller.signal.aborted) return
         if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`文件超过 ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB，未附加到会话`)
-        const name = current.kind === 'text' && !/\.[a-z0-9]+$/iu.test(current.name) ? `${current.name}.md` : current.name
+        const rawName = current.name
+        const name = current.kind === 'text'
+          ? (/\.pdf$/iu.test(rawName) ? rawName.replace(/\.pdf$/iu, '.md') : !/\.[a-z0-9]+$/iu.test(rawName) ? `${rawName}.md` : rawName)
+          : rawName
         const uploaded = await fileUpload.upload(activeSessionId, blob, name)
         if (uploaded.ok === false) throw new Error(uploaded.error?.message ?? '上传附件失败')
         const receiptId = uploaded.value?.receiptId

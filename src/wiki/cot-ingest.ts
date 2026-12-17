@@ -11,9 +11,11 @@
  */
 import { createHash } from 'node:crypto'
 import { parseWikiDraft, validateWikiDraft, wikiSlug, type WikiIssue, type WikiStatus } from './compile.js'
+import { extractWikiFrontmatter } from './graph.js'
 import { mergeWikiPageContent, type WikiPageMergerFn } from './page-merge.js'
 import { parseWikiSchemaRouting, resolveWikiPageRoute, STANDARD_WIKI_TYPES } from './schema-routing.js'
-import type { WikiStore } from './store.js'
+import { wikiTokens } from './search.js'
+import type { WikiPageRecord, WikiStore } from './store.js'
 import { applyWikilinkSuggestions, buildWikilinkEnrichPrompt, parseWikilinkSuggestions } from './wikilink-enricher.js'
 
 export interface CotWikiModelRequest {
@@ -439,8 +441,13 @@ export async function runTwoStepCotWikiIngest(
   let hasPartialOrReview = false
 
   for (const file of parsed.files) {
-    const fileSlug = wikiSlug(file.path.split('/').pop()?.replace(/\.md$/i, '') || input.documentTitle)
-    const routed = resolveWikiPageRoute(fileSlug, file.content, routing)
+    const rawSlug = wikiSlug(file.path.split('/').pop()?.replace(/\.md$/i, '') || input.documentTitle)
+    const routed = resolveWikiPageRoute(rawSlug, file.content, routing)
+    // 写前实体消歧与别名去重（非 source 页命中同义实体/别名时自动重定向合并到规范 slug，防止碎片页爆炸）
+    const resolved = routed.type === 'source'
+      ? { slug: rawSlug, mergedAlias: undefined as string | undefined }
+      : resolveCanonicalWikiSlug(rawSlug, file.content, existingPages)
+    const fileSlug = resolved.slug
     const existing = deps.store.getPage(fileSlug)
 
     const merged = await mergeWikiPageContent(file.content, existing?.contentMd, llmMerger, {
@@ -452,6 +459,9 @@ export async function runTwoStepCotWikiIngest(
     })
 
     let finalMd = merged.content
+    if (resolved.mergedAlias) {
+      finalMd = appendAliasToFrontmatter(finalMd, resolved.mergedAlias)
+    }
     if (input.enableWikilinkEnrich && existingSlugs.size > 0) {
       try {
         const enrichPrompt = buildWikilinkEnrichPrompt({
@@ -486,6 +496,16 @@ export async function runTwoStepCotWikiIngest(
     if (status !== 'done') hasPartialOrReview = true
     allIssues.push(...combinedIssues)
 
+    // 确保 frontmatter 保留准确的 type 与多级目录 category（用于前端按类型与多级目录树归类）
+    if (/^---\n[\s\S]*?\n---/.test(finalMd)) {
+      if (!/^type:\s*\S+/m.test(finalMd)) {
+        finalMd = finalMd.replace(/^---\n/, `---\ntype: ${routed.type}\n`)
+      }
+      if (input.folderHint && !/^category:\s*\S+/m.test(finalMd)) {
+        finalMd = finalMd.replace(/^---\n/, `---\ncategory: ${input.folderHint}\n`)
+      }
+    }
+
     deps.store.upsertPage({
       draft,
       kbId: input.kbId,
@@ -494,9 +514,15 @@ export async function runTwoStepCotWikiIngest(
       pipelineVersion: 2,
       promptHash: `cot-v2:${routed.type}`,
       changeKind: existing ? 'merge' : 'ingest',
+      rawContentMd: finalMd,
     })
     existingSlugs.add(fileSlug)
     writtenSlugs.push(fileSlug)
+  }
+
+  // 自动维护本知识库的「概览」页（零额外 LLM Token，确定性汇总来源/实体/概念/综合/查询脉络）
+  if (writtenSlugs.length > 0) {
+    refreshKnowledgeBaseOverviewPage(deps.store, input.kbId, today)
   }
 
   return {
@@ -508,4 +534,154 @@ export async function runTwoStepCotWikiIngest(
     issues: allIssues,
     tokensEst,
   }
+}
+
+/** 确定性刷新知识库级「概览 (overview)」页，让每个库都有清晰的顶层导航页。 */
+function refreshKnowledgeBaseOverviewPage(store: WikiStore, kbId: string, today: string): void {
+  const overviewSlug = kbId === 'default' ? 'project-overview' : `overview-${wikiSlug(kbId)}`
+  const all = store.listPages(kbId, 500).filter((p) => p.slug !== overviewSlug)
+  if (all.length === 0) return
+
+  const buckets: Record<string, Array<{ slug: string; title: string; summary: string }>> = {
+    entity: [],
+    concept: [],
+    source: [],
+    synthesis: [],
+    query: [],
+  }
+  const sourceNames = new Set<string>()
+  for (const page of all) {
+    const typeMatch = /^type:\s*([a-z0-9_-]+)/im.exec(page.contentMd)
+    const hashType = /^cot-v\d+:([a-z0-9_-]+)$/i.exec(page.promptHash ?? '')?.[1]?.toLowerCase()
+    const rawType = (typeMatch?.[1] ?? hashType ?? (page.slug.startsWith('answer-') ? 'query' : 'concept')).toLowerCase()
+    const key = rawType === 'comparison' ? 'synthesis' : (rawType in buckets ? rawType : 'concept')
+    buckets[key]!.push({ slug: page.slug, title: page.title || page.slug, summary: page.summary })
+    if (key === 'source') sourceNames.add(page.title || page.slug)
+  }
+
+  const related = all.slice(0, 12).map((p) => p.slug)
+  const sections: string[] = [
+    '---',
+    'title: 知识库概览 (Overview)',
+    `summary: 自动汇总本知识库 ${all.length} 篇 Wiki（实体 ${buckets.entity!.length} · 概念 ${buckets.concept!.length} · 来源 ${buckets.source!.length} · 综合 ${buckets.synthesis!.length} · 查询 ${buckets.query!.length}）`,
+    'type: overview',
+    `created: ${today}`,
+    `updated: ${today}`,
+    `sources: [${[...sourceNames].slice(0, 10).join(', ')}]`,
+    `related: [${related.join(', ')}]`,
+    'tags: [overview, index]',
+    '---',
+    '',
+    '# 知识库概览 (Overview)',
+    '',
+    `本概览页由系统在编译后自动维护，共收录 **${all.length}** 篇结构化 Wiki 页面。`,
+  ]
+  const labels: Array<[string, string]> = [
+    ['entity', '核心实体'],
+    ['concept', '关键概念'],
+    ['source', '原始来源摘要'],
+    ['synthesis', '综合与对比'],
+    ['query', '查询与归档结论'],
+  ]
+  for (const [key, title] of labels) {
+    const list = buckets[key]!
+    if (list.length === 0) continue
+    sections.push('', `## ${title} (${list.length})`, '')
+    for (const item of list.slice(0, 30)) {
+      sections.push(`- [[${item.slug}|${item.title}]]${item.summary ? ` — ${item.summary.slice(0, 80)}` : ''}`)
+    }
+  }
+  const rawContentMd = `${sections.join('\n')}\n`
+  store.upsertPage({
+    draft: {
+      slug: overviewSlug,
+      title: '知识库概览 (Overview)',
+      summary: `自动汇总本知识库 ${all.length} 篇 Wiki（实体 ${buckets.entity!.length} · 概念 ${buckets.concept!.length} · 来源 ${buckets.source!.length} · 查询 ${buckets.query!.length}）`,
+      sections: [{ heading: '概览', body: `共收录 ${all.length} 篇 Wiki。`, citations: [] }],
+      links: related,
+    },
+    kbId,
+    status: 'done',
+    issues: [],
+    pipelineVersion: 2,
+    promptHash: 'cot-v2:overview',
+    changeKind: 'merge',
+    rawContentMd,
+  })
+}
+
+function normalizeEntityKey(text: string): string {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/[\s\-_.:/]+/g, '')
+    .trim()
+}
+
+/**
+ * 写前实体消歧与规范化（防止多文档同义概念分裂成重复 Wiki 页）：
+ *  1. 精确 slug 命中；
+ *  2. 标题/别名规范化完全一致（忽略大小写、空格、连字符、括号备注）；
+ *  3. 标题词项 Jaccard 相似度 ≥ 0.75 自动归并，并将新标题追加进 aliases[]。
+ */
+export function resolveCanonicalWikiSlug(
+  incomingSlug: string,
+  incomingMarkdown: string,
+  existingPages: readonly WikiPageRecord[],
+): { slug: string; mergedAlias?: string } {
+  if (existingPages.some((p) => p.slug === incomingSlug)) return { slug: incomingSlug }
+
+  const fm = extractWikiFrontmatter(incomingMarkdown)
+  const incomingTitle = fm.title || incomingSlug
+  const normIncoming = normalizeEntityKey(incomingTitle)
+  const incomingTokens = new Set(wikiTokens(incomingTitle))
+
+  for (const page of existingPages) {
+    const pageFm = extractWikiFrontmatter(page.contentMd)
+    if (pageFm.type === 'source' || pageFm.type === 'overview') continue
+    const names = [page.title, page.slug, ...pageFm.aliases]
+    if (normIncoming && names.some((n) => normalizeEntityKey(n) === normIncoming)) {
+      return {
+        slug: page.slug,
+        ...(incomingTitle && normalizeEntityKey(incomingTitle) !== normalizeEntityKey(page.title) ? { mergedAlias: incomingTitle } : {}),
+      }
+    }
+  }
+
+  if (incomingTokens.size >= 2) {
+    let bestSlug: string | undefined
+    let bestScore = 0
+    for (const page of existingPages) {
+      const pageFm = extractWikiFrontmatter(page.contentMd)
+      if (pageFm.type === 'source' || pageFm.type === 'overview') continue
+      const pageTokens = new Set(wikiTokens(page.title || page.slug))
+      if (pageTokens.size < 2) continue
+      let inter = 0
+      for (const tok of incomingTokens) if (pageTokens.has(tok)) inter += 1
+      const union = incomingTokens.size + pageTokens.size - inter
+      const sim = union > 0 ? inter / union : 0
+      if (sim >= 0.75 && sim > bestScore) {
+        bestScore = sim
+        bestSlug = page.slug
+      }
+    }
+    if (bestSlug) {
+      return { slug: bestSlug, mergedAlias: incomingTitle }
+    }
+  }
+
+  return { slug: incomingSlug }
+}
+
+function appendAliasToFrontmatter(markdown: string, alias: string): string {
+  const clean = alias.trim()
+  if (!clean || !/^---\n[\s\S]*?\n---/.test(markdown)) return markdown
+  const fm = extractWikiFrontmatter(markdown)
+  if (fm.aliases.some((a) => normalizeEntityKey(a) === normalizeEntityKey(clean))) return markdown
+  const next = [...fm.aliases, clean].slice(0, 16)
+  const rendered = `[${next.map((v) => (/[,:[\]{}#]/.test(v) ? JSON.stringify(v) : v)).join(', ')}]`
+  if (/^aliases:\s*/m.test(markdown)) {
+    return markdown.replace(/^aliases:\s*(?:\[[^\]]*\]|\n(?:\s+-\s+.+\n?)*)/m, `aliases: ${rendered}`)
+  }
+  return markdown.replace(/^---\n/, `---\naliases: ${rendered}\n`)
 }

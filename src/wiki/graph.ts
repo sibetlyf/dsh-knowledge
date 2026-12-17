@@ -90,7 +90,7 @@ export interface ExternalRelationInput {
 
 const WIKILINK_REGEX = /\[\[([^\]|]+?)(?:\|[^\]]+?)?\]\]/g
 const MD_LINK_REGEX = /\]\(([^)\s#]+)\)/g
-const STRUCTURAL_SLUGS = new Set(['index', 'log', 'overview'])
+const STRUCTURAL_SLUGS = new Set(['index', 'log'])
 
 const WEIGHTS = {
   directLink: 3.0,
@@ -122,6 +122,7 @@ export function extractWikiFrontmatter(markdown: string): {
   sources: string[]
   related: string[]
   tags: string[]
+  aliases: string[]
   category?: string
   folder?: string
   path?: string
@@ -180,6 +181,7 @@ export function extractWikiFrontmatter(markdown: string): {
     sources: listField('sources'),
     related: [...new Set(related)],
     tags: listField('tags'),
+    aliases: listField('aliases'),
     ...(category ? { category } : {}),
     ...(folder ? { folder } : {}),
     ...(path ? { path } : {}),
@@ -573,13 +575,22 @@ export function buildWikiKnowledgeGraph(
   const working = new Map<string, WorkingNode>()
   for (const page of activePages) {
     const fm = extractWikiFrontmatter(page.contentMd)
+    const hasExplicitType = /^type:\s*\S+/m.test(page.contentMd)
+    let resolvedType = fm.type || 'concept'
+    if (!hasExplicitType) {
+      const hashType = /^cot-v\d+:([a-z0-9_-]+)$/i.exec(page.promptHash ?? '')?.[1]?.toLowerCase()
+      if (hashType) resolvedType = hashType
+      else if (page.promptHash?.startsWith('answer-archive') || page.slug.startsWith('answer-')) resolvedType = 'query'
+      else if (page.slug.startsWith('source-')) resolvedType = 'source'
+      else if (page.slug.includes('overview')) resolvedType = 'overview'
+    }
     const sources = new Set<string>([
       ...fm.sources,
       ...extractCitationSources(page.citationsJson),
     ])
     working.set(page.slug, {
       page,
-      type: fm.type || 'concept',
+      type: resolvedType,
       label: fm.title || page.title || page.slug,
       sources,
       tags: fm.tags,

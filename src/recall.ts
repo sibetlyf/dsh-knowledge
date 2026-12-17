@@ -24,11 +24,29 @@ import {
  * - 先通过 Trinity 场景路由器匹配场景并激活 L1 专家简报，再按需补充 Wiki 与知识库检索命中；
  * - 全程记录调用链 DAG（session -> turn -> scene -> expert -> memory/wiki/document）。
  */
+export interface CiriRecallPolicy {
+  preferCiri(): boolean
+  ciriBaseName(): string
+  ciriBaseId(): string | undefined
+}
+
+/** 判断当前会话是否运行在 Ciri 个人助理模式下（零强依赖，仅读取公开 preset 信息）。 */
+function isCiriSession(ctx: RuntimeContextLike, session: { id: string; header?: { agentPreset?: string } }): boolean {
+  try {
+    const presets = ctx.get('agentPresets') as { presetForSession?(s: unknown): string | undefined } | undefined
+    const active = presets?.presetForSession?.(session) ?? session.header?.agentPreset
+    return active === 'ciri'
+  } catch {
+    return session.header?.agentPreset === 'ciri'
+  }
+}
+
 export function registerKnowledgeRecall(
   ctx: RuntimeContextLike,
   provider: KnowledgeProvider,
   config: ResolvedConfig,
   codec: KnowledgeHandleCodec,
+  ciriPolicy?: CiriRecallPolicy,
 ): () => void {
   return ctx.on('agent/pre-step', async (payload, next): Promise<PreStepDecision> => {
     const decision = await next()
@@ -42,14 +60,16 @@ export function registerKnowledgeRecall(
     if (!shouldRecall(query)) return decision
     const sessionId = payload.agent.session.id
     const cwd = payload.agent.session.header?.cwd
+    const preferCiri = Boolean(ciriPolicy?.preferCiri() && isCiriSession(ctx, payload.agent.session))
     const recordUsage = usageRecorder(provider, payload.agent, payload.turn)
     try {
       const sections: string[] = []
       let usedChars = 0
 
-      // 1) 场景优先 → 激活 L1 专家简报（含该场景记忆、约束、相关 Wiki 摘要、关联文档、活跃技能）
+      // 1) 场景优先 → 激活 L1 专家简报（Ciri 模式下跳过 scene:general 泛化场景，优先 Ciri 自身上下文）
       if (provider.trinity !== undefined && provider.activateExpert !== undefined) {
         const matchedScenes = provider.trinity.matchScenes(query, cwd, 2)
+          .filter(scene => !preferCiri || scene.id !== 'scene:general')
         for (const scene of matchedScenes) {
           if (usedChars >= Math.floor(config.recallMaxChars * 0.55)) break
           const activated = await provider.activateExpert(
@@ -64,8 +84,12 @@ export function registerKnowledgeRecall(
         }
       }
 
-      // 2) 挂载知识库的 Wiki 与混合检索补充
-      const mounts = await resolveRecallMounts(provider, payload.agent, payload.signal)
+      // 2) 挂载知识库的 Wiki 与混合检索补充（Ciri 模式下排除 Ciri 大脑镜像库，防止与 Ciri 记忆重复）
+      const rawMounts = await resolveRecallMounts(provider, payload.agent, payload.signal)
+      const ciriBaseId = ciriPolicy?.ciriBaseId()
+      const mounts = preferCiri && ciriBaseId
+        ? rawMounts.filter(mount => mount.knowledgeBaseId !== ciriBaseId)
+        : rawMounts
       const included: string[] = []
       if (mounts.length > 0) {
         const remainingForWiki = Math.max(0, Math.min(1_200, config.recallMaxChars - usedChars))
@@ -143,13 +167,16 @@ export function registerKnowledgeCatalog(
   ctx: RuntimeContextLike,
   provider: KnowledgeProvider,
   _config: ResolvedConfig,
+  ciriPolicy?: CiriRecallPolicy,
 ): () => void {
   return ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const transformed = await next()
     if (context.agent === undefined) return transformed
     try {
+      const preferCiri = Boolean(ciriPolicy?.preferCiri() && isCiriSession(ctx, context.agent.session))
+      const ciriBaseName = ciriPolicy?.ciriBaseName()
       const bases = (await provider.listKnowledgeBases(context.signal))
-        .filter(base => base.status === 'active')
+        .filter(base => base.status === 'active' && (!preferCiri || !ciriBaseName || base.name !== ciriBaseName))
         .sort((a, b) => a.id.localeCompare(b.id))
       const kbLines: string[] = []
       for (const base of bases) {
@@ -165,11 +192,15 @@ export function registerKnowledgeCatalog(
       }
       const baseCatalog = kbLines.join('\n')
       const sessionId = context.agent.session.id
-      const text = provider.trinity !== undefined
-        ? provider.trinity.getOrFreezeSessionL0(sessionId, baseCatalog)
+      const text = preferCiri
+        ? [
+            '## 知识库（只读）',
+            '个人画像与日常短记忆优先用 Ciri 的 `memory`；查用户资料、上传文件、网页、收藏与 Wiki 调用 `kb_search` / `kb_read`。',
+            ...(baseCatalog ? [baseCatalog] : []),
+          ].join('\n')
         : [
-            '## 知识库（L0）',
-            '查知识调用 `knowledge` 工具：优先 `wiki_search`（`mode="index"` 看目录或关键词查）→ `wiki_read` / `wiki_graph`，需原文再 `knowledge_search` / `doc_read`；高价值结论可用 `wiki_save_answer` 沉淀。',
+            '## 知识库（只读）',
+            '查知识库资料、上传文档、网页、收藏与 Wiki 直接调用 `kb_search`（自动融合 Wiki 与原文），需要正文再调 `kb_read`。',
             ...(baseCatalog ? [baseCatalog] : []),
           ].join('\n')
       if (text.length === 0) return transformed

@@ -9,7 +9,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed'
 
 export interface TaskRecord {
   id: string
-  kind: 'web-clip' | 'folder-import' | 'wiki-build'
+  kind: 'web-clip' | 'folder-import' | 'wiki-build' | 'ocr'
   title: string
   /** 0..1, best effort. */
   progress: number

@@ -39,10 +39,16 @@ export interface RulesSettings {
   wikiModel: string
   /** Concurrent Wiki build workers (1..6, default 3). */
   wikiConcurrency: number
+  /** Whether newly ingested/updated/OCR documents automatically enqueue background Wiki compilation. */
+  autoBuildWiki: boolean
   /** Per-feature model route overrides (extract / wiki / skill-propose / skill-judge / embed / rerank / image). */
   featureRoutes: Partial<Record<ModelFeature, ModelRoute>>
   /** 自动遗忘与时间置信度衰减策略 */
   forgetting: ForgettingPolicy
+  /** 是否向主会话模型开放 kb_save 写入工具（默认 false，知识库对模型只读） */
+  allowAgentSave: boolean
+  /** 是否已完成首次使用配置引导 */
+  onboardingCompleted: boolean
 }
 
 export interface RulesSettingsStore {
@@ -85,8 +91,11 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
     wikiProvider: initWikiProvider,
     wikiModel: initWikiModel,
     wikiConcurrency: clampConcurrency(defaults.wikiConcurrency, 3),
+    autoBuildWiki: defaults.autoBuildWiki ?? true,
     featureRoutes: defaultRoutes,
     forgetting: sanitizeForgettingPolicy(defaults.forgetting ?? DEFAULT_FORGETTING_POLICY),
+    allowAgentSave: defaults.allowAgentSave ?? false,
+    onboardingCompleted: defaults.onboardingCompleted ?? false,
   }
   const path = databasePath === undefined || databasePath === ':memory:' ? undefined : join(dirname(databasePath), FILE)
   if (path !== undefined) {
@@ -105,8 +114,11 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         wikiProvider,
         wikiModel,
         wikiConcurrency: clampConcurrency(raw.wikiConcurrency, current.wikiConcurrency),
+        autoBuildWiki: typeof raw.autoBuildWiki === 'boolean' ? raw.autoBuildWiki : current.autoBuildWiki,
         featureRoutes: loadedRoutes,
         forgetting: sanitizeForgettingPolicy(raw.forgetting ?? current.forgetting),
+        allowAgentSave: typeof raw.allowAgentSave === 'boolean' ? raw.allowAgentSave : current.allowAgentSave,
+        onboardingCompleted: typeof raw.onboardingCompleted === 'boolean' ? raw.onboardingCompleted : current.onboardingCompleted,
       }
     } catch {
       /* first run: keep the configured defaults */
@@ -139,10 +151,13 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         wikiProvider: nextWikiProvider,
         wikiModel: nextWikiModel,
         wikiConcurrency: patch.wikiConcurrency === undefined ? current.wikiConcurrency : clampConcurrency(patch.wikiConcurrency, current.wikiConcurrency),
+        autoBuildWiki: typeof patch.autoBuildWiki === 'boolean' ? patch.autoBuildWiki : current.autoBuildWiki,
         featureRoutes: nextRoutes,
         forgetting: patch.forgetting !== undefined
           ? sanitizeForgettingPolicy({ ...current.forgetting, ...patch.forgetting })
           : current.forgetting,
+        allowAgentSave: typeof patch.allowAgentSave === 'boolean' ? patch.allowAgentSave : current.allowAgentSave,
+        onboardingCompleted: typeof patch.onboardingCompleted === 'boolean' ? patch.onboardingCompleted : current.onboardingCompleted,
       }
       if (path !== undefined) {
         try { writeFileSync(path, JSON.stringify(current, null, 2), { mode: 0o600 }) } catch { /* keep the in-memory value */ }

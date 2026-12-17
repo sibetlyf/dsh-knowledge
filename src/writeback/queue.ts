@@ -331,6 +331,7 @@ export class WritebackQueue {
         assertLease()
         if (view.status !== 'completed') throw new Error(view.error ?? '回写尚未确认完成')
         this.db.prepare("UPDATE queue_jobs SET status='completed',payload=NULL,plan=NULL,view=? WHERE id=?").run(JSON.stringify(view), row.id)
+        this.pruneHistory()
       } catch (error) {
         const lease = this.db.prepare('SELECT owner FROM queue_lease WHERE id=1').get() as { owner: string }
         if (lease.owner !== this.owner) return
@@ -356,6 +357,25 @@ export class WritebackQueue {
         this.db.prepare('UPDATE queue_lease SET owner=\'\',expires=0 WHERE owner=?').run(this.owner)
         this.notify()
       }
+    }
+  }
+
+  /** 静默模式自动清理已结束的历史回写记录，仅保留最近 50 条（3 天内），防止队列库无限膨胀。 */
+  pruneHistory(maxKeep = 50, maxAgeMs = 3 * 86_400_000): number {
+    if (this.closed) return 0
+    try {
+      const cutoff = Date.now() - maxAgeMs
+      const byAge = this.db.prepare(
+        "DELETE FROM queue_jobs WHERE status IN ('completed','cancelled') AND created_at IS NOT NULL AND created_at < ?",
+      ).run(cutoff)
+      const byCount = this.db.prepare(
+        `DELETE FROM queue_jobs WHERE status IN ('completed','cancelled') AND id NOT IN (
+          SELECT id FROM queue_jobs WHERE status IN ('completed','cancelled') ORDER BY id DESC LIMIT ?
+        )`,
+      ).run(Math.max(0, maxKeep))
+      return Number(byAge.changes ?? 0) + Number(byCount.changes ?? 0)
+    } catch {
+      return 0
     }
   }
 

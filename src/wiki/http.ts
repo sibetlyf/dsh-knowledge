@@ -162,11 +162,34 @@ export async function handleWikiHttp(
     return ok({ pages })
   }
 
+  if (method === 'POST' && resource === 'pages' && segments[2] === 'batch-delete' && segments.length === 3) {
+    const input = await body()
+    const slugs = Array.isArray(input.slugs) ? input.slugs.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : undefined
+    const knowledgeBaseId = typeof input.knowledgeBaseId === 'string' && input.knowledgeBaseId.trim().length > 0 ? input.knowledgeBaseId.trim() : undefined
+    if ((!slugs || slugs.length === 0) && !knowledgeBaseId) return bad(400, 'batch-delete needs slugs or knowledgeBaseId')
+    const result = await deps.provider.deleteWikiPages({
+      ...(slugs ? { slugs } : {}),
+      ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+    })
+    return ok({ ok: true, ...result })
+  }
+
   if (method === 'GET' && resource === 'pages' && segments.length === 3) {
     const slug = segments[2] as string
     const page = await deps.provider.getWikiPage(slug, signal)
     if (page === undefined) return bad(404, `Wiki page ${slug} was not found`)
     return ok({ page })
+  }
+
+  if (method === 'PUT' && resource === 'pages' && segments.length === 3) {
+    const slug = segments[2] as string
+    const input = await body()
+    const contentMd = typeof input.contentMd === 'string' ? input.contentMd : ''
+    if (!contentMd.trim()) return bad(400, 'contentMd is required')
+    const updated = await deps.provider.updateWikiPageContent(slug, contentMd)
+    if (!updated) return bad(404, `Wiki page ${slug} was not found`)
+    const page = await deps.provider.getWikiPage(slug, signal)
+    return ok({ ok: true, page })
   }
 
   if (method === 'POST' && resource === 'build' && segments.length === 2) {

@@ -11,7 +11,18 @@ import { basename, dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
 import { recognizeDocument, recognizePdf } from './artifacts/ocr.js'
+import { structureOcrMarkdown } from './artifacts/ocr-structure.js'
 import { createOcrSettingsStore } from './ocr-settings.js'
+import { LocalOcrManager } from './local-ocr-manager.js'
+import { CiriBridgeManager, type CiriServiceLike } from './ciri-bridge.js'
+import {
+  BASE_AI_KNOWLEDGE,
+  BASE_MY_MATERIALS,
+  BASE_SESSION_FILES,
+  FOLDER_AI_DAILY,
+  FOLDER_WEB_CLIP,
+  isAiKnowledgeBaseName,
+} from './default-bases.js'
 import { scanFolder } from './artifacts/folder-import.js'
 import { clipWebPage } from './web-clip.js'
 import { TaskStore } from './tasks.js'
@@ -25,7 +36,6 @@ import { setWikiSchemaProvider } from './wiki/ingest.js'
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
 import { registerKnowledgeActivityControl } from './activity-control.js'
 import { registerWritebackControl } from './writeback/control.js'
-import { registerWritebackLive } from './writeback/live-control.js'
 import {
   connectionSettingsBase,
   createConnectionProvider,
@@ -51,7 +61,7 @@ import { KnowledgeNoteHandleCodec } from './note-reference-handle.js'
 import { RemoteKnowledgeProvider, RemoteProviderError } from './remote-provider.js'
 import type { RuntimeContextLike } from './runtime.js'
 import { loadServiceSettings, serviceSettingsPath, storeServiceSettings, type KnowledgeServiceSettings } from './service-settings.js'
-import { registerKnowledgeTools } from './tools.js'
+import { registerMinimalKbTools } from './kb-tools.js'
 import { createTencentDocsBridge } from './tencent-docs.js'
 import { KnowledgeShareStore } from './knowledge-share.js'
 import { createKnowledgeTrackingService, KNOWLEDGE_TRACKING_SERVICE } from './tracking.js'
@@ -318,6 +328,42 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     timeoutMs: resolved.ocrTimeoutMs,
     maxPages: 20,
   })
+  const localOcrManager = new LocalOcrManager({
+    dataDir: resolved.databasePath && resolved.databasePath !== ':memory:' ? dirname(resolved.databasePath) : join(process.cwd(), '.dsh-knowledge-ocr'),
+    taskStore,
+    onConfigured: async (patch) => {
+      await ocrSettings.write(patch as never)
+    },
+    log: message => runtime.logger.info(message),
+  })
+  void localOcrManager.ensureRapidOcrIfConfigured(ocrSettings.read().model, ocrSettings.read().enabled)
+  runtime.effect(() => () => localOcrManager.dispose(), 'dsh-knowledge.local-ocr')
+
+  // Ciri 个人助理桥接（彻底解耦、零强依赖，仅在宿主存在 ciri 服务或配置目录时激活）
+  const ciriBridge = managementProvider !== undefined && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
+    ? new CiriBridgeManager({
+        dataDir: dirname(resolved.databasePath),
+        provider: managementProvider,
+        logger: runtime.logger,
+      })
+    : undefined
+  if (ciriBridge !== undefined) {
+    ciriBridge.start()
+    runtime.effect(() => () => ciriBridge.dispose(), 'dsh-knowledge.ciri-bridge')
+    ctx.inject?.(['ciri'], scoped => {
+      const service = (scoped as unknown as { ciri?: CiriServiceLike }).ciri
+      if (service === undefined) return
+      ciriBridge.attachCiriService(service)
+      scoped.effect(() => () => ciriBridge.attachCiriService(undefined))
+    })
+  }
+  const ciriRecallPolicy = ciriBridge === undefined
+    ? undefined
+    : {
+        preferCiri: () => ciriBridge.shouldPreferCiri(),
+        ciriBaseName: () => ciriBridge.getSyncedBaseName(),
+        ciriBaseId: () => ciriBridge.getSyncedBaseId(),
+      }
   // 外链本地文件的 OCR 也遵循设置页（ocr-settings）的实时配置，而不是只认 YAML 默认。
   if (managementProvider !== undefined) {
     managementProvider.ocrConfigProvider = () => {
@@ -336,11 +382,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         excludePatterns: resolved.artifactArchiveExclude,
         maxFileBytes: resolved.artifactArchiveMaxFileBytes,
         maxContentChars: resolved.artifactArchiveMaxChars,
-        storeContent: false,
+        storeContent: true,
         maxEntries: 20_000,
         autoMount: resolved.artifactArchiveAutoMount,
         paperEnabled: true,
-        paperBaseName: '论文库',
+        paperBaseName: BASE_MY_MATERIALS,
         ...(attachments === undefined ? {} : {
           resolveUpload: async (upload) => {
             try {
@@ -383,6 +429,31 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           return mediaType === 'application/pdf'
             ? recognizePdf(bytes, options, signal, pages)
             : recognizeDocument(bytes, mediaType, options, signal)
+        },
+        structureOcr: async (input: { title: string; sourceFileName: string; rawText: string }) => {
+          const route = await resolveWikiDefaultRoute().catch(() => undefined)
+          const callModel = route
+            ? async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
+                let out = ''
+                for await (const chunk of runtime.llm.stream({
+                  provider: route.provider,
+                  model: route.model,
+                  system: request.system,
+                  messages: [{ id: randomBytes(8).toString('hex'), role: 'user', content: [{ type: 'text', text: request.user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:ocr-structure' } }],
+                  maxTokens: request.maxTokens,
+                  temperature: 0,
+                })) {
+                  if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') out += (chunk as { text: string }).text
+                }
+                return out
+              }
+            : undefined
+          return structureOcrMarkdown({
+            title: input.title,
+            sourceFileName: input.sourceFileName,
+            rawText: input.rawText,
+            ...(callModel ? { callModel } : {}),
+          })
         },
         logger: runtime.logger,
       })
@@ -439,10 +510,24 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     retentionDays: resolved.dreamRetentionDays,
   })
   const dreamSettings = () => dreamSettingsStore.read()
+  /** 实时读取 DSH 主会话默认模型（agentDefaultModel 服务），与你在 DSH 主界面的默认模型配置 100% 保持一致。 */
+  const resolveHostDefaultModel = (): { provider: string; model: string } | undefined => {
+    try {
+      const svc = runtime.get('agentDefaultModel') as { currentSelection?(): { provider?: string; model?: string } } | undefined
+      const sel = svc?.currentSelection?.()
+      if (sel && typeof sel.provider === 'string' && sel.provider.trim() && typeof sel.model === 'string' && sel.model.trim()) {
+        return { provider: sel.provider.trim(), model: sel.model.trim() }
+      }
+    } catch { /* ignore */ }
+    return undefined
+  }
   const dreamRoute = async (): Promise<{ provider: string; model: string } | undefined> => {
     const configuredProvider = resolved.dreamProvider || clientSettings.writebackProvider
     const configuredModel = resolved.dreamModel || clientSettings.writebackModel
     if (configuredProvider && configuredModel) return { provider: configuredProvider, model: configuredModel }
+    const hostDefault = resolveHostDefaultModel()
+    if (hostDefault !== undefined) return hostDefault
+    if (lastMainSessionRoute !== undefined) return lastMainSessionRoute
     try {
       const providers = runtime.llm.listProviders()
       for (const candidate of providers) {
@@ -455,13 +540,26 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     }
     return undefined
   }
-  // 默认两个知识库：用户上传的附件、会话中涉及的文件（上传和生成）；不存在时自动创建。
+  // 默认精简为明确职责的知识库：
+  // 1) 会话文件（DSH 会话中生成的制品）
+  // 2) 我的资料（用户上传的文件 + 网页抓取 + 论文归档）
+  // 注：AI 知识库仅在开启「自动入库」时使用；「我的收藏」在点击收藏按钮时按需创建。
   const ensureDefaultBases = async (): Promise<void> => {
     try {
       const existing = await provider.listKnowledgeBases()
-      for (const name of ['我的上传', '会话文件']) {
-        if (!existing.some(base => base.name === name)) {
-          await provider.createKnowledgeBase({ name, description: name === '我的上传' ? '用户自己上传的附件与文档' : '会话中涉及的文件：上传与生成的制品', defaultTags: [], extractionInstructions: '', writebackPolicy: 'conservative' })
+      const defaults: Array<{ name: string; description: string }> = [
+        { name: BASE_SESSION_FILES, description: '用户在 DSH 会话中生成与产出的文件（按 会话产出/<类型> 分层）' },
+        { name: BASE_MY_MATERIALS, description: '用户上传的文档、论文与网页抓取资料（按 上传文件 / 网页抓取 分层）' },
+      ]
+      for (const item of defaults) {
+        if (!existing.some(base => base.name === item.name)) {
+          await provider.createKnowledgeBase({
+            name: item.name,
+            description: item.description,
+            defaultTags: [],
+            extractionInstructions: '',
+            writebackPolicy: 'conservative',
+          })
         }
       }
     } catch (error) { runtime.logger.warn(`dsh-knowledge: 创建默认知识库失败: ${error instanceof Error ? error.message : String(error)}`) }
@@ -558,10 +656,12 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
 
   const dreamPublish = async (input: { title: string; day: string; body: string }): Promise<string> => {
     const bases = await provider.listKnowledgeBases()
-    let base = bases.find(item => item.name === dreamSettings().baseName)
+    const wantedName = dreamSettings().baseName.trim() || BASE_AI_KNOWLEDGE
+    let base = bases.find(item => item.name === wantedName)
+      ?? (isAiKnowledgeBaseName(wantedName) ? bases.find(item => isAiKnowledgeBaseName(item.name)) : undefined)
     base ??= await provider.createKnowledgeBase({
-      name: dreamSettings().baseName,
-      description: '每晚由知识库插件自动整理当天会话，一天一篇精简笔记。',
+      name: wantedName,
+      description: '自动抽取与每日整理沉淀给 AI 检索的知识（按 每日整理 / 会话抽取 分层）。',
       defaultTags: ['每日整理'],
       extractionInstructions: '合并同一天的多次会话；只保留事实、决定与未决问题。',
       writebackPolicy: 'conservative',
@@ -570,7 +670,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     const existing = index.items.find(item => item.title === input.title)
     const draft = {
       knowledgeBaseId: base.id,
-      group: '每日整理',
+      group: FOLDER_AI_DAILY,
       title: input.title,
       body: input.body,
       type: 'fact' as const,
@@ -675,7 +775,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         for (const missed of missing) {
           await runDreamNow(false, { day: missed }).catch(error => runtime.logger.warn(`dsh-knowledge: 补整理 ${missed} 失败: ${error instanceof Error ? error.message : String(error)}`))
         }
-        if (today) await runDreamNow().catch(error => runtime.logger.warn(`dsh-knowledge: 每日整理失败: ${error instanceof Error ? error.message : String(error)}`))
+        if (today && rulesSettings.read().autoIngest) await runDreamNow().catch(error => runtime.logger.warn(`dsh-knowledge: 每日整理失败: ${error instanceof Error ? error.message : String(error)}`))
       })().catch(() => {})
     }
 
@@ -730,6 +830,8 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     if (saved.wikiProvider.length > 0 && saved.wikiModel.length > 0) {
       return { provider: saved.wikiProvider, model: saved.wikiModel }
     }
+    const hostDefault = resolveHostDefaultModel()
+    if (hostDefault !== undefined) return hostDefault
     if (lastMainSessionRoute !== undefined) return lastMainSessionRoute
     return dreamRoute()
   }
@@ -798,6 +900,34 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       if (restored > 0) runtime.logger.info(`dsh-knowledge: 已从磁盘恢复 ${restored} 条未完成的 Wiki 编译任务`)
     })
     runtime.effect(() => () => wikiBuildQueue.stop(), 'dsh-knowledge.wiki-build-queue')
+    // 文档增/删/改全链路自动同步 Wiki（新增/修改送入编译队列；删除/归档自动清理孤立 Wiki 页）
+    if (managementProvider !== undefined) {
+      managementProvider.onDocumentsChanged = ids => {
+        hierarchyIndex?.enqueue(ids)
+      }
+      managementProvider.onEntryMutated = event => {
+        if (!rulesSettings.read().autoBuildWiki) return
+        if (event.kind === 'delete' || event.kind === 'archive') {
+          void managementProvider.pruneWikiForRemovedEntry(event.entryId, event.knowledgeBaseId).catch(() => undefined)
+          return
+        }
+        void (async () => {
+          const route = await resolveWikiDefaultRoute().catch(() => undefined)
+          if (!route) return
+          const entry = await managementProvider.get(event.entryId).catch(() => undefined)
+          if (!entry || entry.status !== 'active') return
+          if (entry.body.trim().length < 60) return
+          wikiBuildQueue.enqueue({
+            entryId: entry.id,
+            kbId: entry.knowledgeBaseId,
+            title: entry.title,
+            provider: route.provider,
+            model: route.model,
+            mode: 'cot',
+          })
+        })()
+      }
+    }
   }
 
   const handleCodec = new KnowledgeHandleCodec(randomBytes(32), () => createHash('sha256').update(destination()).digest('hex'))
@@ -871,15 +1001,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
       return next()
     })
   }
-  registerKnowledgeRecall(runtime, provider, resolved, handleCodec)
-  registerKnowledgeCatalog(runtime, provider, resolved)
-  registerKnowledgeTools(runtime, provider, handleCodec, noteHandleCodec, (path,query,signal) => {
-    if (!journalRuntime) throw connectionError(503, '工作日报读取服务尚未就绪')
-    return journalRuntime.read(path,query,signal)
-  }, (method,path,data,query,signal) => {
-    if (!journalRuntime) throw connectionError(503, '工作日历服务尚未就绪')
-    return journalRuntime.calendar(method,path,data,query,signal)
-  }, artifactArchiver)
+  registerKnowledgeRecall(runtime, provider, resolved, handleCodec, ciriRecallPolicy)
+  registerKnowledgeCatalog(runtime, provider, resolved, ciriRecallPolicy)
+  let disposeKbTools = registerMinimalKbTools(runtime, provider, { allowSave: rulesSettings.read().allowAgentSave })
+  const refreshKbTools = (): void => {
+    disposeKbTools()
+    disposeKbTools = registerMinimalKbTools(runtime, provider, { allowSave: rulesSettings.read().allowAgentSave })
+  }
+  runtime.effect(() => () => disposeKbTools(), 'dsh-knowledge.minimal-kb-tools')
   if (cloudSync !== undefined) runtime.on('agent/turn-stopping', () => cloudSync.scheduleSoon())
   if (artifactArchiver !== undefined) {
     const archive = artifactArchiver
@@ -1132,6 +1261,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           service: { current: publicApiView, update: updateClientSettings },
           config: { current: configView, update: updateConfigOverrides },
           ocrSettings: { read: () => ocrSettings.read() as unknown as Record<string, unknown>, write: patch => ocrSettings.write(patch as never) as unknown as Promise<Record<string, unknown>> },
+          localOcr: {
+            status: () => localOcrManager.status(),
+            install: (presetId: string) => localOcrManager.startInstall(presetId),
+          },
+          ...(ciriBridge === undefined ? {} : {
+            ciriBridge: {
+              status: () => ciriBridge.status(),
+              updateSettings: (patch: Record<string, unknown>) => ciriBridge.updateSettings(patch as never),
+              sync: (options?: { forceExportDigest?: boolean }) => ciriBridge.syncNow(options),
+            },
+          }),
           ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
           ...(gitSync === undefined ? {} : { gitSync: {
             status: () => gitSync.status(),
@@ -1256,7 +1396,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               })
             },
             docLinkScan: (knowledgeBaseId: string) => managementProvider.importNoteVaultSources(knowledgeBaseId),
-            uploadDocument: async (input: { name: string; bytes: Uint8Array }) => {
+            uploadDocument: async (input: { name: string; bytes: Uint8Array; baseName?: string }) => {
               const root = join(dirname(resolved.databasePath!), 'uploads')
               await mkdir(root, { recursive: true })
               const safe = input.name.replace(/[\\/:*?"<>|]/gu, '_')
@@ -1264,6 +1404,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               await writeFile(path, Buffer.from(input.bytes))
               const jobId = randomBytes(12).toString('hex')
               uploadJobs.set(jobId, { status: 'queued', name: input.name, progress: 0 })
+              const targetBaseName = input.baseName?.trim() || BASE_MY_MATERIALS
               setImmediate(() => {
                 void (async () => {
                   const job = uploadJobs.get(jobId)
@@ -1271,7 +1412,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   job.status = 'processing'
                   try {
                     if (artifactArchiver !== undefined) {
-                      const summary = await artifactArchiver.ingest([{ path, source: 'upload' }], { sessionId: 'manual-upload', turn: Date.now(), knowledgeBaseName: '我的上传' })
+                      const summary = await artifactArchiver.ingest([{ path, displayName: input.name, source: 'upload' }], { sessionId: 'manual-upload', turn: Date.now(), knowledgeBaseName: targetBaseName })
                       const item = summary.items[0]
                       if (item === undefined || item.action === 'failed' || item.action === 'skipped') throw new Error(item?.reason ?? '归档失败')
                       job.result = { ...(item.entryId === undefined ? {} : { entryId: item.entryId }), title: item.display, action: item.action }
@@ -1300,17 +1441,19 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           tasks: () => taskStore.list(),
           rulesSettings: {
             read: () => rulesSettings.read(),
-            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } }) => {
+            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; onboardingCompleted?: boolean }) => {
+              const prevSave = rulesSettings.read().allowAgentSave
               const saved = rulesSettings.write(patch as Parameters<typeof rulesSettings.write>[0])
               if (patch.wikiConcurrency !== undefined) wikiBuildQueue?.setConcurrency(saved.wikiConcurrency)
+              if (saved.allowAgentSave !== prevSave) refreshKbTools()
               return saved
             },
             preview: () => {
               const current = rulesSettings.read()
-              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, featureRoutes: current.featureRoutes, forgetting: current.forgetting }
+              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, autoBuildWiki: current.autoBuildWiki, featureRoutes: current.featureRoutes, forgetting: current.forgetting, allowAgentSave: current.allowAgentSave, onboardingCompleted: current.onboardingCompleted }
             },
           },
-          getSessionRoute: () => lastMainSessionRoute,
+          getSessionRoute: () => resolveHostDefaultModel() ?? lastMainSessionRoute,
           task: (id: string) => taskStore.get(id),
           webClip: async (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => {
             const task = taskStore.create({ kind: 'web-clip', title: input.url })
@@ -1338,14 +1481,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   taskStore.update(task.id, { status: 'done', progress: 1, detail: '已追加到当前文档', result: { entryId: updated.id, mode: 'append', title: clip.title, words: clip.wordCount } })
                   return
                 }
-                const wanted = input.knowledgeBaseName ?? '会话文件'
+                const wanted = input.knowledgeBaseName ?? BASE_MY_MATERIALS
                 let baseId = input.knowledgeBaseId
                 if (baseId === undefined) {
                   const bases = await provider.listKnowledgeBases()
                   const found = bases.find(item => item.name === wanted)
                   baseId = found?.id ?? (await provider.createKnowledgeBase({
                     name: wanted,
-                    description: '由网页抓取自动创建的目标知识库。',
+                    description: '用户上传的文档、论文与网页抓取资料（按 上传文件 / 网页抓取 分层）。',
                     defaultTags: ['网页剪藏'],
                     extractionInstructions: '',
                     writebackPolicy: 'conservative',
@@ -1361,7 +1504,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                     saved = await provider.update(current.id, {
                       ...current,
                       knowledgeBaseId: baseId,
-                      group: input.group ?? current.group ?? '网页剪藏',
+                      group: input.group ?? current.group ?? FOLDER_WEB_CLIP,
                       title: clip.title,
                       body: section,
                       tags: [...new Set([...current.tags, '网页剪藏'])],
@@ -1370,7 +1513,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                 }
                 const created = saved ?? await provider.create({
                   knowledgeBaseId: baseId,
-                  group: input.group ?? '网页剪藏',
+                  group: input.group ?? FOLDER_WEB_CLIP,
                   title: clip.title,
                   body: section,
                   type: 'fact',
@@ -1419,14 +1562,78 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               const index = JSON.parse(await readFile(join(artifactsRoot ?? '', 'index.json'), 'utf8')) as { artifacts?: Record<string, { id?: string; entryId?: string }> }
               entryId = Object.values(index.artifacts ?? {}).find(item => item.id === input.artifactId)?.entryId
             }
+            let savedEntry: { id: string; title: string; knowledgeBaseId: string } | undefined
+            let targetKbId = 'default'
+            let targetGroup = 'OCR 识别'
+            let baseName = input.name.replace(/\.[^.]+$/u, '').trim() || input.name
             if (entryId !== undefined) {
               const entry = await managementProvider.get(entryId)
               if (entry !== undefined) {
-                const body = entry.body.trim().length > 0 ? entry.body.trim() + '\n\n' + text.trim() : text.trim()
+                targetKbId = entry.knowledgeBaseId
+                targetGroup = entry.group || 'OCR 识别'
+                baseName = entry.title.replace(/\.[^.]+$/u, '').trim() || baseName
+                const ocrSection = `## OCR 识别文本\n\n${text.trim()}`
+                const body = entry.body.trim().length > 0 ? `${entry.body.trim()}\n\n${ocrSection}` : ocrSection
                 await managementProvider.update(entry.id, { ...entry, body: body.slice(0, 46_000), tags: [...new Set([...entry.tags, 'ocr'])] }, undefined, entry.version)
               }
             }
-            return { chars: text.length, entryId: entryId ?? null }
+            // OCR 识别后自动做结构化整理（有模型优先 LLM 提炼摘要/要点/小节，无模型走确定性规则排版）
+            const route = await resolveWikiDefaultRoute().catch(() => undefined)
+            const callModel = route
+              ? async (request: { system: string; user: string; maxTokens: number }): Promise<string> => {
+                  let out = ''
+                  for await (const chunk of runtime.llm.stream({
+                    provider: route.provider,
+                    model: route.model,
+                    system: request.system,
+                    messages: [{ id: randomBytes(8).toString('hex'), role: 'user', content: [{ type: 'text', text: request.user }], source: { kind: 'plugin', plugin: 'dsh-knowledge:ocr-structure' } }],
+                    maxTokens: request.maxTokens,
+                    temperature: 0,
+                  })) {
+                    if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') out += (chunk as { text: string }).text
+                  }
+                  return out
+                }
+              : undefined
+            const structured = await structureOcrMarkdown({
+              title: baseName,
+              sourceFileName: input.name,
+              rawText: text,
+              ...(callModel ? { callModel } : {}),
+            })
+            const mdTitle = `${baseName} (OCR).md`
+            const mdBody = structured.markdown.slice(0, 46_000)
+            const listed = await managementProvider.list({ knowledgeBaseId: targetKbId, status: 'active', limit: 200 })
+            const existingMd = listed.items.find(item => item.title === mdTitle)
+            if (existingMd !== undefined) {
+              const updated = await managementProvider.update(
+                existingMd.id,
+                { ...existingMd, body: mdBody, tags: [...new Set([...existingMd.tags, 'ocr', 'structured'])] },
+                undefined,
+                existingMd.version,
+              )
+              savedEntry = { id: updated.id, title: updated.title, knowledgeBaseId: updated.knowledgeBaseId }
+            } else {
+              const created = await managementProvider.create({
+                knowledgeBaseId: targetKbId,
+                group: targetGroup,
+                title: mdTitle,
+                body: mdBody,
+                type: 'fact',
+                tags: ['ocr', 'structured'],
+                scope: { kind: 'global' },
+                confidence: 0.9,
+              })
+              savedEntry = { id: created.id, title: created.title, knowledgeBaseId: created.knowledgeBaseId }
+            }
+            return {
+              chars: text.length,
+              entryId: savedEntry.id,
+              title: savedEntry.title,
+              knowledgeBaseId: savedEntry.knowledgeBaseId,
+              structuredMode: structured.mode,
+              preview: mdBody.slice(0, 300),
+            }
           },
           tencentDocs,
           morning: morningBrief,
@@ -1466,8 +1673,6 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     httpRuntime.effect(() => disposeControl, 'dsh-knowledge.connection-control')
 
     const disposeWritebackControl = registerWritebackControl(httpRuntime, writebackQueue)
-    const disposeWritebackLive = registerWritebackLive(httpRuntime, writebackQueue)
-    if (disposeWritebackLive) httpRuntime.effect(() => disposeWritebackLive, 'dsh-knowledge.writeback-live')
     if (disposeWritebackControl) httpRuntime.effect(() => disposeWritebackControl, 'dsh-knowledge.writeback-control')
     const disposeWritebackStatus = httpRuntime.webServer?.register({
       kind: 'exact',

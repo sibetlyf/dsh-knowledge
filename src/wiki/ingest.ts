@@ -135,7 +135,7 @@ export async function runWikiIngest(deps: WikiIngestDeps, input: WikiIngestInput
   const documentSections = input.sections.map((s) => s.heading)
   const knownChunkIds = new Set(input.sections.flatMap((s) => s.chunks.map((c) => c.id)))
   const issues: WikiIssue[] = []
-  let pages = 0
+  const writtenSlugs = new Set<string>()
   let tokensEst = 0
   let failures = 0
   let partial = false
@@ -215,7 +215,7 @@ export async function runWikiIngest(deps: WikiIngestDeps, input: WikiIngestInput
       promptHash,
       changeKind: existing ? 'merge' : 'ingest',
     })
-    pages += 1
+    writtenSlugs.add(draft.slug)
   }
 
   // 文档级覆盖：所有生成页的小节并集必须覆盖文档章节，否则整体 partial
@@ -231,6 +231,7 @@ export async function runWikiIngest(deps: WikiIngestDeps, input: WikiIngestInput
     for (const heading of uncovered) issues.push({ code: 'uncovered_section', detail: `文档章节未被任何 Wiki 页覆盖：${heading}`, section: heading })
   }
 
+  const pages = writtenSlugs.size
   let status: WikiIngestResult['status']
   let reason = ''
   if (pages === 0) {

@@ -364,12 +364,12 @@ function knowledgeCrudTools(provider: KnowledgeProvider): ToolDefinitionLike[] {
 function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): ToolDefinitionLike {
   return {
     name: 'knowledge_search',
-    description: 'Query knowledge in one call. mode=search (default): find relevant context across mounted bases, or one base when base is given; returns ranked snippets with session-bound handles. mode=bases: locate mounted knowledge bases by topic. mode=read: read more of a document using a handle returned by search (offset/maxChars). Never invent handles; if a reference is unavailable, search again.',
+    description: 'Query knowledge in one call (automatically searches both structured Wiki pages and raw documents). mode=search (default): find relevant Wiki hits and document snippets across mounted bases, or one base when base is given. mode=wiki: search Wiki pages directly. mode=bases: locate mounted knowledge bases by topic. mode=read: read more of a document using a handle returned by search (offset/maxChars). Never invent handles; if a reference is unavailable, search again.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
-        mode: { type: 'string', enum: ['search', 'bases', 'read'], description: 'search (default) returns matched snippets across mounted bases; bases locates knowledge bases; read reads a prior search handle.' },
-        query: { type: 'string', description: 'mode=search/bases: what to find.' },
+        mode: { type: 'string', enum: ['search', 'wiki', 'bases', 'read'], description: 'search (default) returns matched Wiki pages + document snippets; wiki searches Wiki only; bases locates knowledge bases; read reads a prior search handle.' },
+        query: { type: 'string', description: 'mode=search/wiki/bases: what to find.' },
         base: { type: 'string', description: 'Optional for mode=search: exact mounted knowledge-base id or name; omit to search all mounted bases.' },
         limit: { type: 'integer', description: 'Max results for search/bases, default 8 and maximum 20.' },
         handle: { type: 'string', description: 'mode=read: exact handle returned by mode=search.' },
@@ -386,14 +386,24 @@ function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): T
       const mode = typeof args.mode === 'string' ? args.mode : (args.handle !== undefined && args.query === undefined ? 'read' : 'search')
       if (mode === 'bases') return String(await searchKnowledgeBaseTool(provider).execute(args, exec))
       if (mode === 'read') return String(await readTool(provider, codec).execute(args, exec))
-      if (mode !== 'search') throw new Error('mode must be search, bases or read')
+      if (mode === 'wiki') return String(await wikiSearchTool(provider).execute({ ...(typeof args.query === 'string' ? { query: args.query } : {}), ...(typeof args.limit === 'number' ? { limit: Math.min(10, args.limit) } : {}) }, exec))
+      if (mode !== 'search') throw new Error('mode must be search, wiki, bases or read')
       const agent = requireAgent(exec)
       const query = requireNonEmptyString(args.query, 'query', 6000)
       const limit = optionalInteger(args.limit, 'limit', 1, 20) ?? 8
       const recordUsage = usageRecorder(provider, agent)
       const allMounts = await resolveRecallMounts(provider, agent, exec.signal)
       const mounts = args.base === undefined ? allMounts : selectMounts(allMounts, requireNonEmptyString(args.base, 'base', 200))
-      if (mounts.length === 0) return 'No knowledge bases are mounted for recall in this session.'
+      const kbIds = mounts.length > 0 ? mounts.map(m => m.knowledgeBaseId) : undefined
+      const wikiHits = provider.searchWiki !== undefined
+        ? await provider.searchWiki(query, { limit: 3, ...(kbIds ? { kbIds } : {}) }, exec.signal).catch(() => [])
+        : []
+      const wikiBlock = wikiHits.length > 0
+        ? `[Wiki 结构化命中（优先参考，可用 wiki_read(slug) 读完整页）]\n${formatWikiHits(wikiHits, 1800)}`
+        : ''
+      if (mounts.length === 0) {
+        return wikiBlock.length > 0 ? wikiBlock : 'No knowledge bases are mounted for recall in this session.'
+      }
       const hits = await searchMountedKnowledge(provider, agent, mounts, query, limit, codec, exec.signal)
       const sessionId = agent.session.id
       const hitKeys = hits.map(hit => recallHitKey(hit))
@@ -404,10 +414,10 @@ function searchTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): T
         if (overview !== undefined && overview.trim().length > 0) overviews.push({ base: mount.base.name, text: overview })
       }
       const budget = optionalInteger(args.maxChars, 'maxChars', 1000, 20_000) ?? 6000
-      const built = assembleSearchContext({ query, hits, budgetChars: budget, overviews, duplicateKeys: new Set(duplicates) })
+      const built = assembleSearchContext({ query, hits, budgetChars: Math.max(1000, budget - wikiBlock.length), overviews, duplicateKeys: new Set(duplicates) })
       searchContextLedger.mark(sessionId, built.freshKeys)
       recordUsage('search', hits.map(hit => hit.entry.id))
-      return built.text
+      return wikiBlock.length > 0 ? `${wikiBlock}\n\n${built.text}` : built.text
     },
   }
 }

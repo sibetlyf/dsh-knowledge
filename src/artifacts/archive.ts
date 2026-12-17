@@ -10,6 +10,7 @@ import { extractPaperMetadata, type PaperMetadata } from './paper.js'
 import type { KnowledgeWriteEvent } from '../knowledge-events.js'
 import { countPdfPages } from '../pdf-parser.js'
 import { extractPdfDocument, pagesToMarkdown, pagesWithoutText } from './pdf-pages.js'
+import { heuristicStructureOcr } from './ocr-structure.js'
 import {
   collectTurnArtifacts,
   type ArtifactCandidate,
@@ -90,6 +91,8 @@ export interface ArtifactArchiverOptions {
   paperEnabled?: boolean
   /** OCR fallback for images and text-less PDFs; Office is always parsed. */
   ocrImage?: (bytes: Buffer, mediaType: string, signal?: AbortSignal, pages?: readonly number[]) => Promise<string | undefined>
+  /** Optional post-OCR structuring hook (LLM or rule-based) before saving standalone .md. */
+  structureOcr?: (input: { title: string; sourceFileName: string; rawText: string }) => Promise<{ markdown: string; mode: 'llm' | 'heuristic' }>
   /** Wall-clock budget for the whole OCR step; the upload never waits longer. */
   ocrBudgetMs?: number
   /** Keep tool-discovered files inside the session workspace (default on). */
@@ -389,7 +392,9 @@ export class ArtifactArchiver {
       const display = toPosix(candidate.path ?? '')
       return { action: 'skipped', item: { path: candidate.path ?? '', display, action: 'skipped', reason: '路径无法解析' }, key: `\u0000invalid:${display}` }
     }
-    const display = this.displayPath(absolute, baseDir)
+    const display = candidate.displayName !== undefined && candidate.displayName.trim().length > 0
+      ? stripHashPrefix(basename(candidate.displayName.trim()))
+      : this.displayPath(absolute, baseDir)
     const key = pathKey(absolute)
     const skipped = (reason: string): CaptureOutcome => ({ action: 'skipped', item: { path: absolute, display, action: 'skipped', reason }, key })
     if (this.isExcluded(absolute)) return skipped('命中默认排除目录')
@@ -437,6 +442,13 @@ export class ArtifactArchiver {
       item: { path: input.path, display: input.display, action, ...entryId === undefined ? {} : { entryId }, ...extra },
       key: input.key,
     })
+    if (input.extension === 'pdf') {
+      const hasPdfMagic = input.bytes.length >= 4
+        && input.bytes[0] === 0x25 && input.bytes[1] === 0x50 && input.bytes[2] === 0x44 && input.bytes[3] === 0x46
+      if (!hasPdfMagic) {
+        return item('skipped', undefined, { reason: '文件内容不是有效的 PDF（缺少 %PDF 文件头），已跳过损坏归档' })
+      }
+    }
     const sha256 = createHash('sha256').update(input.bytes).digest('hex')
     const previous = this.records.get(input.key)
     if (previous !== undefined && previous.sha256 === sha256 && previous.size === input.bytes.length) {
@@ -479,13 +491,17 @@ export class ArtifactArchiver {
         }
       }
     }
-    // Recognition runs in the background so an upload never waits for it.
-    // Without page data, fall back to the per-document text density heuristic.
+    // 带文字层的电子版 PDF 直接保留 PDF.js 提取结果，不再走 OCR；只有纯扫描版/文字极少的 PDF 或图片才送 OCR。
     const pdfPages = input.extension === 'pdf' ? countPdfPages(input.bytes) : 0
     const textLength = content.text.trim().length
-    const needsRecognition = missingPages !== undefined
-      ? missingPages.length > 0
-      : textLength === 0 || (pdfPages > 0 && textLength < 40 * pdfPages)
+    const hasRichTextLayer = input.extension === 'pdf' && textLength >= 300 && (
+      missingPages === undefined || pdfPages === 0 || (pdfPages - missingPages.length) / Math.max(1, pdfPages) >= 0.6
+    )
+    const needsRecognition = hasRichTextLayer
+      ? false
+      : missingPages !== undefined
+        ? missingPages.length > 0
+        : textLength === 0 || (pdfPages > 0 && textLength < 40 * pdfPages)
     const ocrMedia = needsRecognition
       ? (input.extension === 'png' ? 'image/png'
         : input.extension === 'jpg' || input.extension === 'jpeg' ? 'image/jpeg'
@@ -594,7 +610,7 @@ export class ArtifactArchiver {
       bytes: input.bytes.length,
       category: artifactCategory(input.extension),
       knowledgeBaseId: baseId,
-      knowledgeBaseName: paper === undefined ? this.options.baseName : (this.options.paperBaseName ?? '论文库'),
+      knowledgeBaseName: paper === undefined ? this.options.baseName : (this.options.paperBaseName ?? this.options.baseName),
       ...draft.group === undefined ? {} : { group: draft.group },
       ...paper === undefined ? {} : { paper: { title: paper.title, categories: paper.categories } },
     }
@@ -704,6 +720,38 @@ export class ArtifactArchiver {
         body: body.slice(0, this.options.maxContentChars),
         tags: [...new Set([...entry.tags, 'ocr'])],
       }, undefined, entry.version)
+      // 同步在同知识库生成独立可编辑的结构化 .md 文档
+      try {
+        const baseName = entry.title.replace(/\.[^.]+$/u, '').trim() || entry.title
+        const mdTitle = `${baseName} (OCR).md`
+        const structured = this.options.structureOcr
+          ? await this.options.structureOcr({ title: baseName, sourceFileName: entry.title, rawText: text })
+          : { markdown: heuristicStructureOcr(baseName, entry.title, text), mode: 'heuristic' as const }
+        const mdBody = structured.markdown.slice(0, this.options.maxContentChars)
+        const existingList = await this.options.provider.list({ knowledgeBaseId: entry.knowledgeBaseId, status: 'active', limit: 200 })
+        const existingMd = existingList.items.find(item => item.title === mdTitle)
+        if (existingMd !== undefined) {
+          await this.options.provider.update(
+            existingMd.id,
+            { ...existingMd, body: mdBody, tags: [...new Set([...existingMd.tags, 'ocr', 'structured'])] },
+            undefined,
+            existingMd.version,
+          )
+        } else {
+          await this.options.provider.create({
+            knowledgeBaseId: entry.knowledgeBaseId,
+            group: entry.group || '上传文件/OCR',
+            title: mdTitle,
+            body: mdBody,
+            type: 'fact',
+            tags: ['ocr', 'structured'],
+            scope: { kind: 'global' },
+            confidence: 0.9,
+          })
+        }
+      } catch {
+        // 独立 MD 写入失败不影响原条目 OCR 状态
+      }
       this.recognition.done += 1
       this.recognition.lastText = text.slice(0, 200)
     } catch {
@@ -776,7 +824,7 @@ export class ArtifactArchiver {
   }
 
   private async ensureBase(paper = false): Promise<string> {
-    const name = paper ? (this.options.paperBaseName ?? '论文库') : this.options.baseName
+    const name = paper ? (this.options.paperBaseName ?? this.options.baseName) : this.options.baseName
     if (paper && name === this.options.baseName) return this.ensureBase(false)
     if (paper && this.paperBaseId !== undefined) {
       const current = await this.options.provider.getKnowledgeBase(this.paperBaseId).catch(() => undefined)
@@ -873,7 +921,9 @@ export class ArtifactArchiver {
     ]
     return {
       knowledgeBaseId: input.baseId,
-      group: paper === undefined ? artifactGroup(input.input.extension) : `论文 · ${paper.categories[0] ?? '综合'}`,
+      group: paper === undefined
+        ? artifactGroup(input.input.extension, input.input.source)
+        : `上传文件/论文/${paper.categories[0] ?? '综合'}`,
       title,
       body: artifactBody({
         title,
@@ -902,9 +952,9 @@ export class ArtifactArchiver {
   private displayPath(absolute: string, cwd: string | undefined): string {
     if (cwd !== undefined) {
       const rel = relative(cwd, absolute)
-      if (rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)) return toPosix(rel)
+      if (rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)) return stripHashPrefixInPath(toPosix(rel))
     }
-    return toPosix(absolute)
+    return stripHashPrefix(basename(absolute))
   }
 
   private isExcluded(absolute: string): boolean {
@@ -980,19 +1030,34 @@ function recordId(key: string): string {
   return createHash('sha256').update(`dsh-knowledge:artifact:${key}`).digest('hex').slice(0, 32)
 }
 
+/** 去除上传或缓存文件名自带的 16~64 位十六进制随机哈希前缀（例如 2e46d547b035d7a5b67f0c2d-文件名.pdf）。 */
+export function stripHashPrefix(name: string): string {
+  const trimmed = name.trim()
+  const cleaned = trimmed.replace(/^[0-9a-f]{16,64}[-_]+/iu, '').trim()
+  return cleaned.length > 0 ? cleaned : trimmed
+}
+
+function stripHashPrefixInPath(posixPath: string): string {
+  const parts = posixPath.split('/')
+  if (parts.length === 0) return posixPath
+  parts[parts.length - 1] = stripHashPrefix(parts[parts.length - 1] ?? '')
+  return parts.join('/')
+}
+
 function uploadDisplay(name: string): string {
-  return `用户上传/${name}`
+  return stripHashPrefix(basename(name))
 }
 
 function artifactTitle(display: string): string {
-  const prefix = '制品 · '
-  const max = 200 - prefix.length
-  return display.length <= max ? `${prefix}${display}` : `${prefix}…${display.slice(-(max - 1))}`
+  const clean = stripHashPrefix(basename(display))
+  const max = 200
+  return clean.length <= max ? clean : `…${clean.slice(-(max - 1))}`
 }
 
 /** Group artifact documents by their file category so one base stays browsable. */
-export function artifactGroup(extension: string): string {
-  return `制品 · ${artifactCategory(extension)}`.slice(0, 64)
+export function artifactGroup(extension: string, source?: string): string {
+  const prefix = source === 'upload' ? '上传文件' : '会话产出'
+  return `${prefix}/${artifactCategory(extension)}`.slice(0, 64)
 }
 
 function paperTitle(title: string): string {
@@ -1040,18 +1105,24 @@ function artifactBody(input: {
     ],
     `- 关键词：${keywords.length > 0 ? keywords.join('、') : '无'}`,
     ...input.description === undefined ? [] : [`- 说明：${oneLine(input.description)}`],
-    '',
-    '> 数据库保存文件链接、元数据、摘要与关键词；完整内容保存在归档目录中的文件里。',
-    '',
+    ...input.storeContent
+      ? []
+      : [
+          '',
+          '> 数据库保存文件链接、元数据、摘要与关键词；完整内容保存在归档目录中的文件里。',
+          '',
+        ],
   ]
   if (paper?.abstract) {
     lines.push('## 摘要', '', paper.abstract, '')
   }
-  lines.push(
-    '## 使用',
-    '',
-    `使用 read 工具读取 \`${input.archivePath}\` 获取完整内容。`,
-  )
+  if (!input.storeContent) {
+    lines.push(
+      '## 使用',
+      '',
+      `使用 read 工具读取 \`${input.archivePath}\` 获取完整内容。`,
+    )
+  }
   if (input.storeContent) {
     lines.push('', '## 内容')
     if (input.content.text.length > 0) {

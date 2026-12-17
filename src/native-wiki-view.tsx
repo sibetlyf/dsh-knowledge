@@ -23,7 +23,7 @@ const PAGE_TYPE_GROUPS = [
   { key: 'other', label: '其他', icon: '📄' },
 ] as const
 
-interface WikiGraphNodeItem {
+export interface WikiGraphNodeItem {
   slug: string
   kbId: string
   kbName: string
@@ -103,6 +103,224 @@ export interface NativeWikiViewProps {
   bases: ReadonlyArray<{ id: string; name: string; count: number }>
   selectedBaseId?: string | undefined
   onClose: () => void
+  /** 为 true 时隐藏内部第二侧边栏，改由外层「资料库」左栏渲染 Wiki 树，彻底消除重复两栏 */
+  externalSidebar?: boolean
+  selectedSlug?: string | undefined
+  onSelectSlug?: (slug: string) => void
+  onNodesLoaded?: (nodes: WikiGraphNodeItem[]) => void
+  reloadToken?: number | undefined
+}
+
+export function NativeWikiSidebar(props: {
+  nodes: readonly WikiGraphNodeItem[]
+  selectedSlug?: string | undefined
+  onSelectSlug: (slug: string) => void
+  onBatchDelete?: (slugs: string[]) => Promise<void>
+}): ReactElement {
+  const [search, setSearch] = useState('')
+  const [treeMode, setTreeMode] = useState<'type' | 'folder'>('type')
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
+  const [collapsedTypes, setCollapsedTypes] = useState<Set<string>>(new Set())
+  const [selectMode, setSelectMode] = useState(false)
+  const [checked, setChecked] = useState<Set<string>>(new Set())
+  const [deleting, setDeleting] = useState(false)
+
+  const filteredNodes = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return props.nodes
+    return props.nodes.filter(n => n.title.toLowerCase().includes(q) || n.slug.toLowerCase().includes(q) || n.tags.some(t => t.toLowerCase().includes(q)))
+  }, [props.nodes, search])
+
+  const toggleCheck = (slug: string) => {
+    setChecked(prev => {
+      const next = new Set(prev)
+      if (next.has(slug)) next.delete(slug)
+      else next.add(slug)
+      return next
+    })
+  }
+
+  const runBatchDelete = async () => {
+    if (!props.onBatchDelete || checked.size === 0 || deleting) return
+    if (!window.confirm(`确定要批量删除选中的 ${checked.size} 篇 Wiki 页面吗？删除后会自动清理其余页面指向它们的死链。`)) return
+    setDeleting(true)
+    try {
+      await props.onBatchDelete([...checked])
+      setChecked(new Set())
+      setSelectMode(false)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 4px' }}>
+      <input
+        type="search"
+        value={search}
+        onChange={e => setSearch(e.target.value)}
+        placeholder="过滤实体 / 概念 / #标签…"
+        style={{ width: '100%', height: 28, borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', padding: '0 8px', fontSize: 12 }}
+      />
+      <div style={{ display: 'flex', gap: 4 }}>
+        <button
+          type="button"
+          onClick={() => setTreeMode('type')}
+          style={{
+            flex: 1, padding: '3px 6px', borderRadius: 5, fontSize: 11.5, cursor: 'pointer',
+            border: '1px solid var(--border, #cbd5e1)',
+            background: treeMode === 'type' ? 'rgba(79,70,229,0.12)' : 'transparent',
+            fontWeight: treeMode === 'type' ? 600 : 400,
+          }}
+        >按类型</button>
+        <button
+          type="button"
+          onClick={() => setTreeMode('folder')}
+          style={{
+            flex: 1, padding: '3px 6px', borderRadius: 5, fontSize: 11.5, cursor: 'pointer',
+            border: '1px solid var(--border, #cbd5e1)',
+            background: treeMode === 'folder' ? 'rgba(79,70,229,0.12)' : 'transparent',
+            fontWeight: treeMode === 'folder' ? 600 : 400,
+          }}
+        >多级目录</button>
+        {props.onBatchDelete && (
+          <button
+            type="button"
+            onClick={() => { setSelectMode(v => !v); setChecked(new Set()) }}
+            title="批量选择删除"
+            style={{
+              padding: '3px 7px', borderRadius: 5, fontSize: 11.5, cursor: 'pointer',
+              border: '1px solid var(--border, #cbd5e1)',
+              background: selectMode ? 'rgba(239,68,68,0.12)' : 'transparent',
+              color: selectMode ? '#dc2626' : 'inherit',
+            }}
+          >{selectMode ? '取消' : '多选'}</button>
+        )}
+      </div>
+      {selectMode && (
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center', fontSize: 11.5, padding: '4px 6px', borderRadius: 6, background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)' }}>
+          <button
+            type="button"
+            onClick={() => setChecked(checked.size === filteredNodes.length ? new Set() : new Set(filteredNodes.map(n => n.slug)))}
+            style={{ padding: '2px 6px', borderRadius: 4, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 11, cursor: 'pointer' }}
+          >{checked.size === filteredNodes.length && filteredNodes.length > 0 ? '全不选' : '全选'}</button>
+          <span style={{ flex: 1, opacity: 0.8 }}>已选 {checked.size}</span>
+          <button
+            type="button"
+            disabled={checked.size === 0 || deleting}
+            onClick={() => { void runBatchDelete() }}
+            style={{ padding: '2px 8px', borderRadius: 4, border: 0, background: checked.size > 0 ? '#dc2626' : '#94a3b8', color: '#fff', fontSize: 11, fontWeight: 600, cursor: checked.size > 0 ? 'pointer' : 'default' }}
+          >{deleting ? '删除中…' : '删除'}</button>
+        </div>
+      )}
+      {filteredNodes.length === 0 ? (
+        <div style={{ fontSize: 12, opacity: 0.65, lineHeight: 1.6, padding: '4px 2px' }}>
+          {props.nodes.length === 0 ? '暂无 Wiki 页，点击右侧「+ 编译 Wiki 入队」即可生成。' : '没有匹配的 Wiki 页面。'}
+        </div>
+      ) : treeMode === 'folder' ? (() => {
+        const root = buildFolderTree(filteredNodes)
+        const renderDir = (dir: FolderTreeNode, depth: number): ReactElement => {
+          const isCollapsed = collapsedDirs.has(dir.path)
+          const childDirs = [...dir.children.values()].sort((a, b) => a.name.localeCompare(b.name))
+          return (
+            <div key={dir.path || 'root'} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {dir.path && (
+                <button
+                  type="button"
+                  onClick={() => setCollapsedDirs(prev => {
+                    const next = new Set(prev)
+                    if (next.has(dir.path)) next.delete(dir.path)
+                    else next.add(dir.path)
+                    return next
+                  })}
+                  style={{
+                    textAlign: 'left', padding: '3px 4px', paddingLeft: depth * 12 + 4, border: 0, background: 'transparent',
+                    cursor: 'pointer', fontSize: 11.5, fontWeight: 700, opacity: 0.8, display: 'flex', alignItems: 'center', gap: 4,
+                  }}
+                >
+                  <span>{isCollapsed ? '▸' : '▾'}</span>
+                  <span>📁 {dir.name}</span>
+                </button>
+              )}
+              {!isCollapsed && (
+                <>
+                  {childDirs.map(child => renderDir(child, dir.path ? depth + 1 : depth))}
+                  {dir.pages.map(n => (
+                    <button
+                      key={n.slug}
+                      type="button"
+                      onClick={() => selectMode ? toggleCheck(n.slug) : props.onSelectSlug(n.slug)}
+                      style={{
+                        textAlign: 'left', padding: '4px 8px', paddingLeft: (dir.path ? depth + 1 : depth) * 12 + 8,
+                        borderRadius: 6, border: 0, cursor: 'pointer', fontSize: 12,
+                        background: checked.has(n.slug) ? 'rgba(239,68,68,0.1)' : props.selectedSlug === n.slug ? 'rgba(79,70,229,0.12)' : 'transparent',
+                        fontWeight: props.selectedSlug === n.slug ? 600 : 400,
+                        display: 'flex', alignItems: 'center', gap: 6,
+                      }}
+                    >
+                      {selectMode
+                        ? <input type="checkbox" readOnly checked={checked.has(n.slug)} style={{ margin: 0, flexShrink: 0 }} />
+                        : <span style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: n.status === 'done' ? '#10b981' : n.status === 'partial' ? '#f59e0b' : '#ef4444' }} />}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{n.title || n.slug}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          )
+        }
+        return renderDir(root, 0)
+      })() : (
+        PAGE_TYPE_GROUPS.map(g => {
+          const list = filteredNodes.filter(n => normalizePageType(n) === g.key)
+          if (list.length === 0 && g.key === 'other') return null
+          const isCollapsed = collapsedTypes.has(g.key)
+          return (
+            <div key={g.key} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <button
+                type="button"
+                onClick={() => setCollapsedTypes(prev => {
+                  const next = new Set(prev)
+                  if (next.has(g.key)) next.delete(g.key)
+                  else next.add(g.key)
+                  return next
+                })}
+                style={{
+                  fontSize: 11.5, fontWeight: 700, opacity: list.length === 0 ? 0.45 : 0.85,
+                  padding: '4px 6px', border: 0, background: 'transparent', cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderRadius: 5,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span style={{ fontSize: 10, width: 10 }}>{isCollapsed ? '▸' : '▾'}</span>
+                  <span>{g.icon} {g.label}</span>
+                </span>
+                <span style={{ fontSize: 11, opacity: 0.7 }}>{list.length}</span>
+              </button>
+              {!isCollapsed && list.map(n => (
+                <button
+                  key={n.slug}
+                  type="button"
+                  onClick={() => selectMode ? toggleCheck(n.slug) : props.onSelectSlug(n.slug)}
+                  style={{
+                    textAlign: 'left', padding: '5px 8px 5px 20px', borderRadius: 6, border: 0, cursor: 'pointer', fontSize: 12,
+                    background: checked.has(n.slug) ? 'rgba(239,68,68,0.1)' : props.selectedSlug === n.slug ? 'rgba(79,70,229,0.12)' : 'transparent',
+                    fontWeight: props.selectedSlug === n.slug ? 600 : 400,
+                    display: 'flex', alignItems: 'center', gap: 6,
+                  }}
+                >
+                  {selectMode
+                    ? <input type="checkbox" readOnly checked={checked.has(n.slug)} style={{ margin: 0, flexShrink: 0 }} />
+                    : <span style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: n.status === 'done' ? '#10b981' : n.status === 'partial' ? '#f59e0b' : '#ef4444' }} />}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{n.title || n.slug}</span>
+                </button>
+              ))}
+            </div>
+          )
+        })
+      )}
+    </div>
+  )
 }
 
 async function wikiFetchJson<T>(apiBase: string, path: string, init?: { method?: string; body?: unknown }): Promise<T> {
@@ -120,6 +338,195 @@ async function wikiFetchJson<T>(apiBase: string, path: string, init?: { method?:
     throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
   }
   return data as T
+}
+
+const TYPE_BADGE_STYLES: Readonly<Record<string, { icon: string; label: string; bg: string; fg: string }>> = {
+  overview: { icon: '🗂️', label: 'OVERVIEW', bg: 'rgba(245,158,11,0.14)', fg: '#b45309' },
+  entity: { icon: '🧩', label: 'ENTITY', bg: 'rgba(14,165,233,0.14)', fg: '#0369a1' },
+  concept: { icon: '💡', label: 'CONCEPT', bg: 'rgba(16,185,129,0.14)', fg: '#047857' },
+  source: { icon: '📖', label: 'SOURCE', bg: 'rgba(249,115,22,0.14)', fg: '#c2410c' },
+  synthesis: { icon: '🔗', label: 'SYNTHESIS', bg: 'rgba(99,102,241,0.14)', fg: '#4338ca' },
+  query: { icon: '💬', label: 'QUERY', bg: 'rgba(139,92,246,0.14)', fg: '#6d28d9' },
+  other: { icon: '📄', label: 'NOTE', bg: 'rgba(100,116,139,0.14)', fg: '#475569' },
+}
+
+interface ParsedWikiDoc {
+  title: string
+  type: string
+  created: string
+  updated: string
+  summary: string
+  category: string
+  tags: string[]
+  sources: string[]
+  related: string[]
+  body: string
+}
+
+function parseWikiDocFrontmatter(raw: string): ParsedWikiDoc {
+  const text = String(raw ?? '').replace(/\r\n/g, '\n')
+  const fmMatch = /^---\n([\s\S]*?)\n---\n?/.exec(text)
+  const fm = fmMatch?.[1] ?? ''
+  const body = fmMatch ? text.slice(fmMatch[0].length).trimStart() : text
+
+  const scalar = (key: string): string => {
+    const m = new RegExp(`^${key}:\\s*["']?(.+?)["']?\\s*$`, 'im').exec(fm)
+    return m?.[1]?.trim() ?? ''
+  }
+  const listField = (key: string): string[] => {
+    const out: string[] = []
+    const block = new RegExp(`^${key}:\\s*\\n((?:\\s+-\\s+.+\\n?)*)`, 'im').exec(fm)
+    if (block?.[1]) {
+      for (const line of block[1].split('\n')) {
+        const item = /^\s+-\s+["']?(.+?)["']?\s*$/.exec(line)
+        if (item?.[1]) out.push(item[1].trim())
+      }
+      return out
+    }
+    const inline = new RegExp(`^${key}:\\s*\\[([^\\]]*)\\]`, 'im').exec(fm)
+    if (inline?.[1]) {
+      for (const part of inline[1].split(',')) {
+        const clean = part.trim().replace(/^["']|["']$/g, '')
+        if (clean) out.push(clean)
+      }
+    }
+    return out
+  }
+
+  return {
+    title: scalar('title'),
+    type: (scalar('type') || '').toLowerCase(),
+    created: scalar('created'),
+    updated: scalar('updated'),
+    summary: scalar('summary'),
+    category: scalar('category') || scalar('folder') || scalar('path'),
+    tags: listField('tags'),
+    sources: listField('sources'),
+    related: [...new Set([...listField('related'), ...listField('links')])],
+    body,
+  }
+}
+
+function renderInlineMarkdown(text: string, onOpenSlug: (slug: string) => void): Array<ReactElement | string> {
+  const nodes: Array<ReactElement | string> = []
+  const tokenRe = /(\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]|\*\*([^*]+?)\*\*|`([^`]+?)`|\[c:([^\]]+?)\])/g
+  let last = 0
+  let key = 0
+  for (const match of text.matchAll(tokenRe)) {
+    const idx = match.index ?? 0
+    if (idx > last) nodes.push(text.slice(last, idx))
+    if (match[2]) {
+      const slug = match[2].trim()
+      const label = (match[3] ?? slug).trim()
+      nodes.push(
+        <button
+          key={`wl-${key++}`}
+          type="button"
+          onClick={() => onOpenSlug(slug)}
+          style={{
+            display: 'inline', padding: '0 5px', margin: '0 1px', borderRadius: 4,
+            border: '1px solid rgba(79,70,229,0.25)', background: 'rgba(79,70,229,0.08)',
+            color: '#4338ca', fontSize: '0.92em', cursor: 'pointer', fontWeight: 500,
+          }}
+        >{label} ↗</button>,
+      )
+    } else if (match[4]) {
+      nodes.push(<strong key={`b-${key++}`}>{match[4]}</strong>)
+    } else if (match[5]) {
+      nodes.push(
+        <code key={`c-${key++}`} style={{ padding: '1px 5px', borderRadius: 4, background: 'rgba(148,163,184,0.16)', fontSize: '0.9em' }}>
+          {match[5]}
+        </code>,
+      )
+    } else if (match[6]) {
+      nodes.push(
+        <span key={`cit-${key++}`} title={`溯源片段 ${match[6]}`} style={{ padding: '0 4px', marginLeft: 3, borderRadius: 4, background: 'rgba(148,163,184,0.18)', fontSize: 11, opacity: 0.75 }}>
+          c:{match[6].slice(0, 12)}
+        </span>,
+      )
+    }
+    last = idx + match[0].length
+  }
+  if (last < text.length) nodes.push(text.slice(last))
+  return nodes
+}
+
+function renderWikiMarkdownBody(body: string, onOpenSlug: (slug: string) => void): ReactElement[] {
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  const blocks: ReactElement[] = []
+  let i = 0
+  let key = 0
+  while (i < lines.length) {
+    const line = lines[i] ?? ''
+    if (!line.trim()) { i += 1; continue }
+    if (line.trim().startsWith('```')) {
+      const codeLines: string[] = []
+      i += 1
+      while (i < lines.length && !(lines[i] ?? '').trim().startsWith('```')) {
+        codeLines.push(lines[i] ?? '')
+        i += 1
+      }
+      i += 1
+      blocks.push(
+        <pre key={`code-${key++}`} style={{ margin: '10px 0', padding: 12, borderRadius: 8, background: 'rgba(15,23,42,0.05)', overflowX: 'auto', fontSize: 12.5, lineHeight: 1.55 }}>
+          <code>{codeLines.join('\n')}</code>
+        </pre>,
+      )
+      continue
+    }
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(line.trim())
+    if (hMatch) {
+      const level = hMatch[1]!.length
+      const content = renderInlineMarkdown(hMatch[2]!, onOpenSlug)
+      const sizes = [24, 19, 16, 14]
+      blocks.push(
+        <div key={`h-${key++}`} style={{ fontSize: sizes[level - 1] ?? 15, fontWeight: 700, margin: level === 1 ? '4px 0 10px' : '18px 0 8px', lineHeight: 1.35 }}>
+          {content}
+        </div>,
+      )
+      i += 1
+      continue
+    }
+    if (line.trim().startsWith('>')) {
+      const qLines: string[] = []
+      while (i < lines.length && (lines[i] ?? '').trim().startsWith('>')) {
+        qLines.push((lines[i] ?? '').trim().replace(/^>\s?/, ''))
+        i += 1
+      }
+      blocks.push(
+        <blockquote key={`q-${key++}`} style={{ margin: '10px 0', padding: '8px 12px', borderLeft: '3px solid #6366f1', background: 'rgba(99,102,241,0.05)', borderRadius: '0 6px 6px 0', fontSize: 13.5, lineHeight: 1.7 }}>
+          {renderInlineMarkdown(qLines.join(' '), onOpenSlug)}
+        </blockquote>,
+      )
+      continue
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = []
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i] ?? '')) {
+        items.push((lines[i] ?? '').replace(/^\s*[-*]\s+/, ''))
+        i += 1
+      }
+      blocks.push(
+        <ul key={`ul-${key++}`} style={{ margin: '6px 0 10px', paddingLeft: 20, lineHeight: 1.75, fontSize: 14 }}>
+          {items.map((it, idx) => <li key={idx} style={{ marginBottom: 4 }}>{renderInlineMarkdown(it, onOpenSlug)}</li>)}
+        </ul>,
+      )
+      continue
+    }
+    const paraLines: string[] = []
+    while (i < lines.length) {
+      const cur = lines[i] ?? ''
+      if (!cur.trim() || cur.trim().startsWith('#') || cur.trim().startsWith('```') || cur.trim().startsWith('>') || /^\s*[-*]\s+/.test(cur)) break
+      paraLines.push(cur)
+      i += 1
+    }
+    blocks.push(
+      <p key={`p-${key++}`} style={{ margin: '6px 0 10px', fontSize: 14, lineHeight: 1.8 }}>
+        {renderInlineMarkdown(paraLines.join(' '), onOpenSlug)}
+      </p>,
+    )
+  }
+  return blocks
 }
 
 function normalizePageType(node: WikiGraphNodeItem): string {
@@ -194,6 +601,9 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
   const [graph, setGraph] = useState<WikiGraphData>({ nodes: [], edges: [], orphans: [], communities: [], surprisingConnections: [], knowledgeGaps: [] })
   const [selectedSlug, setSelectedSlug] = useState<string>('')
   const [pageContent, setPageContent] = useState<string>('')
+  const [graphDrawerOpen, setGraphDrawerOpen] = useState(false)
+  const [savingPage, setSavingPage] = useState(false)
+  const [showMoreMeta, setShowMoreMeta] = useState(false)
   const [queue, setQueue] = useState<WikiQueueState>({ stats: { pending: 0, running: 0, done: 0, failed: 0, cancelled: 0, paused: false }, items: [] })
   const [lintReport, setLintReport] = useState<{ summary: string; totalPages: number; findings: LintFinding[] } | null>(null)
   const [lintFixing, setLintFixing] = useState(false)
@@ -202,8 +612,14 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
   const [availableModels, setAvailableModels] = useState<Array<{ provider: string; model: string }>>([])
   const [featureRoutes, setFeatureRoutes] = useState<Record<string, { provider: string; model: string }>>({})
   const [savingRoute, setSavingRoute] = useState(false)
-  const [treeMode, setTreeMode] = useState<'folder' | 'type'>('folder')
+  const [treeMode, setTreeMode] = useState<'folder' | 'type'>('type')
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
+  const [collapsedTypes, setCollapsedTypes] = useState<Set<string>>(new Set())
+  const [graphHideOrphans, setGraphHideOrphans] = useState(true)
+  const [graphMaxNodes, setGraphMaxNodes] = useState<number>(60)
+  const [graphTypeFilter, setGraphTypeFilter] = useState<string>('all')
+  const [graphViewMode, setGraphViewMode] = useState<'auto' | 'community' | 'nodes'>('auto')
+  const [activeCommunityId, setActiveCommunityId] = useState<number | null>(null)
   const [buildMode, setBuildMode] = useState<'cot' | 'section'>('cot')
   const [colorBy, setColorBy] = useState<'community' | 'type'>('community')
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null)
@@ -226,6 +642,7 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
         wikiFetchJson<{ featureRoutes?: Record<string, { provider: string; model: string }> }>(props.apiBase, 'rules-settings').catch(() => ({ featureRoutes: {} })),
       ])
       setGraph(g)
+      props.onNodesLoaded?.(g.nodes)
       setQueue(q)
       setOvHealth(ov)
       setModels(m.features ?? [])
@@ -234,6 +651,7 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
       if (!selectedSlug && g.nodes.length > 0) {
         const first = g.nodes[0]!.slug
         setSelectedSlug(first)
+        props.onSelectSlug?.(first)
         const p = await wikiFetchJson<{ page?: { contentMd?: string } }>(props.apiBase, `wiki/pages/${encodeURIComponent(first)}`).catch(() => ({ page: undefined }))
         setPageContent(p.page?.contentMd ?? '')
       }
@@ -244,7 +662,7 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
     }
   }, [props.apiBase, selectedSlug])
 
-  useEffect(() => { void loadAll() }, [loadAll])
+  useEffect(() => { void loadAll() }, [loadAll, props.reloadToken])
 
   // 当队列中有运行中或排队中的任务时，每 2 秒自动静默刷新进度与图谱，无需手动点刷新
   useEffect(() => {
@@ -259,16 +677,44 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
     return () => window.clearInterval(timer)
   }, [props.apiBase, queue.stats.pending, queue.stats.running])
 
-  const openPage = useCallback(async (slug: string) => {
+  const openPage = useCallback(async (slug: string, options?: { stayInGraph?: boolean }) => {
     setSelectedSlug(slug)
-    setTab('doc')
+    props.onSelectSlug?.(slug)
+    if (options?.stayInGraph) {
+      setGraphDrawerOpen(true)
+    } else {
+      setTab('doc')
+    }
     try {
       const res = await wikiFetchJson<{ page?: { contentMd?: string } }>(props.apiBase, `wiki/pages/${encodeURIComponent(slug)}`)
       setPageContent(res.page?.contentMd ?? '')
     } catch (error) {
       setNotice(`读取页面失败：${error instanceof Error ? error.message : String(error)}`)
     }
-  }, [props.apiBase])
+  }, [props.apiBase, props.onSelectSlug])
+
+  useEffect(() => {
+    if (props.selectedSlug && props.selectedSlug !== selectedSlug) {
+      void openPage(props.selectedSlug)
+    }
+  }, [openPage, props.selectedSlug, selectedSlug])
+
+  const saveCurrentPage = useCallback(async () => {
+    if (!selectedSlug || savingPage) return
+    setSavingPage(true)
+    try {
+      await wikiFetchJson(props.apiBase, `wiki/pages/${encodeURIComponent(selectedSlug)}`, {
+        method: 'PUT',
+        body: { contentMd: pageContent },
+      })
+      setNotice(`已保存页面「${selectedSlug}」并写入版本历史`)
+      await loadAll()
+    } catch (error) {
+      setNotice(`保存失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setSavingPage(false)
+    }
+  }, [loadAll, pageContent, props.apiBase, savingPage, selectedSlug])
 
   const triggerBuild = useCallback(async () => {
     const targetKb = buildBaseId || props.bases[0]?.id
@@ -360,7 +806,63 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
     }
   }, [loadAll, props.apiBase])
 
-  const positions = useMemo(() => computeSimpleLayout(graph.nodes, graph.edges, 720, 380), [graph.edges, graph.nodes])
+  const isCommunityOverview = activeCommunityId === null
+    && (graph.communities?.length ?? 0) >= 2
+    && (graphViewMode === 'community' || (graphViewMode === 'auto' && graph.nodes.length > 80))
+
+  const visibleGraph = useMemo(() => {
+    let nodes = graph.nodes
+    if (activeCommunityId !== null) {
+      nodes = nodes.filter(n => (n.community ?? 0) === activeCommunityId)
+    }
+    if (graphTypeFilter !== 'all') {
+      nodes = nodes.filter(n => normalizePageType(n) === graphTypeFilter)
+    }
+    if (graphHideOrphans && activeCommunityId === null) {
+      const connected = nodes.filter(n => !n.orphan && n.degree > 0)
+      if (connected.length > 0) nodes = connected
+    }
+    if (graphMaxNodes > 0 && nodes.length > graphMaxNodes) {
+      nodes = [...nodes]
+        .sort((a, b) => (b.degree - a.degree) || (a.slug === selectedSlug ? -1 : b.slug === selectedSlug ? 1 : 0))
+        .slice(0, graphMaxNodes)
+    }
+    const slugSet = new Set(nodes.map(n => n.slug))
+    const edges = graph.edges.filter(e => slugSet.has(e.source) && slugSet.has(e.target))
+    return { nodes, edges }
+  }, [activeCommunityId, graph.edges, graph.nodes, graphHideOrphans, graphMaxNodes, graphTypeFilter, selectedSlug])
+
+  const communitySuperGraph = useMemo(() => {
+    const communities = graph.communities ?? []
+    const nodeToComm = new Map<string, number>()
+    for (const n of graph.nodes) nodeToComm.set(n.slug, n.community ?? 0)
+    const pairWeight = new Map<string, { a: number; b: number; count: number }>()
+    for (const e of graph.edges) {
+      const ca = nodeToComm.get(e.source)
+      const cb = nodeToComm.get(e.target)
+      if (ca === undefined || cb === undefined || ca === cb) continue
+      const key = ca < cb ? `${ca}:${cb}` : `${cb}:${ca}`
+      const cur = pairWeight.get(key) ?? { a: Math.min(ca, cb), b: Math.max(ca, cb), count: 0 }
+      cur.count += 1
+      pairWeight.set(key, cur)
+    }
+    const cx = 480
+    const cy = 260
+    const radius = Math.min(200, 110 + communities.length * 8)
+    const commPos = new Map<number, { x: number; y: number }>()
+    communities.forEach((c, idx) => {
+      const angle = (2 * Math.PI * idx) / Math.max(1, communities.length)
+      commPos.set(c.id, { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius * 0.78 })
+    })
+    return { communities, edges: [...pairWeight.values()], positions: commPos }
+  }, [graph.communities, graph.edges, graph.nodes])
+
+  const positions = useMemo(() => computeSimpleLayout(visibleGraph.nodes, visibleGraph.edges, 960, 520), [visibleGraph.edges, visibleGraph.nodes])
+
+  const topLabelSlugs = useMemo(() => {
+    const sorted = [...visibleGraph.nodes].sort((a, b) => b.degree - a.degree)
+    return new Set(sorted.slice(0, 14).map(n => n.slug))
+  }, [visibleGraph.nodes])
 
   const hoveredNeighbors = useMemo(() => {
     const set = new Set<string>()
@@ -430,8 +932,9 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
         </div>
       )}
 
-      {/* 主体：左侧知识层级树 + 右侧多模式工作区 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      {/* 主体：当 externalSidebar 为 true 时 100% 全宽展示，不再渲染第二根侧边栏 */}
+      <div style={{ display: 'grid', gridTemplateColumns: props.externalSidebar ? '1fr' : '220px 1fr', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        {!props.externalSidebar && (
         <aside style={{ borderRight: '1px solid var(--border, #e2e8f0)', padding: 10, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
           <input
             type="search"
@@ -522,17 +1025,37 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
           })() : (
             PAGE_TYPE_GROUPS.map(g => {
               const list = filteredNodes.filter(n => normalizePageType(n) === g.key)
-              if (list.length === 0) return null
+              if (list.length === 0 && g.key === 'other') return null
+              const isCollapsed = collapsedTypes.has(g.key)
               return (
-                <div key={g.key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, opacity: 0.75, padding: '2px 4px' }}>{g.icon} {g.label} ({list.length})</div>
-                  {list.map(n => (
+                <div key={g.key} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedTypes(prev => {
+                      const next = new Set(prev)
+                      if (next.has(g.key)) next.delete(g.key)
+                      else next.add(g.key)
+                      return next
+                    })}
+                    style={{
+                      fontSize: 11.5, fontWeight: 700, opacity: list.length === 0 ? 0.45 : 0.85,
+                      padding: '4px 6px', border: 0, background: 'transparent', cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderRadius: 5,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span style={{ fontSize: 10, width: 10 }}>{isCollapsed ? '▸' : '▾'}</span>
+                      <span>{g.icon} {g.label}</span>
+                    </span>
+                    <span style={{ fontSize: 11, opacity: 0.7 }}>{list.length}</span>
+                  </button>
+                  {!isCollapsed && list.map(n => (
                     <button
                       key={n.slug}
                       type="button"
                       onClick={() => { void openPage(n.slug) }}
                       style={{
-                        textAlign: 'left', padding: '5px 8px', borderRadius: 6, border: 0, cursor: 'pointer', fontSize: 12,
+                        textAlign: 'left', padding: '5px 8px 5px 20px', borderRadius: 6, border: 0, cursor: 'pointer', fontSize: 12,
                         background: selectedSlug === n.slug ? 'rgba(79,70,229,0.12)' : 'transparent',
                         fontWeight: selectedSlug === n.slug ? 600 : 400,
                         display: 'flex', alignItems: 'center', gap: 6,
@@ -547,16 +1070,60 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
             })
           )}
         </aside>
+        )}
 
         <main style={{ padding: 14, overflowY: 'auto', minHeight: 0 }}>
           {tab === 'graph' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCommunityId(null)
+                    setGraphViewMode(isCommunityOverview ? 'nodes' : 'community')
+                  }}
+                  style={{
+                    padding: '4px 9px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
+                    border: '1px solid var(--border, #cbd5e1)',
+                    background: isCommunityOverview ? 'rgba(79,70,229,0.12)' : 'transparent',
+                    fontWeight: isCommunityOverview ? 600 : 400,
+                  }}
+                >视图：{isCommunityOverview ? '社区超节点' : '展开节点'}</button>
+                {activeCommunityId !== null && (
+                  <button
+                    type="button"
+                    onClick={() => { setActiveCommunityId(null); setGraphViewMode('community') }}
+                    style={{ padding: '4px 9px', borderRadius: 6, border: 0, background: '#4f46e5', color: '#fff', fontSize: 12, cursor: 'pointer' }}
+                  >← 返回社区总览（当前：社区 #{activeCommunityId}）</button>
+                )}
                 <button type="button" onClick={() => setColorBy(c => c === 'community' ? 'type' : 'community')} style={{ padding: '4px 9px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>
                   着色：{colorBy === 'community' ? 'Louvain 社区' : '页面类型'}
                 </button>
-                <button type="button" onClick={() => setPan(p => ({ ...p, scale: Math.min(2.6, p.scale * 1.18) }))} style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>放大 +</button>
-                <button type="button" onClick={() => setPan(p => ({ ...p, scale: Math.max(0.45, p.scale * 0.85) }))} style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>缩小 -</button>
+                <select
+                  value={graphTypeFilter}
+                  onChange={e => setGraphTypeFilter(e.target.value)}
+                  style={{ height: 27, borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', fontSize: 12, padding: '0 6px' }}
+                >
+                  <option value="all">全部类型</option>
+                  {PAGE_TYPE_GROUPS.filter(g => g.key !== 'other').map(g => <option key={g.key} value={g.key}>{g.label}</option>)}
+                </select>
+                <select
+                  value={String(graphMaxNodes)}
+                  onChange={e => setGraphMaxNodes(Number(e.target.value))}
+                  style={{ height: 27, borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', fontSize: 12, padding: '0 6px' }}
+                >
+                  <option value="30">Top 30 节点</option>
+                  <option value="60">Top 60 节点</option>
+                  <option value="120">Top 120 节点</option>
+                  <option value="0">全部 ({graph.nodes.length})</option>
+                </select>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={graphHideOrphans} onChange={e => setGraphHideOrphans(e.target.checked)} />
+                  <span>隐藏孤立页</span>
+                </label>
+                <span style={{ fontSize: 11.5, opacity: 0.65 }}>当前显示 {visibleGraph.nodes.length}/{graph.nodes.length} 节点</span>
+                <button type="button" onClick={() => setPan(p => ({ ...p, scale: Math.min(2.8, p.scale * 1.18) }))} style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>放大 +</button>
+                <button type="button" onClick={() => setPan(p => ({ ...p, scale: Math.max(0.4, p.scale * 0.85) }))} style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>缩小 -</button>
                 <button type="button" onClick={() => setPan({ x: 0, y: 0, scale: 1 })} style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>重置</button>
                 {highlightSlugs.size > 0 && (
                   <button type="button" onClick={() => setHighlightSlugs(new Set())} style={{ padding: '4px 8px', borderRadius: 6, border: 0, background: '#4f46e5', color: '#fff', fontSize: 12, cursor: 'pointer' }}>清除高亮</button>
@@ -568,74 +1135,216 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
                 )}
               </div>
 
-              {graph.nodes.length === 0 ? (
+              {visibleGraph.nodes.length === 0 ? (
                 <div style={{ padding: 36, textAlign: 'center', border: '1px dashed var(--border, #cbd5e1)', borderRadius: 10, opacity: 0.75 }}>
-                  暂无关系图节点。请先选择一个知识库并点击右上角「+ 编译 Wiki 入队」，系统会自动抽取实体、概念、4-信号关系边与 Louvain 社区。
+                  暂无可展示的关系图节点。可取消勾选「隐藏孤立页」或点击右上角「+ 编译 Wiki 入队」。
                 </div>
               ) : (
-                <div style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 10, overflow: 'hidden' }}>
-                  <svg
-                    viewBox="0 0 720 380"
-                    style={{ width: '100%', height: 380, display: 'block', cursor: 'grab' }}
-                    onWheel={e => {
-                      e.preventDefault()
-                      setPan(p => ({ ...p, scale: Math.max(0.45, Math.min(2.6, p.scale * (e.deltaY < 0 ? 1.12 : 0.89))) }))
-                    }}
-                    onMouseDown={e => {
-                      if ((e.target as Element).closest('[data-node]')) return
-                      dragRef.current = { active: true, sx: e.clientX - pan.x, sy: e.clientY - pan.y }
-                    }}
-                    onMouseMove={e => {
-                      if (!dragRef.current.active) return
-                      setPan(p => ({ ...p, x: e.clientX - dragRef.current.sx, y: e.clientY - dragRef.current.sy }))
-                    }}
-                    onMouseUp={() => { dragRef.current.active = false }}
-                    onMouseLeave={() => { dragRef.current.active = false }}
-                  >
-                    <g transform={`translate(${pan.x} ${pan.y}) scale(${pan.scale})`}>
-                      {graph.edges.map((edge, i) => {
-                        const a = positions.get(edge.source)
-                        const b = positions.get(edge.target)
-                        if (!a || !b) return null
-                        const hi = (hoveredSlug !== null && hoveredNeighbors.has(edge.source) && hoveredNeighbors.has(edge.target))
-                          || (highlightSlugs.size > 0 && highlightSlugs.has(edge.source) && highlightSlugs.has(edge.target))
-                        const dim = (hoveredSlug !== null || highlightSlugs.size > 0) && !hi
-                        const w = Number(edge.weight ?? 1)
+                <div style={{ display: 'grid', gridTemplateColumns: graphDrawerOpen && selectedNode ? 'minmax(0, 1fr) 390px' : '1fr', gap: 12, alignItems: 'stretch' }}>
+                  <div style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 10, overflow: 'hidden', position: 'relative' }}>
+                    <svg
+                      viewBox="0 0 960 520"
+                      style={{ width: '100%', height: 500, display: 'block', cursor: 'grab' }}
+                      onWheel={e => {
+                        e.preventDefault()
+                        setPan(p => ({ ...p, scale: Math.max(0.4, Math.min(2.8, p.scale * (e.deltaY < 0 ? 1.12 : 0.89))) }))
+                      }}
+                      onMouseDown={e => {
+                        if ((e.target as Element).closest('[data-node]')) return
+                        dragRef.current = { active: true, sx: e.clientX - pan.x, sy: e.clientY - pan.y }
+                      }}
+                      onMouseMove={e => {
+                        if (!dragRef.current.active) return
+                        setPan(p => ({ ...p, x: e.clientX - dragRef.current.sx, y: e.clientY - dragRef.current.sy }))
+                      }}
+                      onMouseUp={() => { dragRef.current.active = false }}
+                      onMouseLeave={() => { dragRef.current.active = false }}
+                    >
+                      <g transform={`translate(${pan.x} ${pan.y}) scale(${pan.scale})`}>
+                        {isCommunityOverview ? (
+                          <>
+                            {communitySuperGraph.edges.map((e, idx) => {
+                              const pa = communitySuperGraph.positions.get(e.a)
+                              const pb = communitySuperGraph.positions.get(e.b)
+                              if (!pa || !pb) return null
+                              return (
+                                <line
+                                  key={`ce-${idx}`}
+                                  x1={pa.x} y1={pa.y} x2={pb.x} y2={pb.y}
+                                  stroke="#94a3b8"
+                                  strokeWidth={Math.min(4, 0.8 + Math.sqrt(e.count) * 0.7)}
+                                  opacity={0.45}
+                                />
+                              )
+                            })}
+                            {communitySuperGraph.communities.map(c => {
+                              const pos = communitySuperGraph.positions.get(c.id)
+                              if (!pos) return null
+                              const r = Math.min(34, 15 + Math.sqrt(c.nodeCount) * 3.5)
+                              const fill = PALETTE[c.id % PALETTE.length]
+                              return (
+                                <g
+                                  key={`comm-${c.id}`}
+                                  data-node={`comm-${c.id}`}
+                                  style={{ cursor: 'pointer' }}
+                                  onClick={() => { setActiveCommunityId(c.id); setGraphViewMode('nodes'); setPan({ x: 0, y: 0, scale: 1 }) }}
+                                >
+                                  <circle cx={pos.x} cy={pos.y} r={r} fill={fill} fillOpacity={0.85} stroke="#fff" strokeWidth={2.5} />
+                                  <text x={pos.x} y={pos.y + 4} textAnchor="middle" fontSize={12} fontWeight={700} fill="#fff">{c.nodeCount}</text>
+                                  <text x={pos.x} y={pos.y + r + 14} textAnchor="middle" fontSize={11} fontWeight={600} fill="currentColor">
+                                    #{c.id} {(c.topNodes[0] ?? '社区').slice(0, 12)}
+                                  </text>
+                                </g>
+                              )
+                            })}
+                          </>
+                        ) : (() => {
+                          const focusSlug = hoveredSlug ?? (graphDrawerOpen && selectedSlug ? selectedSlug : null)
+                          const focusNeighbors = new Set<string>()
+                          if (focusSlug) {
+                            focusNeighbors.add(focusSlug)
+                            for (const e of visibleGraph.edges) {
+                              if (e.source === focusSlug) focusNeighbors.add(e.target)
+                              if (e.target === focusSlug) focusNeighbors.add(e.source)
+                            }
+                          }
+                          return (
+                            <>
+                              {visibleGraph.edges.map((edge, i) => {
+                                const a = positions.get(edge.source)
+                                const b = positions.get(edge.target)
+                                if (!a || !b) return null
+                                const hi = (focusSlug !== null && focusNeighbors.has(edge.source) && focusNeighbors.has(edge.target))
+                                  || (highlightSlugs.size > 0 && highlightSlugs.has(edge.source) && highlightSlugs.has(edge.target))
+                                const dim = (focusSlug !== null || highlightSlugs.size > 0) && !hi
+                                const w = Number(edge.weight ?? 1)
+                                return (
+                                  <line
+                                    key={`${edge.source}-${edge.target}-${i}`}
+                                    x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+                                    stroke={hi ? '#0f172a' : w >= 5 ? '#10b981' : '#94a3b8'}
+                                    strokeWidth={hi ? 2 : Math.min(1.5, 0.55 + w * 0.12)}
+                                    opacity={dim ? 0.08 : hi ? 0.85 : 0.42}
+                                  />
+                                )
+                              })}
+                              {visibleGraph.nodes.map(node => {
+                                const p = positions.get(node.slug)
+                                if (!p) return null
+                                const r = Math.min(8.5, 3.5 + Math.sqrt(node.degree || 0) * 1.35)
+                                const typeIdx = Math.max(0, PAGE_TYPE_GROUPS.findIndex(g => g.key === normalizePageType(node)))
+                                const fill = PALETTE[(colorBy === 'community' ? (node.community ?? 0) : typeIdx) % PALETTE.length]
+                                const hi = selectedSlug === node.slug || highlightSlugs.has(node.slug)
+                                const isFocusRelated = focusSlug !== null && focusNeighbors.has(node.slug)
+                                const dim = (focusSlug !== null && !isFocusRelated) || (highlightSlugs.size > 0 && !highlightSlugs.has(node.slug))
+                                const showLabel = visibleGraph.nodes.length <= 24
+                                  || pan.scale >= 1.35
+                                  || hi
+                                  || isFocusRelated
+                                  || topLabelSlugs.has(node.slug)
+                                return (
+                                  <g
+                                    key={node.slug}
+                                    data-node={node.slug}
+                                    opacity={dim ? 0.16 : 1}
+                                    style={{ cursor: 'pointer' }}
+                                    onClick={() => { void openPage(node.slug, { stayInGraph: true }) }}
+                                    onMouseEnter={() => setHoveredSlug(node.slug)}
+                                    onMouseLeave={() => setHoveredSlug(null)}
+                                  >
+                                    <circle cx={p.x} cy={p.y} r={hi ? r + 2 : r} fill={fill} stroke={hi ? '#0f172a' : '#fff'} strokeWidth={hi ? 2.2 : 1} />
+                                    {showLabel && (
+                                      <text x={p.x} y={p.y + r + 11} textAnchor="middle" fontSize={9.5} fontWeight={hi ? 700 : 400} fill="currentColor" opacity={isFocusRelated || hi ? 1 : 0.8}>
+                                        {(node.title || node.slug).slice(0, 14)}
+                                      </text>
+                                    )}
+                                  </g>
+                                )
+                              })}
+                            </>
+                          )
+                        })()}
+                      </g>
+                    </svg>
+                    {/* 左下角类型图例浮窗 */}
+                    <div style={{ position: 'absolute', left: 10, bottom: 10, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border, #e2e8f0)', background: 'var(--bg, rgba(255,255,255,0.92))', fontSize: 11, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <strong style={{ fontSize: 11, marginBottom: 2 }}>节点类型</strong>
+                      {PAGE_TYPE_GROUPS.filter(g => g.key !== 'other').map((g, idx) => {
+                        const count = graph.nodes.filter(n => normalizePageType(n) === g.key).length
                         return (
-                          <line
-                            key={`${edge.source}-${edge.target}-${i}`}
-                            x1={a.x} y1={a.y} x2={b.x} y2={b.y}
-                            stroke={hi ? '#4f46e5' : w >= 5 ? '#10b981' : '#94a3b8'}
-                            strokeWidth={hi ? 2.5 : Math.min(2.6, 0.9 + w * 0.22)}
-                            opacity={dim ? 0.14 : 0.72}
-                          />
-                        )
-                      })}
-                      {graph.nodes.map(node => {
-                        const p = positions.get(node.slug)
-                        if (!p) return null
-                        const r = Math.min(18, 7 + Math.sqrt(node.degree || 0) * 3.5)
-                        const typeIdx = Math.max(0, PAGE_TYPE_GROUPS.findIndex(g => g.key === normalizePageType(node)))
-                        const fill = PALETTE[(colorBy === 'community' ? (node.community ?? 0) : typeIdx) % PALETTE.length]
-                        const hi = selectedSlug === node.slug || highlightSlugs.has(node.slug)
-                        const dim = (hoveredSlug !== null && !hoveredNeighbors.has(node.slug)) || (highlightSlugs.size > 0 && !highlightSlugs.has(node.slug))
-                        return (
-                          <g
-                            key={node.slug}
-                            data-node={node.slug}
-                            opacity={dim ? 0.2 : 1}
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => { void openPage(node.slug) }}
-                            onMouseEnter={() => setHoveredSlug(node.slug)}
-                            onMouseLeave={() => setHoveredSlug(null)}
+                          <button
+                            key={g.key}
+                            type="button"
+                            onClick={() => setGraphTypeFilter(cur => cur === g.key ? 'all' : g.key)}
+                            style={{ display: 'flex', alignItems: 'center', gap: 6, border: 0, background: graphTypeFilter === g.key ? 'rgba(79,70,229,0.1)' : 'transparent', padding: '1px 4px', borderRadius: 4, cursor: 'pointer', fontSize: 11 }}
                           >
-                            <circle cx={p.x} cy={p.y} r={r} fill={fill} stroke={hi ? '#0f172a' : '#fff'} strokeWidth={hi ? 2.8 : 1.5} />
-                            <text x={p.x} y={p.y + r + 13} textAnchor="middle" fontSize={11} fill="currentColor">{(node.title || node.slug).slice(0, 14)}</text>
-                          </g>
+                            <span style={{ width: 8, height: 8, borderRadius: '50%', background: PALETTE[idx % PALETTE.length] }} />
+                            <span>{g.label}</span>
+                            <span style={{ marginLeft: 'auto', opacity: 0.65 }}>{count}</span>
+                          </button>
                         )
                       })}
-                    </g>
-                  </svg>
+                    </div>
+                  </div>
+
+                  {/* 点击图谱节点滑出的右侧详情抽屉（不跳离图谱） */}
+                  {graphDrawerOpen && selectedNode && (() => {
+                    const parsed = parseWikiDocFrontmatter(pageContent)
+                    const pageTypeKey = normalizePageType({ ...selectedNode, pageType: parsed.type || selectedNode.pageType || 'concept' })
+                    const badge = TYPE_BADGE_STYLES[pageTypeKey] ?? TYPE_BADGE_STYLES.concept!
+                    const tags = [...new Set([...parsed.tags, ...selectedNode.tags])]
+                    const relatedList = [...new Set([...parsed.related, ...selectedNode.outLinks])]
+                    const sourcesList = parsed.sources.length > 0 ? parsed.sources : (parsed.category ? [parsed.category] : [])
+                    const displayTitle = parsed.title || selectedNode.title || selectedNode.slug
+                    const displayDate = parsed.created || parsed.updated || ''
+                    return (
+                      <aside style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 10, background: 'var(--bg, #fff)', display: 'flex', flexDirection: 'column', maxHeight: 500, overflow: 'hidden' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid var(--border, #e2e8f0)' }}>
+                          <strong style={{ fontSize: 13, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayTitle}</strong>
+                          <button type="button" onClick={() => { void navigator.clipboard?.writeText(`[[${selectedNode.slug}]]`).catch(() => {}); setNotice(`已复制双链 [[${selectedNode.slug}]]`) }} style={{ padding: '2px 7px', borderRadius: 5, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 11.5, cursor: 'pointer' }}>🔗 链接</button>
+                          <button type="button" onClick={() => { setDocMode('split'); setTab('doc') }} style={{ padding: '2px 7px', borderRadius: 5, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 11.5, cursor: 'pointer' }}>✏️ 编辑</button>
+                          <button type="button" aria-label="关闭侧栏" onClick={() => setGraphDrawerOpen(false)} style={{ padding: '2px 7px', borderRadius: 5, border: 0, background: 'transparent', fontSize: 14, cursor: 'pointer', opacity: 0.7 }}>✕</button>
+                        </div>
+                        <div style={{ padding: 12, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                          <div style={{ padding: 12, borderRadius: 10, border: '1px solid var(--border, #e2e8f0)', background: 'var(--card-bg, rgba(248,250,252,0.7))', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span style={{ width: 28, height: 28, borderRadius: 8, background: badge.bg, color: badge.fg, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14 }}>{badge.icon}</span>
+                              <span style={{ padding: '2px 7px', borderRadius: 5, background: badge.bg, color: badge.fg, fontWeight: 700, fontSize: 10.5 }}>{badge.label}</span>
+                              {displayDate && <span style={{ fontSize: 11.5, opacity: 0.7 }}>📅 {displayDate}</span>}
+                            </div>
+                            {tags.length > 0 && (
+                              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                                {tags.map(t => <span key={t} style={{ padding: '1px 6px', borderRadius: 99, border: '1px solid var(--border, #cbd5e1)', fontSize: 11 }}>🏷️ {t}</span>)}
+                              </div>
+                            )}
+                            {sourcesList.length > 0 && (
+                              <div style={{ fontSize: 11.5 }}>
+                                <div style={{ opacity: 0.65, marginBottom: 4 }}>Sources ({sourcesList.length})</div>
+                                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                  {sourcesList.map((s, idx) => <span key={idx} style={{ padding: '2px 7px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'var(--bg, #fff)', fontSize: 11 }}>📄 {s}</span>)}
+                                </div>
+                              </div>
+                            )}
+                            {relatedList.length > 0 && (
+                              <div style={{ fontSize: 11.5 }}>
+                                <div style={{ opacity: 0.65, marginBottom: 4 }}>Related ({relatedList.length})</div>
+                                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                  {relatedList.map(rel => (
+                                    <button key={rel} type="button" onClick={() => { void openPage(rel, { stayInGraph: true }) }} style={{ padding: '2px 7px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'var(--bg, #fff)', fontSize: 11, cursor: 'pointer' }}>
+                                      {rel} ↗
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                          <div>
+                            {renderWikiMarkdownBody(parsed.body || pageContent, slug => { void openPage(slug, { stayInGraph: true }) })}
+                          </div>
+                        </div>
+                      </aside>
+                    )
+                  })()}
                 </div>
               )}
 
@@ -672,39 +1381,157 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
           {tab === 'doc' && (
             !selectedNode ? (
               <div style={{ padding: 28, textAlign: 'center', opacity: 0.7 }}>从左侧选择一篇 Wiki 页面即可阅读或分屏编辑。</div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <h2 style={{ margin: 0, fontSize: 18 }}>{selectedNode.title}</h2>
-                  <span style={{ fontSize: 11.5, padding: '2px 7px', borderRadius: 99, background: 'rgba(79,70,229,0.1)' }}>{selectedNode.pageType ?? 'concept'}</span>
-                  <span style={{ fontSize: 11.5, padding: '2px 7px', borderRadius: 99, background: 'rgba(16,185,129,0.12)' }}>{selectedNode.status}</span>
-                  <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-                    {([['preview', '阅读预览'], ['split', '分屏编辑'], ['edit', '源码']] as const).map(([m, lbl]) => (
-                      <button key={m} type="button" onClick={() => setDocMode(m)} style={{ padding: '3px 9px', borderRadius: 6, fontSize: 12, cursor: 'pointer', border: '1px solid var(--border, #cbd5e1)', background: docMode === m ? '#4f46e5' : 'transparent', color: docMode === m ? '#fff' : 'inherit' }}>{lbl}</button>
+            ) : (() => {
+              const parsed = parseWikiDocFrontmatter(pageContent)
+              const pageTypeKey = normalizePageType({ ...selectedNode, pageType: parsed.type || selectedNode.pageType || 'concept' })
+              const badge = TYPE_BADGE_STYLES[pageTypeKey] ?? TYPE_BADGE_STYLES.concept!
+              const tags = [...new Set([...parsed.tags, ...selectedNode.tags])]
+              const relatedList = [...new Set([...parsed.related, ...selectedNode.outLinks])]
+              const sourcesList = parsed.sources.length > 0 ? parsed.sources : (parsed.category ? [parsed.category] : [])
+              const displayTitle = parsed.title || selectedNode.title || selectedNode.slug
+              const displayDate = parsed.created || parsed.updated || (selectedNode as { updatedAt?: string }).updatedAt?.slice(0, 10) || ''
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 920 }}>
+                  {/* 顶部操作条 */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(`[[${selectedNode.slug}]]`).catch(() => {})
+                        setNotice(`已复制双链 [[${selectedNode.slug}]]`)
+                      }}
+                      style={{ padding: '4px 10px', borderRadius: 6, fontSize: 12, cursor: 'pointer', border: '1px solid var(--border, #cbd5e1)', background: 'transparent' }}
+                    >🔗 链接</button>
+                    {([['preview', '阅读预览'], ['split', '分屏编辑'], ['edit', '✏️ 编辑']] as const).map(([m, lbl]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setDocMode(m)}
+                        style={{
+                          padding: '4px 10px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
+                          border: '1px solid var(--border, #cbd5e1)',
+                          background: docMode === m ? '#4f46e5' : 'transparent',
+                          color: docMode === m ? '#fff' : 'inherit',
+                        }}
+                      >{lbl}</button>
                     ))}
-                  </div>
-                </div>
-                {selectedNode.summary && (
-                  <blockquote style={{ margin: 0, padding: '8px 12px', borderLeft: '3px solid #4f46e5', background: 'rgba(79,70,229,0.05)', fontSize: 12.5 }}>
-                    <strong>L0 摘要：</strong>{selectedNode.summary}
-                  </blockquote>
-                )}
-                {docMode === 'preview' ? (
-                  <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', lineHeight: 1.72, margin: 0, padding: 14, border: '1px solid var(--border, #e2e8f0)', borderRadius: 8 }}>{pageContent}</pre>
-                ) : (
-                  <div style={{ display: 'grid', gridTemplateColumns: docMode === 'split' ? '1fr 1fr' : '1fr', gap: 10 }}>
-                    <textarea
-                      value={pageContent}
-                      onChange={e => setPageContent(e.target.value)}
-                      style={{ width: '100%', minHeight: 380, padding: 12, borderRadius: 8, border: '1px solid var(--border, #cbd5e1)', fontFamily: 'monospace', fontSize: 12.5, lineHeight: 1.65 }}
-                    />
-                    {docMode === 'split' && (
-                      <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', lineHeight: 1.72, margin: 0, padding: 12, border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, maxHeight: 420, overflowY: 'auto' }}>{pageContent}</pre>
+                    {docMode !== 'preview' && (
+                      <button
+                        type="button"
+                        disabled={savingPage}
+                        onClick={() => { void saveCurrentPage() }}
+                        style={{ padding: '4px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer', border: 0, background: '#10b981', color: '#fff' }}
+                      >{savingPage ? '保存中…' : '💾 保存'}</button>
                     )}
                   </div>
-                )}
-              </div>
-            )
+
+                  {/* 截图同款：结构化 Frontmatter 元数据卡片 */}
+                  <section style={{ padding: '16px 18px', borderRadius: 12, border: '1px solid var(--border, #e2e8f0)', background: 'var(--card-bg, rgba(248,250,252,0.7))', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+                      <div style={{ width: 38, height: 38, borderRadius: 10, background: badge.bg, color: badge.fg, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18, flexShrink: 0 }}>
+                        {badge.icon}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 17, fontWeight: 700, lineHeight: 1.35, marginBottom: 6 }}>{displayTitle}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+                          <span style={{ padding: '2px 8px', borderRadius: 6, background: badge.bg, color: badge.fg, fontWeight: 700, letterSpacing: 0.4, fontSize: 11 }}>{badge.label}</span>
+                          {displayDate && <span style={{ opacity: 0.7 }}>📅 {displayDate}</span>}
+                          {tags.map(tag => (
+                            <span key={tag} style={{ padding: '1px 8px', borderRadius: 99, border: '1px solid var(--border, #cbd5e1)', opacity: 0.85, fontSize: 11.5 }}>🏷️ {tag}</span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Sources 区块 */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ fontSize: 11.5, opacity: 0.65, fontWeight: 600 }}>📚 Sources ({sourcesList.length})</div>
+                      {sourcesList.length === 0 ? (
+                        <div style={{ fontSize: 12, opacity: 0.55 }}>暂无显式来源路径（来自知识库：{selectedNode.kbName}）</div>
+                      ) : (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {sourcesList.map((src, idx) => (
+                            <span key={idx} style={{ padding: '4px 10px', borderRadius: 8, border: '1px solid var(--border, #cbd5e1)', background: 'var(--bg, #fff)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              📄 {src}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Related 区块（点击直接跳转对应 Wiki 页） */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ fontSize: 11.5, opacity: 0.65, fontWeight: 600 }}>↗ Related ({relatedList.length})</div>
+                      {relatedList.length === 0 ? (
+                        <div style={{ fontSize: 12, opacity: 0.55 }}>暂无关联页面</div>
+                      ) : (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {relatedList.map(rel => (
+                            <button
+                              key={rel}
+                              type="button"
+                              onClick={() => { void openPage(rel) }}
+                              style={{
+                                padding: '4px 10px', borderRadius: 8, border: '1px solid var(--border, #cbd5e1)',
+                                background: 'var(--bg, #fff)', fontSize: 12, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4,
+                              }}
+                            >{rel} ↗</button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 底部「更多」元信息区 */}
+                    <div style={{ borderTop: '1px solid var(--border, #e2e8f0)', paddingTop: 8, fontSize: 12, opacity: 0.75 }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowMoreMeta(v => !v)}
+                        style={{ border: 0, background: 'transparent', padding: 0, fontSize: 12, cursor: 'pointer', opacity: 0.85, fontWeight: 600 }}
+                      >{showMoreMeta ? '▾ 更多' : '▸ 更多'}</button>
+                      <div style={{ marginTop: 4, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                        <span>updated: {parsed.updated || displayDate || '—'}</span>
+                        <span>status: {selectedNode.status}</span>
+                        <span>社区: #{selectedNode.community ?? 0}</span>
+                        <span>反链: {selectedNode.inLinks.length}</span>
+                      </div>
+                      {showMoreMeta && selectedNode.inLinks.length > 0 && (
+                        <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span>被以下页面引用：</span>
+                          {selectedNode.inLinks.map(srcSlug => (
+                            <button
+                              key={srcSlug}
+                              type="button"
+                              onClick={() => { void openPage(srcSlug) }}
+                              style={{ padding: '2px 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 11.5, cursor: 'pointer' }}
+                            >↖ {srcSlug}</button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* 正文阅读 / 分屏 / 源码编辑 */}
+                  {docMode === 'preview' ? (
+                    <article style={{ padding: '6px 4px' }}>
+                      {renderWikiMarkdownBody(parsed.body || pageContent, slug => { void openPage(slug) })}
+                    </article>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: docMode === 'split' ? '1fr 1fr' : '1fr', gap: 12 }}>
+                      <textarea
+                        value={pageContent}
+                        onChange={e => setPageContent(e.target.value)}
+                        style={{ width: '100%', minHeight: 420, padding: 12, borderRadius: 8, border: '1px solid var(--border, #cbd5e1)', fontFamily: 'monospace', fontSize: 12.5, lineHeight: 1.65 }}
+                      />
+                      {docMode === 'split' && (
+                        <article style={{ padding: 14, border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, maxHeight: 460, overflowY: 'auto' }}>
+                          {renderWikiMarkdownBody(parsed.body || pageContent, slug => { void openPage(slug) })}
+                        </article>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })()
           )}
 
           {tab === 'lint' && (
