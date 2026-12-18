@@ -6,6 +6,7 @@ import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { migrateKnowledgeDatabase } from './storage/migrations.js'
+import { FileRevisionTreeStore } from './revision-tree.js'
 import { documentTitleQuery } from './search-query.js'
 import { noteExcerptMarkdown, type NoteExcerptRequest } from './note-excerpt.js'
 import {
@@ -116,6 +117,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   readonly recallRanking: RecallRankingStore
   readonly retrievalIndex: RetrievalIndex
   readonly trinity: TrinityStore
+  readonly revisionTree: FileRevisionTreeStore
   readonly ledger: SessionExplorationLedger
 
   async recordRecallIncident(id: string, value: import('./recall-ranking.js').FrictionInput, signal?: AbortSignal): Promise<{ id: string }> {
@@ -148,6 +150,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.recallRanking = new RecallRankingStore(this.db)
     this.retrievalIndex = new RetrievalIndex(this.db)
     this.trinity = new TrinityStore(this.db)
+    this.revisionTree = new FileRevisionTreeStore(this.db)
     this.ledger = new SessionExplorationLedger()
     if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_candidates'").get()) {
       this.db.exec('CREATE INDEX IF NOT EXISTS knowledge_candidates_page ON knowledge_candidates(status, created_at DESC, id DESC);')
@@ -1177,7 +1180,10 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const result = this.db.prepare('DELETE FROM knowledge_entries WHERE id = ?').run(id)
       if (result.changes === 0) throw notFound('knowledge entry', id)
     })
-    if (current !== undefined) await this.syncKnowledgeEntryQueued(current.id)
+    if (current !== undefined) {
+      await this.syncKnowledgeEntryQueued(current.id)
+      this.revisionTree.deleteByEntry(current.id)
+    }
     this.notifyDocumentsChanged(current?.knowledgeBaseId)
     if (current !== undefined) {
       this.notifyEntryMutated({ kind: 'delete', entryId: current.id, knowledgeBaseId: current.knowledgeBaseId, title: current.title })

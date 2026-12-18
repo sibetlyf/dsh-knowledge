@@ -54,7 +54,6 @@ export interface KnowledgeApiOptions {
     importDocument(input: { url: string; knowledgeBaseId?: string; title?: string; group?: string }, signal?: AbortSignal): Promise<unknown>
     publish(documentId: string, signal?: AbortSignal): Promise<unknown>
   }
-  morning?: (day?: string, signal?: AbortSignal) => Promise<unknown>
   authMode?: 'bearer' | 'same-origin'
   /** Wiki 编译需要模型：由 index 注入 ctx.llm（HTTP 请求里没有会话上下文） */
   wikiLlm?: RuntimeContextLike['llm']
@@ -73,6 +72,12 @@ export interface KnowledgeApiOptions {
     status(): unknown
     updateSettings(patch: Record<string, unknown>): unknown
     sync(options?: { forceExportDigest?: boolean }): Promise<unknown>
+  }
+  teamSync?: {
+    status(): unknown
+    updateSettings(patch: Record<string, unknown>): Promise<unknown>
+    sync(direction?: 'both' | 'push' | 'pull'): Promise<unknown>
+    digest(input: { mode: 'daily' | 'monthly' | 'range'; date?: string; month?: string; startDate?: string; endDate?: string; baseIds?: string[] }): Promise<unknown>
   }
   folderAsBase?: (input: { path: string }) => Promise<{ baseId: string; name: string; imported: number; skipped: number; truncated: boolean }>
   service?: {
@@ -94,9 +99,9 @@ export interface KnowledgeApiOptions {
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
   rulesSettings?: {
-    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; onboardingCompleted?: boolean }
-    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; onboardingCompleted?: boolean }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; onboardingCompleted?: boolean }
-    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; onboardingCompleted?: boolean }
+    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }
+    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }
+    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }
   }
   task?: (id: string) => unknown
   officePreviewDir?: string
@@ -1109,11 +1114,6 @@ async function dispatch(
     throw httpError(404, 'knowledge share action was not found')
   }
 
-  if (segments[0] === 'morning' && segments.length === 1 && method === 'GET' && options.morning !== undefined) {
-    requirePermission(actor.permissions, 'read')
-    return sendJson(res, 200, await options.morning(url.searchParams.get('day')?.trim() || undefined))
-  }
-
   if (segments[0] === 'tencent-docs' && segments.length === 2 && options.tencentDocs !== undefined) {
     if (segments[1] === 'status' && method === 'GET') {
       requirePermission(actor.permissions, 'read')
@@ -1399,6 +1399,7 @@ async function dispatch(
         ...typeof body.autoBuildWiki === 'boolean' ? { autoBuildWiki: body.autoBuildWiki } : {},
         ...typeof body.allowAgentSave === 'boolean' ? { allowAgentSave: body.allowAgentSave } : {},
         ...typeof body.showAiKnowledgeBase === 'boolean' ? { showAiKnowledgeBase: body.showAiKnowledgeBase } : {},
+        ...typeof body.archiveFinalOnly === 'boolean' ? { archiveFinalOnly: body.archiveFinalOnly } : {},
         ...typeof body.onboardingCompleted === 'boolean' ? { onboardingCompleted: body.onboardingCompleted } : {},
         ...(body.featureRoutes !== null && typeof body.featureRoutes === 'object' ? { featureRoutes: body.featureRoutes as Record<string, { provider: string; model: string }> } : {}),
         ...(body.forgetting !== null && typeof body.forgetting === 'object' ? { forgetting: body.forgetting as { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } } : {}),
@@ -1473,6 +1474,39 @@ async function dispatch(
       const forceExportDigest = body.forceExportDigest === true
       const result = await options.ciriBridge.sync({ forceExportDigest })
       return sendJson(res, 200, { result, status: options.ciriBridge.status() })
+    }
+  }
+  if (segments[0] === 'team-sync') {
+    if (options.teamSync === undefined) throw httpError(501, '团队同步与整理未启用')
+    if (method === 'GET' && segments[1] === 'status' && segments.length === 2) {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, options.teamSync.status())
+    }
+    if (method === 'PUT' && segments[1] === 'config' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      return sendJson(res, 200, await options.teamSync.updateSettings(body))
+    }
+    if (method === 'POST' && segments[1] === 'sync' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req).catch(() => ({} as Record<string, unknown>))
+      const dir = body.direction === 'push' || body.direction === 'pull' ? body.direction : 'both'
+      const result = await options.teamSync.sync(dir)
+      return sendJson(res, 200, { result, status: options.teamSync.status() })
+    }
+    if (method === 'POST' && segments[1] === 'digest' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req).catch(() => ({} as Record<string, unknown>))
+      const mode = body.mode === 'monthly' ? 'monthly' : (body.mode === 'range' ? 'range' : 'daily')
+      const result = await options.teamSync.digest({
+        mode,
+        ...(typeof body.date === 'string' ? { date: body.date } : {}),
+        ...(typeof body.month === 'string' ? { month: body.month } : {}),
+        ...(typeof body.startDate === 'string' ? { startDate: body.startDate } : {}),
+        ...(typeof body.endDate === 'string' ? { endDate: body.endDate } : {}),
+        ...(Array.isArray(body.baseIds) ? { baseIds: body.baseIds.filter((x): x is string => typeof x === 'string') } : {}),
+      })
+      return sendJson(res, 200, { result, status: options.teamSync.status() })
     }
   }
   if (segments[0] === 'ocr-settings') {

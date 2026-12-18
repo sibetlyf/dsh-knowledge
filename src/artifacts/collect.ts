@@ -25,6 +25,8 @@ export interface ArtifactCandidate {
 
 /** File-mutating tools whose path argument marks a written artifact. */
 const WRITE_TOOLS = new Set(['write', 'edit', 'str_replace_editor'])
+/** 产出即最终成品的工具：保存的网页 Markdown 与 present 交付物等价对待。 */
+const FINAL_OUTPUT_TOOLS = new Set(['defuddle_save'])
 const MAX_CANDIDATES = 256
 const UPLOAD_KEY = '\u0000upload:'
 
@@ -125,6 +127,13 @@ export function collectTurnArtifacts(session: SessionLike, turn: number): Artifa
       forEachPresentedFile(args.files, (path, description) => addPath(path, 'presented', description))
       continue
     }
+    if (FINAL_OUTPUT_TOOLS.has(name)) {
+      // defuddle_save 保存的网页 Markdown 是最终成品；只收 .md 路径，避免把目录/其它参数误当文件。
+      for (const path of collectArgumentPaths(args)) {
+        if (/\.md$/iu.test(path)) addPath(path, 'presented')
+      }
+      continue
+    }
     const source: Exclude<ArtifactSource, 'upload' | 'presented'> = WRITE_TOOLS.has(name)
       ? name === 'str_replace_editor' && args.command === 'view' ? 'reference' : 'file-tool'
       : 'reference'
@@ -139,6 +148,11 @@ export function collectTurnArtifacts(session: SessionLike, turn: number): Artifa
 }
 
 /** Latest model route used by this session; a fallback for background worklog generation. */
+/** 自动归档候选：只保留上传附件与本轮最终交付的成品（present / 网页剪藏）。 */
+export function selectAutoArchiveCandidates(candidates: readonly ArtifactCandidate[], onlyFinal: boolean): ArtifactCandidate[] {
+  return candidates.filter(candidate => candidate.source === 'upload' || !onlyFinal || candidate.source === 'presented')
+}
+
 export function lastAssistantRoute(session: SessionLike): { provider: string; model: string } | undefined {
   const events = session.snapshotEvents()
   for (let index = events.length - 1; index >= 0; index -= 1) {

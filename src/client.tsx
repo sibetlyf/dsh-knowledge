@@ -21,7 +21,6 @@ import {
   IconDataOutlineRegular as IconDataOutline16,
   IconPanelLeftOutlineRegular as IconPanelLeftOutline16,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { HeroMorningCard } from './morning-card.js'
 import { KnowledgeNativeShell } from './native-shell.js'
 import { installSelectionMemory, setMemorySession } from './selection-memory.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
@@ -134,9 +133,6 @@ export function apply(ctx: ClientContext): void {
   }, CloudSyncSettings))
 
   // 回写状态不再占用主对话；结果在资料库「回写」页查看。
-  ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({
-    name: 'conversation.hero.brand.mark',
-  }, props => <HeroMorningCard {...props} />))
 }
 
 function createKnowledgeWorkspaceController(client: ClientContext, beforeOpen: () => void): KnowledgeWorkspaceController {
@@ -940,7 +936,7 @@ function installStyles(): () => void {
   const style = document.createElement('style')
   style.dataset.plugin = PLUGIN_ID
   style.dataset.pluginCss = STYLE_ID
-  const scope = ':is(.dsh-knowledge-trigger, .dsh-knowledge-activity-panel, .dsh-knowledge-workspace, .dsh-knowledge-settings-card, .dsh-knowledge-writeback-notice, .dsh-knowledge-morning-card)'
+  const scope = ':is(.dsh-knowledge-trigger, .dsh-knowledge-activity-panel, .dsh-knowledge-workspace, .dsh-knowledge-settings-card, .dsh-knowledge-writeback-notice)'
   style.textContent = knowledgeDesignCss(scope, 'body[data-ds-dark-theme] ' + scope, false) + cssText + activityCss + settingsSurfaceCss
   document.head.appendChild(style)
   return () => { style.remove() }

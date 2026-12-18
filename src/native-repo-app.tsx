@@ -1451,7 +1451,7 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; onboardingCompleted: boolean }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean }>()
   const [onboardingDismissed, setOnboardingDismissed] = useState(false)
   const [onboardingForced, setOnboardingForced] = useState(false)
   const orderedVisibleBases = useMemo(() => {
@@ -1463,8 +1463,9 @@ export function KnowledgeNativeRepo({
       if (t === '会话文件') return 0
       if (t === '我的上传' || t === '我的资料') return 1
       if (t === 'Ciri 知识库' || t === 'Ciri 大脑') return 2
-      if (isAiBase(t)) return 3
-      if (t === '我的收藏') return 4
+      if (t === '团队资料') return 3
+      if (isAiBase(t)) return 4
+      if (t === '我的收藏') return 5
       return 10
     }
     return bases
@@ -1518,6 +1519,7 @@ export function KnowledgeNativeRepo({
         },
         allowAgentSave: record.allowAgentSave === true,
         showAiKnowledgeBase: record.showAiKnowledgeBase === true,
+        archiveFinalOnly: record.archiveFinalOnly !== false,
         onboardingCompleted: record.onboardingCompleted === true,
       })
       const availRecord = avail !== null && typeof avail === 'object' ? avail as { models?: Array<{ provider: string; model: string }> } : {}
@@ -1590,6 +1592,7 @@ export function KnowledgeNativeRepo({
           forgetting: rulesForm.forgetting,
           allowAgentSave: rulesForm.allowAgentSave,
           showAiKnowledgeBase: rulesForm.showAiKnowledgeBase,
+          archiveFinalOnly: rulesForm.archiveFinalOnly,
           onboardingCompleted: rulesForm.onboardingCompleted,
         },
       })
@@ -2447,6 +2450,8 @@ export function KnowledgeNativeRepo({
               onProposalGenerate={() => { void generateRuleProposal() }}
               onProposalDecide={(id, decision) => { void decideRuleProposal(id, decision) }}
               onStartOnboarding={() => { setOnboardingDismissed(false); setOnboardingForced(true) }}
+              bases={bases}
+              onRefreshBases={refresh}
               promptPreview={promptPreview}
             />
           : selection === undefined
@@ -2769,11 +2774,11 @@ interface RepoConfigPageProps {
   onDreamRun: (day: string, all?: boolean) => void
   dreamDay: string
   onDreamDayChange: (day: string) => void
-  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; onboardingCompleted: boolean } | undefined
+  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean } | undefined
   availableWikiModels: ReadonlyArray<{ provider: string; model: string }>
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; onboardingCompleted: boolean }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean }) => void
   onRulesSave: () => void
   promptPreview: string
   ruleProposals: Array<{ id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }>
@@ -2781,6 +2786,8 @@ interface RepoConfigPageProps {
   onProposalGenerate: () => void
   onProposalDecide: (id: string, decision: 'approve' | 'reject') => void
   onStartOnboarding: () => void
+  bases: ReadonlyArray<{ id: string; name: string; count: number }>
+  onRefreshBases: () => void
 }
 
 function KnowledgeOnboardingModal({
@@ -2934,6 +2941,288 @@ interface LocalOcrStatusPayload {
   uvAvailable: boolean
   rapidOcrRunning: boolean
   job: { state: 'idle' | 'running' | 'done' | 'error'; presetId?: string; progress: number; detail: string; error?: string }
+}
+
+function TeamSyncPanel({
+  apiBase,
+  bases,
+  onRefreshBases,
+}: {
+  apiBase: string
+  bases: ReadonlyArray<{ id: string; name: string; count: number }>
+  onRefreshBases: () => void
+}) {
+  interface TeamSyncSettingsView {
+    enabled: boolean
+    provider: 'git' | 'gitee' | 'cloud-drive'
+    userName: string
+    remoteUrl: string
+    branch: string
+    tokenSet: boolean
+    cloudDrivePath: string
+    targetFolder: string
+    syncBaseIds: string[]
+    autoSync: boolean
+    intervalMinutes: number
+    digestEnabled: boolean
+    digestMode: 'daily' | 'monthly'
+    digestTime: string
+    digestBaseIds: string[]
+  }
+  interface TeamSyncStatusView {
+    settings: TeamSyncSettingsView
+    teamBaseId?: string
+    teamBaseName: string
+    syncing: boolean
+    digestRunning: boolean
+    lastSync?: { pushedFiles: number; pulledCreated: number; pulledUpdated: number; syncedAt: string; targetPath: string }
+    lastDigest?: { title: string; sourceDocs: number; skipped?: boolean; reason?: string; generatedAt: string }
+    lastError?: string
+  }
+  const [status, setStatus] = useState<TeamSyncStatusView | null>(null)
+  const [form, setForm] = useState<TeamSyncSettingsView | null>(null)
+  const [tokenInput, setTokenInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [digestBusy, setDigestBusy] = useState(false)
+  const [digestNotice, setDigestNotice] = useState('')
+  const todayStr = new Date().toISOString().slice(0, 10)
+  const monthStr = todayStr.slice(0, 7)
+  const [digestDate, setDigestDate] = useState(todayStr)
+  const [digestMonth, setDigestMonth] = useState(monthStr)
+  const [rangeStart, setRangeStart] = useState(new Date(Date.now() - 6 * 86_400_000).toISOString().slice(0, 10))
+  const [rangeEnd, setRangeEnd] = useState(todayStr)
+
+  const load = async () => {
+    try {
+      const data = await requestJson(apiBase, 'team-sync/status', undefined) as TeamSyncStatusView
+      setStatus(data)
+      setForm(data.settings)
+    } catch { /* ignore */ }
+  }
+  useEffect(() => { void load() }, [apiBase])
+
+  const toggleId = (list: string[], id: string): string[] =>
+    list.includes(id) ? list.filter(x => x !== id) : [...list, id]
+
+  const saveConfig = async () => {
+    if (!form) return
+    setBusy(true)
+    setNotice('')
+    try {
+      const next = await requestJson(apiBase, 'team-sync/config', undefined, {
+        method: 'PUT',
+        body: {
+          ...form,
+          ...(tokenInput.trim().length > 0 ? { token: tokenInput.trim() } : {}),
+        },
+      }) as TeamSyncStatusView
+      setStatus(next)
+      setForm(next.settings)
+      setTokenInput('')
+      onRefreshBases()
+      setNotice(next.teamBaseId ? '配置已保存，「团队资料」知识库已就绪' : '配置已保存')
+    } catch (error) {
+      setNotice(`保存失败：${errorMessage(error)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const runSync = async (direction: 'both' | 'push' | 'pull') => {
+    setBusy(true)
+    setNotice('')
+    try {
+      const res = await requestJson(apiBase, 'team-sync/sync', undefined, {
+        method: 'POST',
+        body: { direction },
+      }) as { result?: TeamSyncStatusView['lastSync']; status?: TeamSyncStatusView }
+      if (res.status) { setStatus(res.status); setForm(res.status.settings) }
+      onRefreshBases()
+      const r = res.result
+      setNotice(r ? `同步完成：推送 ${r.pushedFiles} 篇 · 拉取新增 ${r.pulledCreated} 篇 · 更新 ${r.pulledUpdated} 篇` : '同步完成')
+    } catch (error) {
+      setNotice(`同步失败：${errorMessage(error)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const runDigest = async (mode: 'daily' | 'monthly' | 'range') => {
+    setDigestBusy(true)
+    setDigestNotice('')
+    try {
+      const res = await requestJson(apiBase, 'team-sync/digest', undefined, {
+        method: 'POST',
+        body: {
+          mode,
+          ...(mode === 'daily' ? { date: digestDate } : {}),
+          ...(mode === 'monthly' ? { month: digestMonth } : {}),
+          ...(mode === 'range' ? { startDate: rangeStart, endDate: rangeEnd } : {}),
+          ...(form?.digestBaseIds && form.digestBaseIds.length > 0 ? { baseIds: form.digestBaseIds } : {}),
+        },
+      }) as { result?: TeamSyncStatusView['lastDigest']; status?: TeamSyncStatusView }
+      if (res.status) setStatus(res.status)
+      onRefreshBases()
+      const r = res.result
+      if (r?.skipped) setDigestNotice(r.reason || '该时间段暂无更新文档')
+      else if (r) setDigestNotice(`整理完成：已生成「${r.title}」（汇总 ${r.sourceDocs} 篇），存入「团队资料」`)
+    } catch (error) {
+      setDigestNotice(`整理失败：${errorMessage(error)}`)
+    } finally {
+      setDigestBusy(false)
+    }
+  }
+
+  if (!status || !form) return <p className="dsh-knowledge-repo-hint">正在读取团队同步配置…</p>
+  return (
+    <>
+      <section className="dsh-kn-cfg-card">
+        <div className="dsh-kn-cfg-card-head">
+          <strong>Git / Gitee / 云盘自动同步</strong>
+          <span>配置启用后自动建立「团队资料」知识库；上传到 <code>{`<目标文件夹>/<用户名>/`}</code>，多人协同零冲突。</span>
+        </div>
+        <div className="dsh-kn-cfg-grid2">
+          <label className="dsh-kn-cfg-inline-check" style={{ gridColumn: '1 / -1' }}>
+            <input type="checkbox" checked={form.enabled} disabled={busy} onChange={e => setForm({ ...form, enabled: e.target.checked })} />
+            <span>启用团队同步（保存后自动建立「团队资料」知识库）</span>
+          </label>
+          <label className="dsh-kn-cfg-field">
+            <span>同步方式</span>
+            <select value={form.provider} disabled={busy} onChange={e => setForm({ ...form, provider: e.target.value as TeamSyncSettingsView['provider'] })}>
+              <option value="gitee">Gitee 仓库</option>
+              <option value="git">Git / GitHub 仓库</option>
+              <option value="cloud-drive">本地云盘同步目录（OneDrive / 坚果云 / NAS）</option>
+            </select>
+          </label>
+          <label className="dsh-kn-cfg-field">
+            <span>你的用户名（必填，用于仓库/云盘子目录）</span>
+            <input type="text" placeholder="例如：liyafeng" value={form.userName} disabled={busy} onChange={e => setForm({ ...form, userName: e.target.value })} />
+          </label>
+          {form.provider === 'cloud-drive' ? (
+            <label className="dsh-kn-cfg-field" style={{ gridColumn: '1 / -1' }}>
+              <span>云盘本地同步目录路径</span>
+              <input type="text" placeholder="例如：D:\\OneDrive\\团队共享" value={form.cloudDrivePath} disabled={busy} onChange={e => setForm({ ...form, cloudDrivePath: e.target.value })} />
+            </label>
+          ) : (
+            <>
+              <label className="dsh-kn-cfg-field" style={{ gridColumn: '1 / -1' }}>
+                <span>Git / Gitee 仓库地址 (HTTPS)</span>
+                <input type="text" placeholder="https://gitee.com/org/team-knowledge.git" value={form.remoteUrl} disabled={busy} onChange={e => setForm({ ...form, remoteUrl: e.target.value })} />
+              </label>
+              <label className="dsh-kn-cfg-field">
+                <span>分支名</span>
+                <input type="text" value={form.branch} disabled={busy} onChange={e => setForm({ ...form, branch: e.target.value })} />
+              </label>
+              <label className="dsh-kn-cfg-field">
+                <span>访问令牌 Token</span>
+                <input type="password" placeholder={form.tokenSet ? '已保存，留空不修改' : '输入私人令牌 PAT'} value={tokenInput} disabled={busy} onChange={e => setTokenInput(e.target.value)} />
+              </label>
+            </>
+          )}
+          <label className="dsh-kn-cfg-field">
+            <span>仓库 / 云盘内目标文件夹</span>
+            <input type="text" placeholder="team-knowledge" value={form.targetFolder} disabled={busy} onChange={e => setForm({ ...form, targetFolder: e.target.value })} />
+          </label>
+          <div className="dsh-kn-cfg-grid2">
+            <label className="dsh-kn-cfg-inline-check" style={{ alignSelf: 'end' }}>
+              <input type="checkbox" checked={form.autoSync} disabled={busy} onChange={e => setForm({ ...form, autoSync: e.target.checked })} />
+              <span>定时自动同步</span>
+            </label>
+            <label className="dsh-kn-cfg-field">
+              <span>间隔 (分钟)</span>
+              <input type="number" min={5} max={1440} value={form.intervalMinutes} disabled={busy} onChange={e => setForm({ ...form, intervalMinutes: Number(e.target.value) || 15 })} />
+            </label>
+          </div>
+        </div>
+        <div>
+          <div style={{ fontSize: 12, opacity: 0.78, marginBottom: 6 }}>选择自动同步上传到云端/仓库的知识库：</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12.5 }}>
+            {bases.map(base => (
+              <label key={base.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--knowledge-border, rgba(148,163,184,0.3))' }}>
+                <input
+                  type="checkbox"
+                  checked={form.syncBaseIds.includes(base.id)}
+                  disabled={busy}
+                  onChange={() => setForm({ ...form, syncBaseIds: toggleId(form.syncBaseIds, base.id) })}
+                />
+                <span>{base.name}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="dsh-kn-cfg-actions" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="dsh-kn-cfg-btn-primary" disabled={busy} onClick={() => void saveConfig()}>{busy ? '处理中…' : '保存团队同步配置'}</button>
+          <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={busy || !form.enabled} onClick={() => void runSync('both')}>立即双向同步</button>
+          <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={busy || !form.enabled} onClick={() => void runSync('push')}>仅推送</button>
+          <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={busy || !form.enabled} onClick={() => void runSync('pull')}>仅拉取</button>
+        </div>
+        {status.lastSync && (
+          <div style={{ fontSize: 11.5, opacity: 0.72 }}>
+            上次同步：{status.lastSync.syncedAt.slice(0, 16).replace('T', ' ')} · 推送 {status.lastSync.pushedFiles} 篇 · 拉取 +{status.lastSync.pulledCreated}/~{status.lastSync.pulledUpdated}
+          </div>
+        )}
+        {notice && <em className="dsh-knowledge-repo-config-notice" role="status">{notice}</em>}
+        {status.lastError && <em style={{ fontSize: 12, color: '#dc2626' }}>{`错误：${status.lastError}`}</em>}
+      </section>
+
+      <section className="dsh-kn-cfg-card">
+        <div className="dsh-kn-cfg-card-head">
+          <strong>团队自动整理（日 / 月 / 自定义时间段 + 手动触发）</strong>
+          <span>按选定知识库与时间范围自动汇总团队进展与经验，报告存入「团队资料 / 团队整理」。</span>
+        </div>
+        <div className="dsh-kn-cfg-grid3">
+          <label className="dsh-kn-cfg-inline-check">
+            <input type="checkbox" checked={form.digestEnabled} disabled={busy} onChange={e => setForm({ ...form, digestEnabled: e.target.checked })} />
+            <span>开启定时整理</span>
+          </label>
+          <label className="dsh-kn-cfg-field">
+            <span>自动周期</span>
+            <select value={form.digestMode} disabled={busy} onChange={e => setForm({ ...form, digestMode: e.target.value === 'monthly' ? 'monthly' : 'daily' })}>
+              <option value="daily">按日自动整理</option>
+              <option value="monthly">按月自动整理（每月 1 日汇总上月）</option>
+            </select>
+          </label>
+          <label className="dsh-kn-cfg-field">
+            <span>执行时间</span>
+            <input type="time" value={form.digestTime} disabled={busy} onChange={e => setForm({ ...form, digestTime: e.target.value })} />
+          </label>
+        </div>
+        <div>
+          <div style={{ fontSize: 12, opacity: 0.78, marginBottom: 6 }}>选择参与团队整理的知识库：</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12.5 }}>
+            {bases.map(base => (
+              <label key={base.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--knowledge-border, rgba(148,163,184,0.3))' }}>
+                <input
+                  type="checkbox"
+                  checked={form.digestBaseIds.includes(base.id)}
+                  disabled={busy}
+                  onChange={() => setForm({ ...form, digestBaseIds: toggleId(form.digestBaseIds, base.id) })}
+                />
+                <span>{base.name}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--knowledge-border, rgba(148,163,184,0.2))' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <input type="date" value={digestDate} disabled={digestBusy} onChange={e => setDigestDate(e.target.value)} style={{ height: 30 }} />
+            <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={digestBusy} onClick={() => void runDigest('daily')}>手动日整理</button>
+            <input type="month" value={digestMonth} disabled={digestBusy} onChange={e => setDigestMonth(e.target.value)} style={{ height: 30 }} />
+            <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={digestBusy} onClick={() => void runDigest('monthly')}>手动月整理</button>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 12, opacity: 0.78 }}>指定时间段：</span>
+            <input type="date" value={rangeStart} disabled={digestBusy} onChange={e => setRangeStart(e.target.value)} style={{ height: 30 }} />
+            <span>至</span>
+            <input type="date" value={rangeEnd} disabled={digestBusy} onChange={e => setRangeEnd(e.target.value)} style={{ height: 30 }} />
+            <button type="button" className="dsh-kn-cfg-btn-primary" disabled={digestBusy} onClick={() => void runDigest('range')}>{digestBusy ? '整理中…' : '立即整理时间段'}</button>
+          </div>
+        </div>
+        {digestNotice && <em className="dsh-knowledge-repo-config-notice" role="status">{digestNotice}</em>}
+      </section>
+    </>
+  )
 }
 
 function CiriBridgeCard({ apiBase }: { apiBase: string }) {
@@ -3208,18 +3497,19 @@ function LocalOcrPicker({ apiBase, onConfigured }: { apiBase: string; onConfigur
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
-function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide, onStartOnboarding }: RepoConfigPageProps) {
+function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide, onStartOnboarding, bases, onRefreshBases }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
-  const [tab, setTab] = useState<'general' | 'models' | 'ocr' | 'dream' | 'ciri'>('general')
+  const [tab, setTab] = useState<'general' | 'models' | 'ocr' | 'dream' | 'team' | 'ciri'>('general')
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
     onChange({ ...form, ...next })
   }
-  const tabs: Array<{ id: 'general' | 'models' | 'ocr' | 'dream' | 'ciri'; label: string }> = [
+  const tabs: Array<{ id: 'general' | 'models' | 'ocr' | 'dream' | 'team' | 'ciri'; label: string }> = [
     { id: 'general', label: '常规与权限' },
     { id: 'models', label: '模型与 Wiki' },
     { id: 'ocr', label: '本地 OCR' },
     { id: 'dream', label: '每日整理' },
+    { id: 'team', label: '团队同步' },
     { id: 'ciri', label: 'Ciri 桥接' },
   ]
   return (
@@ -3303,6 +3593,18 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
                     <div>
                       <b>在资料库列表中显示「AI 知识库」（默认隐藏）</b>
                       <small>AI 知识库用于自动沉淀对话与每日整理，默认不出现在文件列表与资料库目录中；开启后才会显示。</small>
+                    </div>
+                  </label>
+                  <label className="dsh-kn-cfg-switch-item">
+                    <input
+                      type="checkbox"
+                      checked={rules?.archiveFinalOnly ?? true}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, archiveFinalOnly: event.target.checked })}
+                    />
+                    <div>
+                      <b>只归档本轮最终成品（默认开启）</b>
+                      <small>开启后只保存本轮 present 交付的成品、网页剪藏等最终产物，不保存写文件/编辑/脚本产生的中间文件；用户上传的附件仍会归档。关闭后恢复为按本轮触达的文件归档。</small>
                     </div>
                   </label>
                 </div>
@@ -3571,6 +3873,7 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
             </section>
           )}
 
+          {tab === 'team' && <TeamSyncPanel apiBase={apiBase} bases={bases} onRefreshBases={onRefreshBases} />}
           {tab === 'ciri' && <CiriBridgeCard apiBase={apiBase} />}
         </form>}
     </div>
@@ -3587,6 +3890,64 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const [saveState, setSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('')
   const [saveError, setSaveError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
+  interface RevisionTreeItem {
+    id: string
+    entryId: string
+    parentId: string | null
+    version: number
+    actor: 'human' | 'agent'
+    action: 'create' | 'edit' | 'fork' | 'restore'
+    summary: string
+    bodySnapshot: string
+    createdAt: string
+  }
+  const [treeOpen, setTreeOpen] = useState(false)
+  const [treeLoading, setTreeLoading] = useState(false)
+  const [treeNodes, setTreeNodes] = useState<RevisionTreeItem[]>([])
+  const [treeSelectedId, setTreeSelectedId] = useState<string>()
+  const [treeRestoring, setTreeRestoring] = useState(false)
+  const loadRevisionTree = async (): Promise<void> => {
+    if (apiBase === undefined) return
+    setTreeLoading(true)
+    try {
+      const data = await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/revision-tree`, undefined) as { nodes?: RevisionTreeItem[] }
+      setTreeNodes(Array.isArray(data?.nodes) ? data.nodes : [])
+    } catch {
+      setTreeNodes([])
+    } finally {
+      setTreeLoading(false)
+    }
+  }
+  const toggleRevisionTree = (): void => {
+    const next = !treeOpen
+    setTreeOpen(next)
+    if (next) void loadRevisionTree()
+  }
+  const restoreRevisionNode = async (nodeId: string): Promise<void> => {
+    if (apiBase === undefined || treeRestoring) return
+    setTreeRestoring(true)
+    try {
+      const res = await requestJson(apiBase, `docs/${encodeURIComponent(selection.id)}/revision-tree/restore`, undefined, {
+        method: 'POST',
+        body: { nodeId },
+      }) as { version?: number; body?: string }
+      if (typeof res?.body === 'string') {
+        setDraft(res.body)
+        setSavedBody(res.body)
+      }
+      if (typeof res?.version === 'number') setVersion(res.version)
+      setSaveState('saved')
+      setReloadToken(v => v + 1)
+      await loadRevisionTree()
+    } finally {
+      setTreeRestoring(false)
+    }
+  }
+  useEffect(() => {
+    setTreeOpen(false)
+    setTreeNodes([])
+    setTreeSelectedId(undefined)
+  }, [selection.id])
   const editorHost = useRef<HTMLDivElement | null>(null)
   const [sourceMode, setSourceMode] = useState(false)
   const [editorError, setEditorError] = useState('')
@@ -4203,12 +4564,87 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         )}
         <button
           type="button"
+          className="dsh-knowledge-repo-review"
+          aria-expanded={treeOpen}
+          title="查看人与 Agent 的文件修改树（不含后台自动任务）"
+          onClick={toggleRevisionTree}
+        >修改树</button>
+        <button
+          type="button"
           className="dsh-knowledge-repo-save"
           disabled={!dirty || saveState === 'saving' || readOnly}
           title={readOnly ? '这篇文档当前只读' : '保存（Ctrl+S）'}
           onClick={() => { void save() }}
         >保存</button>
       </header>
+      {treeOpen && (
+        <section className="dsh-knowledge-repo-review-panel" aria-label="文件修改树">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <strong style={{ fontSize: 13 }}>文件修改树（仅记录人与 Agent 的修改）</strong>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" onClick={() => { void loadRevisionTree() }} style={{ fontSize: 12, padding: '2px 8px' }}>刷新</button>
+              <button type="button" onClick={() => setTreeOpen(false)} style={{ fontSize: 12, padding: '2px 8px' }}>关闭</button>
+            </div>
+          </div>
+          {treeLoading ? (
+            <p className="dsh-knowledge-repo-hint">正在加载修改树…</p>
+          ) : treeNodes.length === 0 ? (
+            <p className="dsh-knowledge-repo-hint">暂无人工或 Agent 修改记录（后台自动 OCR / Wiki / 整理不计入修改树）。编辑保存后自动生成。</p>
+          ) : (() => {
+            const byParent = new Map<string, RevisionTreeItem[]>()
+            const nodeIds = new Set(treeNodes.map(n => n.id))
+            for (const n of treeNodes) {
+              const key = n.parentId && nodeIds.has(n.parentId) ? n.parentId : '__root__'
+              const bucket = byParent.get(key)
+              if (bucket) bucket.push(n)
+              else byParent.set(key, [n])
+            }
+            const renderBranch = (parentKey: string, depth: number): React.ReactNode => {
+              const list = byParent.get(parentKey) ?? []
+              return list.map(node => {
+                const selected = treeSelectedId === node.id
+                const diff = selected ? diffLines(node.bodySnapshot, draft) : []
+                const added = diff.filter(r => r.type === 'add').length
+                const removed = diff.filter(r => r.type === 'remove').length
+                return (
+                  <div key={node.id} style={{ marginLeft: depth * 16, borderLeft: depth > 0 ? '1px solid rgba(148,163,184,0.35)' : undefined, paddingLeft: depth > 0 ? 10 : 0, marginBottom: 6 }}>
+                    <div
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 6, cursor: 'pointer',
+                        background: selected ? 'rgba(37,99,235,0.08)' : 'rgba(148,163,184,0.08)', fontSize: 12,
+                      }}
+                      onClick={() => setTreeSelectedId(selected ? undefined : node.id)}
+                    >
+                      <span style={{ padding: '1px 6px', borderRadius: 99, fontSize: 11, fontWeight: 600, background: node.actor === 'human' ? '#dbeafe' : '#ede9fe', color: node.actor === 'human' ? '#1d4ed8' : '#6d28d9' }}>
+                        {node.actor === 'human' ? '人工' : 'Agent'}
+                      </span>
+                      <strong>{`v${node.version}`}</strong>
+                      <span>{node.summary}</span>
+                      <small style={{ marginLeft: 'auto', opacity: 0.7 }}>{node.createdAt.slice(0, 16).replace('T', ' ')}</small>
+                    </div>
+                    {selected && (
+                      <div style={{ marginTop: 6, padding: 8, borderRadius: 6, border: '1px solid var(--knowledge-border, #e2e8f0)', fontSize: 12 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                          <span>{`与当前版本相比：+${added} / -${removed} 行`}</span>
+                          <button
+                            type="button"
+                            disabled={treeRestoring || readOnly}
+                            onClick={() => { void restoreRevisionNode(node.id) }}
+                            style={{ padding: '3px 10px', borderRadius: 5, border: 0, background: '#2563eb', color: '#fff', fontSize: 11.5, cursor: 'pointer' }}
+                          >{treeRestoring ? '恢复中…' : `恢复到 v${node.version}`}</button>
+                        </div>
+                        <pre style={{ maxHeight: 160, overflowY: 'auto', whiteSpace: 'pre-wrap', margin: 0, fontSize: 11.5, opacity: 0.85 }}>{node.bodySnapshot.slice(0, 1200)}</pre>
+                      </div>
+                    )}
+                    {renderBranch(node.id, depth + 1)}
+                  </div>
+                )
+              })
+            }
+            return <div>{renderBranch('__root__', 0)}</div>
+          })()}
+        </section>
+      )}
       {reviewOpen && pendingChanges.length > 0 && (
         <section className="dsh-knowledge-repo-review-panel" aria-label="待确认的文档修改">
           {pendingChanges.map(change => {

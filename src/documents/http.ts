@@ -71,6 +71,47 @@ export async function handleDocsHttp(
     })
   }
 
+  if (method === 'GET' && action === 'revision-tree' && segments.length === 3) {
+    const nodes = deps.provider.revisionTree.listByEntry(entry.id)
+    return ok({
+      entryId: entry.id,
+      title: entry.title,
+      currentVersion: entry.version,
+      nodes,
+    })
+  }
+
+  if (method === 'POST' && action === 'revision-tree' && segments[3] === 'restore' && segments.length === 4) {
+    const input = await body()
+    const nodeId = typeof input.nodeId === 'string' ? input.nodeId.trim() : ''
+    if (nodeId.length === 0) return fail(400, 'nodeId is required')
+    const targetNode = deps.provider.revisionTree.getNode(nodeId)
+    if (targetNode === undefined || targetNode.entryId !== entry.id) {
+      return fail(404, '找不到指定的历史修改节点')
+    }
+    const draft = {
+      knowledgeBaseId: entry.knowledgeBaseId,
+      title: entry.title,
+      body: targetNode.bodySnapshot,
+      ...(entry.group === undefined ? {} : { group: entry.group }),
+      type: entry.type,
+      tags: entry.tags,
+      scope: entry.scope,
+      confidence: entry.confidence,
+    }
+    const updated = await deps.provider.update(entry.id, draft, signal, entry.version)
+    const restoredNode = deps.provider.revisionTree.record({
+      entryId: updated.id,
+      parentId: targetNode.id,
+      version: updated.version,
+      actor: 'human',
+      action: 'restore',
+      summary: `恢复自 v${targetNode.version}（${targetNode.actor === 'human' ? '人工' : 'Agent'}）`,
+      body: updated.body,
+    })
+    return ok({ id: updated.id, version: updated.version, body: updated.body, node: restoredNode })
+  }
+
   if (method === 'PUT' && action === 'text' && segments.length === 3) {
     const input = await body()
     if (typeof input.body !== 'string') return fail(400, 'body must be a string')
@@ -79,13 +120,34 @@ export async function handleDocsHttp(
       knowledgeBaseId: entry.knowledgeBaseId,
       title: typeof input.title === 'string' && input.title.trim().length > 0 ? input.title.trim() : entry.title,
       body: input.body,
+      ...(entry.group === undefined ? {} : { group: entry.group }),
       type: entry.type,
       tags: entry.tags,
       scope: entry.scope,
       confidence: entry.confidence,
     }
     try {
+      // 若首次人工编辑前修改树尚空，先记录编辑前的基线版本，确保可直接对比 v1 -> v2
+      if (deps.provider.revisionTree.latestNode(entry.id) === undefined) {
+        deps.provider.revisionTree.record({
+          entryId: entry.id,
+          parentId: null,
+          version: entry.version,
+          actor: 'human',
+          action: 'create',
+          summary: '初始版本',
+          body: entry.body,
+        })
+      }
       const updated = await deps.provider.update(entry.id, draft, signal, input.expectedVersion)
+      deps.provider.revisionTree.record({
+        entryId: updated.id,
+        version: updated.version,
+        actor: 'human',
+        action: 'edit',
+        summary: typeof input.summary === 'string' && input.summary.trim() ? input.summary.trim() : '人工编辑保存',
+        body: updated.body,
+      })
       return ok({ id: updated.id, version: updated.version, body: updated.body })
     } catch (error) {
       const code = (error as { code?: string }).code

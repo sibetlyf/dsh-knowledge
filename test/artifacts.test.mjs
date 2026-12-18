@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { ArtifactArchiver } from '../lib/artifacts/archive.js'
-import { collectTurnArtifacts } from '../lib/artifacts/collect.js'
+import { collectTurnArtifacts, selectAutoArchiveCandidates } from '../lib/artifacts/collect.js'
 import { extractOfficeText, xmlText } from '../lib/artifacts/office-text.js'
 import { globToRegExp } from '../lib/artifacts/archive.js'
 import { Config, resolveConfig } from '../lib/config.js'
@@ -280,7 +280,7 @@ function makeZip(entries) {
 test('artifact archiving is enabled by default and exposes bounded configuration defaults', () => {
   const validated = Config({ backend: 'local', databasePath: ':memory:' })
   assert.equal(validated.artifactArchiveEnabled, true)
-  assert.equal(validated.artifactArchiveBaseName, '我的资料')
+  assert.equal(validated.artifactArchiveBaseName, '我的上传')
   assert.equal(validated.artifactArchiveAutoMount, true)
   assert.equal(validated.artifactArchiveMaxFileBytes, 32 * 1024 * 1024)
   assert.equal(validated.artifactArchiveMaxChars, 46000)
@@ -386,4 +386,21 @@ test('archive copies remain readable after the source file is deleted', async t 
   const found = await archiver.read(record.id)
   assert.equal(found.bytes.toString('utf8'), 'kept bytes')
   assert.equal(found.record.extension, 'md')
+})
+
+test('final-only selection keeps uploads and presented deliverables (incl. defuddle_save) only', () => {
+  const events = [
+    { type: 'turn/start', seq: 0, data: { turn: 1 } },
+    { type: 'tool/call', seq: 1, data: { turn: 1, step: 1, callId: 'c1', name: 'write', arguments: JSON.stringify({ file_path: 'draft.md' }) } },
+    { type: 'tool/call', seq: 2, data: { turn: 1, step: 1, callId: 'c2', name: 'write', arguments: JSON.stringify({ file_path: 'final.md' }) } },
+    { type: 'tool/call', seq: 3, data: { turn: 1, step: 1, callId: 'c3', name: 'present', arguments: JSON.stringify({ files: [{ path: 'final.md' }] }) } },
+    { type: 'tool/call', seq: 4, data: { turn: 1, step: 1, callId: 'c4', name: 'defuddle_save', arguments: JSON.stringify({ url: 'https://example.com', path: 'clips/page.md' }) } },
+    { type: 'tool/call', seq: 5, data: { turn: 1, step: 1, callId: 'c5', name: 'read', arguments: JSON.stringify({ file_path: 'notes.md' }) } },
+  ]
+  const candidates = collectTurnArtifacts(sessionWith(events, '/workspace/demo'), 1)
+  assert.equal(candidates.find(c => c.path === 'clips/page.md').source, 'presented')
+  assert.equal(candidates.find(c => c.path === 'draft.md').source, 'file-tool')
+  assert.deepEqual(selectAutoArchiveCandidates(candidates, true).map(c => c.path).sort(), ['clips/page.md', 'final.md'])
+  const all = selectAutoArchiveCandidates(candidates, false).map(c => c.path).sort()
+  assert.ok(all.includes('draft.md') && all.includes('notes.md'))
 })

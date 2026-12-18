@@ -15,6 +15,7 @@ import { structureOcrMarkdown } from './artifacts/ocr-structure.js'
 import { createOcrSettingsStore } from './ocr-settings.js'
 import { LocalOcrManager } from './local-ocr-manager.js'
 import { CiriBridgeManager, type CiriServiceLike } from './ciri-bridge.js'
+import { TeamSyncManager } from './team-sync.js'
 import {
   BASE_AI_KNOWLEDGE,
   BASE_CIRI_KNOWLEDGE,
@@ -29,7 +30,7 @@ import { clipWebPage } from './web-clip.js'
 import { TaskStore } from './tasks.js'
 import { WikiBuildQueue } from './wiki/build-queue.js'
 import { revealLocalPath } from './reveal.js'
-import { collectTurnArtifacts, lastAssistantRoute } from './artifacts/collect.js'
+import { collectTurnArtifacts, lastAssistantRoute, selectAutoArchiveCandidates } from './artifacts/collect.js'
 import { cleanSessionText, collectTurnText, DreamStore, localClock, runDream, type DreamEntry } from './dream.js'
 import { createDreamSettingsStore } from './dream-settings.js'
 import { createRulesSettingsStore } from './rules-settings.js'
@@ -841,6 +842,36 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     return dreamRoute()
   }
 
+  // 团队同步（Git / Gitee / 云盘）与团队自动整理（日/月/区间 + 手动触发）
+  const teamSyncManager = managementProvider !== undefined && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
+    ? new TeamSyncManager({
+        dataDir: dirname(resolved.databasePath),
+        artifactsRoot: resolved.artifactArchivePath ?? join(dirname(resolved.databasePath), 'artifacts'),
+        provider: managementProvider,
+        completeModel: async ({ system, user }) => {
+          const route = await resolveWikiDefaultRoute().catch(() => undefined)
+          if (!route) return ''
+          let text = ''
+          for await (const chunk of runtime.llm.stream({
+            provider: route.provider,
+            model: route.model,
+            system,
+            messages: [{ id: randomBytes(8).toString('hex'), role: 'user', source: { kind: 'plugin', plugin: 'dsh-knowledge:team-digest' }, content: [{ type: 'text', text: user }] }],
+            temperature: 0.2,
+            maxTokens: 4096,
+          })) {
+            if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') text += (chunk as { text: string }).text
+          }
+          return text
+        },
+        logger: runtime.logger,
+      })
+    : undefined
+  if (teamSyncManager !== undefined) {
+    teamSyncManager.start()
+    runtime.effect(() => () => teamSyncManager.dispose(), 'dsh-knowledge.team-sync')
+  }
+
   // OpenViking 轮次结束长期记忆自动沉淀（仅在 OPENVIKING_URL 启用时后台异步触发，100% fail-open）
   runtime.on('agent/turn-stopping', ({ agent, turn }) => {
     const ov = managementProvider?.openVikingAdapter()
@@ -939,40 +970,6 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   const noteHandleCodec = new KnowledgeNoteHandleCodec(randomBytes(32))
   const tencentDocs = createTencentDocsBridge(runtime, provider)
   const knowledgeShares = new KnowledgeShareStore(resolved.databasePath ?? join(process.cwd(), '.knowledge-shares'))
-  const meetingSnapshot = async (): Promise<{ available: boolean; tool?: string; summary?: string; error?: string }> => {
-    const tools = (runtime.get('tools') ?? runtime.tools) as {
-      schemas?: () => Array<{ name: string }>
-      execute?: (input: { name: string; arguments: unknown; signal: AbortSignal; callId: never }) => Promise<{ value?: unknown; content?: unknown; isError?: boolean }>
-    } | undefined
-    if (tools?.schemas === undefined || tools.execute === undefined) return { available: false }
-    for (const name of ['meeting_agent_status', 'meeting_status']) {
-      if (!tools.schemas().some(tool => tool.name === name)) continue
-      try {
-        const result = await tools.execute({
-          name,
-          arguments: {},
-          signal: AbortSignal.timeout(5_000),
-          callId: `knowledge-morning:${Date.now()}` as never,
-        })
-        const status = result.value ?? result.content
-        return { available: true, tool: name, summary: describeMeeting(status) }
-      } catch (error) {
-        return { available: false, tool: name, error: error instanceof Error ? error.message : String(error) }
-      }
-    }
-    return { available: false }
-  }
-  const morningBrief = async (day?: string): Promise<unknown> => {
-    const resolvedDay = day ?? new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })
-    let brief: unknown
-    try {
-      if (journalRuntime) brief = await journalBrowse('GET', '/brief', {}, new URLSearchParams({ day: resolvedDay }))
-    } catch (error) {
-      runtime.logger.warn(`dsh-knowledge: morning brief failed open: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    const meeting = await meetingSnapshot()
-    return { day: resolvedDay, brief, meeting }
-  }
   const managementEmbedToken = randomBytes(32).toString('base64url')
   if (resolved.autoWritableMountEnabled) {
     const onAgentEvent = runtime.on.bind(runtime) as (name: string, listener: (payload: { agent: { session: { header: { cwd?: string } } } }, next: () => Promise<unknown>) => Promise<unknown>) => unknown
@@ -1027,11 +1024,13 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   if (artifactArchiver !== undefined) {
     const archive = artifactArchiver
     runtime.on('agent/turn-stopping', async ({ agent, turn }) => {
+      const archiveFinalOnly = rulesSettings.read().archiveFinalOnly !== false
       const candidates = collectTurnArtifacts(agent.session, turn)
       const workspaceChanges = runtime.get('workspaceChanges') as {
         summary?: (turn?: number) => { files?: Array<{ path?: unknown }> } | Promise<{ files?: Array<{ path?: unknown }> }>
       } | undefined
-      if (workspaceChanges?.summary !== undefined) {
+      // 默认只归档最终成品（present / 网页剪藏）：工作区里所有被改过的文件属于中间产物，不再并入候选。
+      if (!archiveFinalOnly && workspaceChanges?.summary !== undefined) {
         try {
           const summary = await workspaceChanges.summary(turn)
           for (const file of summary?.files ?? []) {
@@ -1044,8 +1043,10 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         }
       }
       if (candidates.length === 0) return
-      const uploadCandidates = candidates.filter(candidate => candidate.source === 'upload')
-      const generatedCandidates = candidates.filter(candidate => candidate.source !== 'upload')
+      const selected = selectAutoArchiveCandidates(candidates, archiveFinalOnly)
+      if (selected.length === 0) return
+      const uploadCandidates = selected.filter(candidate => candidate.source === 'upload')
+      const generatedCandidates = selected.filter(candidate => candidate.source !== 'upload')
       const baseContext = {
         sessionId: agent.session.id,
         ...(agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }),
@@ -1062,10 +1063,27 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         }
         // 2) 所有会话中生成/交付的文件与产出统一进入「会话文件」；Ciri 自己沉淀的大脑记忆与自进化技能由 CiriBridge 归档进「Ciri 知识库」
         if (generatedCandidates.length > 0) {
-          await archive.ingest(generatedCandidates, {
+          const summary = await archive.ingest(generatedCandidates, {
             ...baseContext,
             knowledgeBaseName: BASE_SESSION_FILES,
           })
+          // 仅将 Agent 在会话中生成/修改的文档写入文件修改树
+          if (managementProvider !== undefined) {
+            for (const item of summary.items) {
+              if (!item.entryId || (item.action !== 'created' && item.action !== 'updated')) continue
+              const entry = await managementProvider.get(item.entryId).catch(() => undefined)
+              if (entry !== undefined) {
+                managementProvider.revisionTree.record({
+                  entryId: entry.id,
+                  version: entry.version,
+                  actor: 'agent',
+                  action: item.action === 'created' ? 'create' : 'edit',
+                  summary: `Agent 会话${item.action === 'created' ? '生成' : '修改'}（第 ${turn} 轮）`,
+                  body: entry.body,
+                })
+              }
+            }
+          }
         }
       } catch (error) {
         runtime.logger.warn(`dsh-knowledge: 制品归档失败: ${error instanceof Error ? error.message : String(error)}`)
@@ -1227,7 +1245,6 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           worklogBrowser: journalBrowse,
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           tencentDocs,
-          morning: morningBrief,
           knowledgeShares,
         })
       }
@@ -1299,6 +1316,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               status: () => ciriBridge.status(),
               updateSettings: (patch: Record<string, unknown>) => ciriBridge.updateSettings(patch as never),
               sync: (options?: { forceExportDigest?: boolean }) => ciriBridge.syncNow(options),
+            },
+          }),
+          ...(teamSyncManager === undefined ? {} : {
+            teamSync: {
+              status: () => teamSyncManager.status(),
+              updateSettings: (patch: Record<string, unknown>) => teamSyncManager.updateSettings(patch as never),
+              sync: (direction?: 'both' | 'push' | 'pull') => teamSyncManager.syncNow(direction),
+              digest: (input: { mode: 'daily' | 'monthly' | 'range'; date?: string; month?: string; startDate?: string; endDate?: string; baseIds?: string[] }) => teamSyncManager.runTeamDigest(input),
             },
           }),
           ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
@@ -1470,7 +1495,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           tasks: () => taskStore.list(),
           rulesSettings: {
             read: () => rulesSettings.read(),
-            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; onboardingCompleted?: boolean }) => {
+            write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }) => {
               const prevSave = rulesSettings.read().allowAgentSave
               const saved = rulesSettings.write(patch as Parameters<typeof rulesSettings.write>[0])
               if (patch.wikiConcurrency !== undefined) wikiBuildQueue?.setConcurrency(saved.wikiConcurrency)
@@ -1479,7 +1504,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             },
             preview: () => {
               const current = rulesSettings.read()
-              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, autoBuildWiki: current.autoBuildWiki, featureRoutes: current.featureRoutes, forgetting: current.forgetting, allowAgentSave: current.allowAgentSave, showAiKnowledgeBase: current.showAiKnowledgeBase, onboardingCompleted: current.onboardingCompleted }
+              return { policy: 'conservative' as const, system: describeExtractionPrompt(current.rules), rules: current.rules, autoIngest: current.autoIngest, wikiSchema: current.wikiSchema, wikiProvider: current.wikiProvider, wikiModel: current.wikiModel, wikiConcurrency: current.wikiConcurrency, autoBuildWiki: current.autoBuildWiki, featureRoutes: current.featureRoutes, forgetting: current.forgetting, allowAgentSave: current.allowAgentSave, showAiKnowledgeBase: current.showAiKnowledgeBase, archiveFinalOnly: current.archiveFinalOnly, onboardingCompleted: current.onboardingCompleted }
             },
           },
           getSessionRoute: () => resolveHostDefaultModel() ?? lastMainSessionRoute,
@@ -1665,7 +1690,6 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             }
           },
           tencentDocs,
-          morning: morningBrief,
           knowledgeShares,
           ...(cloudSync === undefined ? {} : { cloudSync }),
         })

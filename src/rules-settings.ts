@@ -49,6 +49,8 @@ export interface RulesSettings {
   allowAgentSave: boolean
   /** 是否在用户可见的知识库列表与资料库目录中显示「AI 知识库」（默认 false，隐藏） */
   showAiKnowledgeBase: boolean
+  /** 是否只自动归档本轮最终交付的成品（present / 网页剪藏等）；默认 true，不保存中间文件 */
+  archiveFinalOnly: boolean
   /** 是否已完成首次使用配置引导 */
   onboardingCompleted: boolean
 }
@@ -98,6 +100,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
     forgetting: sanitizeForgettingPolicy(defaults.forgetting ?? DEFAULT_FORGETTING_POLICY),
     allowAgentSave: defaults.allowAgentSave ?? false,
     showAiKnowledgeBase: defaults.showAiKnowledgeBase ?? false,
+    archiveFinalOnly: defaults.archiveFinalOnly ?? true,
     onboardingCompleted: defaults.onboardingCompleted ?? false,
   }
   const path = databasePath === undefined || databasePath === ':memory:' ? undefined : join(dirname(databasePath), FILE)
@@ -122,6 +125,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         forgetting: sanitizeForgettingPolicy(raw.forgetting ?? current.forgetting),
         allowAgentSave: typeof raw.allowAgentSave === 'boolean' ? raw.allowAgentSave : current.allowAgentSave,
         showAiKnowledgeBase: typeof raw.showAiKnowledgeBase === 'boolean' ? raw.showAiKnowledgeBase : current.showAiKnowledgeBase,
+        archiveFinalOnly: typeof raw.archiveFinalOnly === 'boolean' ? raw.archiveFinalOnly : current.archiveFinalOnly,
         onboardingCompleted: typeof raw.onboardingCompleted === 'boolean' ? raw.onboardingCompleted : current.onboardingCompleted,
       }
     } catch {
@@ -162,6 +166,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
           : current.forgetting,
         allowAgentSave: typeof patch.allowAgentSave === 'boolean' ? patch.allowAgentSave : current.allowAgentSave,
         showAiKnowledgeBase: typeof patch.showAiKnowledgeBase === 'boolean' ? patch.showAiKnowledgeBase : current.showAiKnowledgeBase,
+        archiveFinalOnly: typeof patch.archiveFinalOnly === 'boolean' ? patch.archiveFinalOnly : current.archiveFinalOnly,
         onboardingCompleted: typeof patch.onboardingCompleted === 'boolean' ? patch.onboardingCompleted : current.onboardingCompleted,
       }
       if (path !== undefined) {

@@ -55,7 +55,7 @@ test('a completed turn archives presented deliverables into the knowledge base w
     apiPrefix: '/knowledge-api/v1', extractionEnabled: false, defaultScope: 'project',
     artifactArchivePath: join(root, 'archives'),
     artifactArchiveEnabled: true,
-    artifactArchiveBaseName: '制品归档',
+    artifactArchiveBaseName: '会话文件',
   })
   t.after(async () => {
     await observer.close()
@@ -96,7 +96,7 @@ test('a completed turn archives presented deliverables into the knowledge base w
 
   const hit = await waitFor(async () => {
     const bases = await observer.listKnowledgeBases()
-    const base = bases.find(item => item.name === '制品归档')
+    const base = bases.find(item => item.name === '会话文件')
     if (base === undefined) return undefined
     const index = await observer.listDocumentIndex({ knowledgeBaseIds: [base.id], query: 'summary', limit: 10 })
     const document = index.items.find(item => item.title.includes('summary.md'))
@@ -116,24 +116,31 @@ test('a completed turn archives presented deliverables into the knowledge base w
   assert.equal(candidates.length, 0, 'auto archival must not create review candidates')
 
   const upload = await waitFor(async () => {
-    const index = await observer.listDocumentIndex({ knowledgeBaseIds: [hit.base.id], query: '销售', limit: 10 })
-    return index.items.find(item => item.title.includes('销售.md'))
+    for (const base of await observer.listKnowledgeBases()) {
+      const index = await observer.listDocumentIndex({ knowledgeBaseIds: [base.id], query: '销售', limit: 10 })
+      const item = index.items.find(item => item.title.includes('销售.md'))
+      if (item !== undefined) return item
+    }
+    return undefined
   }, 'archived upload')
   const uploadEntry = await observer.get(upload.id)
-  assert.match(uploadEntry.title, /用户上传\/销售\.md/u)
+  assert.match(uploadEntry.title, /销售\.md/u)
   assert.match(uploadEntry.body, /关键词：/u)
   assert.match(uploadEntry.body, /(华东|销量|区域)/u)
   assert.match(uploadEntry.body, /用户上传附件/u)
   assert.equal(uploadEntry.tags.includes('upload'), true)
 
-  const changed = await waitFor(async () => {
-    const index = await observer.listDocumentIndex({ knowledgeBaseIds: [hit.base.id], query: 'changed', limit: 10 })
-    return index.items.find(item => item.title.includes('changed.md'))
-  }, 'archived workspace change')
-  const changedEntry = await observer.get(changed.id)
-  assert.match(changedEntry.body, /关键词：/u)
-  assert.match(changedEntry.body, /(变更|生成|shell)/u)
-  assert.match(changedEntry.body, /任务中变更的文件/u)
+  // 默认只归档最终成品：工作区里被命令修改的普通文件（workspace-change / 中间产物）不自动入库。
+  const changedIndex = await observer.listDocumentIndex({ knowledgeBaseIds: [hit.base.id], query: 'changed', limit: 10 })
+  assert.equal(changedIndex.items.some(item => item.title.includes('changed.md')), false)
+  // 用户上传的附件照常归档；未被 present 的中间写文件（changed.md）不进入任何知识库。
+  const allBases = await observer.listKnowledgeBases()
+  const allHits = []
+  for (const base of allBases) {
+    const index = await observer.listDocumentIndex({ knowledgeBaseIds: [base.id], query: 'changed', limit: 10 })
+    allHits.push(...index.items)
+  }
+  assert.equal(allHits.some(item => item.title.includes('changed.md')), false)
 
   // The first model step of a turn provisions a writable mount when the
   // project had none, so completed-turn write-back is never blocked.

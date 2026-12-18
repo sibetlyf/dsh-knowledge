@@ -110,6 +110,7 @@ export function registerMinimalKbTools(
       properties: {
         id: { type: 'string', description: 'kb_search 返回的 id（如 wiki:xxx 或文档 ID），原样传入，不要自行构造。' },
         maxChars: { type: 'integer', description: '最多返回字符数，默认 12000，最大 40000。' },
+        includeHistory: { type: 'boolean', description: '是否附带该文档的人与 Agent 修改树摘要，默认 false。' },
       },
       required: ['id'],
     },
@@ -138,7 +139,16 @@ export function registerMinimalKbTools(
           ? `${entry.body.slice(0, maxChars)}\n\n…（已截断，共 ${entry.body.length} 字）`
           : entry.body
         const folder = entry.group ? ` | 文件夹: ${entry.group}` : ''
-        return `# ${entry.title}\n> ID: ${entry.id}${folder} | 更新: ${entry.updatedAt}\n\n${body}`
+        let historyBlock = ''
+        if (args.includeHistory === true) {
+          const tree = (provider as unknown as { revisionTree?: { listByEntry(eid: string, limit?: number): Array<{ id: string; parentId: string | null; version: number; actor: string; action: string; summary: string; createdAt: string }> } }).revisionTree
+          const nodes = tree?.listByEntry(entry.id, 15) ?? []
+          if (nodes.length > 0) {
+            const lines = nodes.map(n => `- v${n.version} [${n.actor === 'human' ? '人工' : 'Agent'}/${n.action}] ${n.createdAt.slice(0, 16).replace('T', ' ')}：${n.summary}`)
+            historyBlock = `\n\n## 修改树（仅记录人与 Agent 修改）\n${lines.join('\n')}`
+          }
+        }
+        return `# ${entry.title}\n> ID: ${entry.id}${folder} | 更新: ${entry.updatedAt}\n\n${body}${historyBlock}`
       }
 
       return `未找到 ID 为「${id}」的 Wiki 页面或文档。`
@@ -191,6 +201,15 @@ export function registerMinimalKbTools(
         scope: { kind: 'global' },
         confidence: 0.9,
       }), exec.signal)
+      const tree = (provider as unknown as { revisionTree?: { record(i: unknown): unknown } }).revisionTree
+      tree?.record({
+        entryId: created.id,
+        version: created.version,
+        actor: 'agent',
+        action: 'create',
+        summary: `Agent 通过 kb_save 保存至「${folder}」`,
+        body: created.body,
+      })
       return `已保存到「${BASE_FAVORITES} / ${folder}」（ID: ${created.id}）。`
     },
   }
