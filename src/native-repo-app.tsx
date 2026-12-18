@@ -859,6 +859,7 @@ export function KnowledgeNativeRepo({
     setReloadToken(value => value + 1)
   }
   const [rowNotice, setRowNotice] = useState('')
+  const [baseDeleteBusy, setBaseDeleteBusy] = useState<string>()
   // File-management dialogs: move one document, or create a knowledge base.
   const [moveDraft, setMoveDraft] = useState<{ row: RepoDocument; baseId: string; group: string; wholeGroup: boolean }>()
   const [newBaseDraft, setNewBaseDraft] = useState<{ name: string }>()
@@ -1850,6 +1851,31 @@ export function KnowledgeNativeRepo({
   }, [selection])
 
   const refresh = useCallback(() => { setReloadToken(value => value + 1) }, [])
+  // 右键知识库 → 删除：后端要求先归档再永久删除（default 知识库不可删）。
+  const deleteBase = async (baseId: string, baseName: string): Promise<void> => {
+    setRowMenu(undefined)
+    if (apiBase === undefined || baseDeleteBusy !== undefined) return
+    const target = bases.find(entry => entry.id === baseId)
+    const count = target?.count ?? 0
+    const text = count > 0
+      ? `确定删除知识库「${baseName}」吗？\n\n将先归档再永久删除该知识库及其中的 ${count} 篇文档、Wiki 页面和挂载关系，删除后不可恢复。`
+      : `确定删除知识库「${baseName}」吗？\n\n将先归档再永久删除该知识库及其挂载关系，删除后不可恢复。`
+    if (!window.confirm(text)) return
+    setBaseDeleteBusy(baseId)
+    try {
+      await requestJson(apiBase, `knowledge-bases/${encodeURIComponent(baseId)}/archive`, undefined, { method: 'POST' })
+      await requestJson(apiBase, `knowledge-bases/${encodeURIComponent(baseId)}`, undefined, { method: 'DELETE' })
+      setBases(current => current.filter(entry => entry.id !== baseId))
+      setOpenBaseId(current => current === baseId ? undefined : current)
+      setSelection(current => current !== undefined && current.knowledgeBaseId === baseId ? undefined : current)
+      showToast(`已删除知识库「${baseName}」`)
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      showToast(`删除知识库失败：${errorMessage(failure)}`, 'error')
+    } finally {
+      setBaseDeleteBusy(undefined)
+    }
+  }
 
   /** A new note joins the folder the user is currently looking at. */
   const createTargetBase = selection?.knowledgeBaseId ?? bases[0]?.id
@@ -2543,6 +2569,7 @@ export function KnowledgeNativeRepo({
                   setClipDraft({ url: '', mode: 'new', baseId: rowMenu.baseId || bases.find(entry => entry.name === '我的上传')?.id || '', group: '网页抓取' })
                 }}>抓取网页到此资料库…</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewBaseDraft({ name: '' }) }}>新建资料库…</button>
+                <button type="button" role="menuitem" disabled={baseDeleteBusy !== undefined} onClick={() => { void deleteBase(rowMenu.baseId, rowMenu.baseName) }}>{baseDeleteBusy === rowMenu.baseId ? '正在删除知识库…' : '删除这个知识库…'}</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'recent' ? 'all' : 'recent') }}>{navScope === 'recent' ? '返回全部资料库' : '查看最近更新'}</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts') }}>{navScope === 'artifacts' ? '返回全部资料库' : '查看本地产物'}</button>
               </>}
