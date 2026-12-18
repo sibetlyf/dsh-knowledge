@@ -48,6 +48,8 @@ export interface ActivitySessionDag {
   }
 }
 
+import { withBrowserBasePath } from './base-path.js'
+
 const API_PREFIX = '/knowledge-control/v1/activity'
 const CLIENT_HEADER = 'conversation-web'
 
@@ -138,7 +140,7 @@ export async function loadSessionKnowledgeDag(
 }
 
 async function request(path: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetch(`${API_PREFIX}/${path}`, {
+  const response = await fetch(withBrowserBasePath(`${API_PREFIX}/${path}`), {
     headers: { accept: 'application/json', 'x-dsh-knowledge-client': CLIENT_HEADER },
     ...signal === undefined ? {} : { signal },
   })

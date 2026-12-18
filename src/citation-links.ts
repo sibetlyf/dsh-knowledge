@@ -1,3 +1,4 @@
+import { withBrowserBasePath } from './base-path.js'
 import { citationFromFilePath, citationFromHref, type KnowledgeCitation } from './knowledge-citations.js'
 
 /** Intercept only our same-origin inline citations; leave ordinary/file links alone. */
@@ -57,7 +58,7 @@ export function installCitationLinks(open: (citation: KnowledgeCitation) => void
       position()
       try {
         const query = new URLSearchParams({ sessionId: found.ref.sessionId, citation: JSON.stringify(found.ref) })
-        const response = await fetch(`/knowledge-control/v1/activity/citation?${query}`, { signal: request.signal, headers: { 'x-dsh-knowledge-client': 'conversation-web' } })
+        const response = await fetch(withBrowserBasePath(`/knowledge-control/v1/activity/citation?${query}`), { signal: request.signal, headers: { 'x-dsh-knowledge-client': 'conversation-web' } })
         const data = await response.json()
         if (request.signal.aborted || !tooltip) return
         if (!response.ok) throw Error(data.error || '暂时无法读取来源')

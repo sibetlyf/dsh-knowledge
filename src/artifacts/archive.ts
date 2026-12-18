@@ -945,7 +945,16 @@ export class ArtifactArchiver {
       tags,
       scope,
       confidence: 1,
-      source: { sessionId: input.context.sessionId, turn: input.context.turn, evidence: 'verified' },
+      source: {
+        sessionId: input.context.sessionId,
+        turn: input.context.turn,
+        origin: input.context.sessionId === 'manual-upload'
+          ? 'manual-upload'
+          : source === 'upload'
+            ? 'session-attachment'
+            : 'session-output',
+        evidence: 'verified',
+      },
     }
   }
 

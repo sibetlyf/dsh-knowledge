@@ -1,3 +1,5 @@
+import { withBrowserBasePath } from './base-path.js'
+
 /** Connection metadata only: never caches credentials, documents or access grants. */
 const CONNECTION_CONTROL_PATH = '/knowledge-control/v1/connection'
 
@@ -58,7 +60,7 @@ export function createConnectionClient(options: {
   const writes = new Set<Promise<unknown>>()
 
   async function transport(method: 'GET' | 'PUT', body?: Record<string, unknown>, signal?: AbortSignal): Promise<KnowledgeConnectionView> {
-    const response = await fetcher(CONNECTION_CONTROL_PATH, {
+    const response = await fetcher(withBrowserBasePath(CONNECTION_CONTROL_PATH), {
       method, cache: 'no-store',
       headers: { accept: 'application/json', ...body === undefined ? {} : { 'content-type': 'application/json' } },
       ...body === undefined ? {} : { body: JSON.stringify(body) },

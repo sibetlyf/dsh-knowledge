@@ -5,6 +5,8 @@
  * text as a knowledge document through the same management API the library
  * uses, so it is immediately searchable as durable memory.
  */
+import { withBrowserBasePath } from './base-path.js'
+
 const API = '/knowledge-local/v1'
 const HEADERS = { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json', accept: 'application/json' }
 
@@ -65,7 +67,7 @@ export function installSelectionMemory(): () => void {
       const trace = memorySession.sessionId === undefined
         ? `trace:${new Date().toISOString()}`
         : `trace:session:${memorySession.sessionId}`
-      const response = await fetch(`${API}/entries`, {
+      const response = await fetch(withBrowserBasePath(`${API}/entries`), {
         method: 'POST',
         credentials: 'include',
         headers: HEADERS,
@@ -83,11 +85,11 @@ export function installSelectionMemory(): () => void {
 
   /** Reuse the dedicated base, creating it on first use. */
   const ensureBase = async (): Promise<string> => {
-    const listed = await fetch(`${API}/knowledge-bases`, { credentials: 'include', headers: HEADERS })
+    const listed = await fetch(withBrowserBasePath(`${API}/knowledge-bases`), { credentials: 'include', headers: HEADERS })
     const bases = listed.ok ? (await listed.json().catch(() => [])) as Array<{ id?: string; name?: string }> : []
     const existing = Array.isArray(bases) ? bases.find(base => base.name === '我的收藏') : undefined
     if (existing?.id !== undefined) return existing.id
-    const created = await fetch(`${API}/knowledge-bases`, {
+    const created = await fetch(withBrowserBasePath(`${API}/knowledge-bases`), {
       method: 'POST',
       credentials: 'include',
       headers: HEADERS,

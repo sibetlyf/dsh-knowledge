@@ -466,7 +466,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       WITH document_index AS (
         SELECT
           id, knowledge_base_id, rel_path, title, entry_count, content_hash, document_group,
-          document_state, finalized_at, finalization_note, created_at, updated_at,
+          document_state, finalized_at, finalization_note, source_session_id, source_origin, source_turn,
+          created_at, updated_at,
           (SELECT source_path FROM knowledge_document_sources s
             WHERE s.entry_id=knowledge_documents.id) AS source_path,
           CASE WHEN rel_path='README.md' THEN 0 ELSE 1 END AS sort_rank
@@ -963,16 +964,19 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       ...draft, id, status: 'active', documentState: 'open', version: 1,
       createdAt: timestamp, updatedAt: timestamp,
     }
+    const srcCols = resolveSourceColumns(draft.source, draft.tags)
     this.db.prepare(`
       INSERT INTO knowledge_entries (
         id,knowledge_base_id,title,body,type,tags_json,scope_kind,scope_id,confidence,status,
-        document_state,finalized_at,finalization_note,version,content_hash,source_json,created_at,updated_at,document_group
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,'open',NULL,NULL,?,?,?,?,?,?)
+        document_state,finalized_at,finalization_note,version,content_hash,source_json,
+        source_session_id,source_origin,source_turn,created_at,updated_at,document_group
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,'open',NULL,NULL,?,?,?,?,?,?,?,?,?)
     `).run(
       id, draft.knowledgeBaseId, draft.title, draft.body, draft.type, JSON.stringify(draft.tags), draft.scope.kind,
       draft.scope.kind === 'project' ? draft.scope.id : null, draft.confidence, 'active', 1,
-      contentHash(draft), draft.source === undefined ? null : JSON.stringify(draft.source), timestamp, timestamp,
-      draft.group,
+      contentHash(draft), draft.source === undefined ? null : JSON.stringify(draft.source),
+      srcCols.sourceSessionId, srcCols.sourceOrigin, srcCols.sourceTurn,
+      timestamp, timestamp, draft.group,
     )
     this.writeVersion(entry, 'create')
     this.upsertFts(entry)
@@ -1139,19 +1143,24 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       createdAt: current.createdAt,
       updatedAt: timestamp,
     }
+    const effectiveSource = draft.source ?? current.source
+    const entryWithSource: KnowledgeEntry = effectiveSource === undefined ? entry : { ...entry, source: effectiveSource }
+    const srcCols = resolveSourceColumns(effectiveSource, draft.tags)
     this.db.prepare(`
       UPDATE knowledge_entries SET
         knowledge_base_id=?,title=?,body=?,type=?,tags_json=?,scope_kind=?,scope_id=?,confidence=?,status='active',
-        version=?,content_hash=?,source_json=?,updated_at=?,document_group=?
+        version=?,content_hash=?,source_json=?,source_session_id=?,source_origin=?,source_turn=?,updated_at=?,document_group=?
       WHERE id=?
     `).run(
       draft.knowledgeBaseId, draft.title, draft.body, draft.type, JSON.stringify(draft.tags), draft.scope.kind,
-      draft.scope.kind === 'project' ? draft.scope.id : null, draft.confidence, entry.version,
-      contentHash(draft), draft.source === undefined ? null : JSON.stringify(draft.source), timestamp, draft.group, id,
+      draft.scope.kind === 'project' ? draft.scope.id : null, draft.confidence, entryWithSource.version,
+      contentHash(draft), effectiveSource === undefined ? null : JSON.stringify(effectiveSource),
+      srcCols.sourceSessionId, srcCols.sourceOrigin, srcCols.sourceTurn,
+      timestamp, draft.group, id,
     )
-    this.writeVersion(entry, changeKind)
-    this.upsertFts(entry)
-    return entry
+    this.writeVersion(entryWithSource, changeKind)
+    this.upsertFts(entryWithSource)
+    return entryWithSource
   }
 
   async archive(id: string): Promise<KnowledgeEntry> {
@@ -3191,16 +3200,19 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   }
 
   private upsertProjectedDocument(entry: KnowledgeEntry, relPath: string, projectedHash: string): void {
+    const srcCols = resolveSourceColumns(entry.source, entry.tags)
     this.db.prepare(`
       INSERT INTO knowledge_documents(
         id,knowledge_base_id,rel_path,title,content,entry_count,content_hash,
-        document_state,finalized_at,finalization_note,created_at,updated_at,document_group
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+        document_state,finalized_at,finalization_note,source_session_id,source_origin,source_turn,
+        created_at,updated_at,document_group
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET
         knowledge_base_id=excluded.knowledge_base_id,rel_path=excluded.rel_path,
         title=excluded.title,content=excluded.content,entry_count=excluded.entry_count,
         content_hash=excluded.content_hash,document_state=excluded.document_state,
         finalized_at=excluded.finalized_at,finalization_note=excluded.finalization_note,
+        source_session_id=excluded.source_session_id,source_origin=excluded.source_origin,source_turn=excluded.source_turn,
         updated_at=excluded.updated_at,document_group=excluded.document_group
       WHERE knowledge_documents.knowledge_base_id<>excluded.knowledge_base_id
          OR knowledge_documents.content_hash<>excluded.content_hash
@@ -3210,10 +3222,14 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
          OR knowledge_documents.document_state<>excluded.document_state
          OR knowledge_documents.finalized_at IS NOT excluded.finalized_at
          OR knowledge_documents.finalization_note IS NOT excluded.finalization_note
+         OR knowledge_documents.source_session_id IS NOT excluded.source_session_id
+         OR knowledge_documents.source_origin<>excluded.source_origin
+         OR knowledge_documents.source_turn IS NOT excluded.source_turn
          OR knowledge_documents.document_group<>excluded.document_group
     `).run(
       entry.id, entry.knowledgeBaseId, relPath, entry.title, renderEntryContent(entry), 1, projectedHash,
       entry.documentState, entry.finalizedAt ?? null, entry.finalizationNote ?? null,
+      srcCols.sourceSessionId, srcCols.sourceOrigin, srcCols.sourceTurn,
       entry.createdAt, entry.updatedAt, entry.group ?? '',
     )
   }
@@ -3314,6 +3330,28 @@ function rowToEntry(row: SqlRow): KnowledgeEntry {
   }
 }
 
+function resolveSourceColumns(
+  source: KnowledgeDraft['source'],
+  tags: readonly string[],
+): { sourceSessionId: string | null; sourceOrigin: string; sourceTurn: number | null } {
+  const rawSid = typeof source?.sessionId === 'string' ? source.sessionId.trim() : ''
+  const isManualUpload = rawSid === 'manual-upload'
+  const sourceSessionId = rawSid.length > 0 && !isManualUpload ? rawSid : null
+  const sourceTurn = typeof source?.turn === 'number' && Number.isInteger(source.turn) && source.turn >= 0
+    ? source.turn
+    : null
+  let sourceOrigin = typeof source?.origin === 'string' ? source.origin.trim() : ''
+  if (!sourceOrigin) {
+    if (isManualUpload) sourceOrigin = 'manual-upload'
+    else if (sourceSessionId) sourceOrigin = 'session'
+    else if (tags.includes('外部文档')) sourceOrigin = 'connector'
+    else if (tags.includes('团队资料')) sourceOrigin = 'team-sync'
+    else if (tags.includes('我的收藏')) sourceOrigin = 'favorite'
+    else if (tags.includes('网页抓取')) sourceOrigin = 'web-clip'
+  }
+  return { sourceSessionId, sourceOrigin, sourceTurn }
+}
+
 function rowToDocument(row: SqlRow): KnowledgeDocument {
   return {
     id: String(row.id),
@@ -3327,6 +3365,9 @@ function rowToDocument(row: SqlRow): KnowledgeDocument {
     documentState: row.document_state == null ? 'open' : String(row.document_state) as KnowledgeDocument['documentState'],
     ...row.finalized_at == null ? {} : { finalizedAt: String(row.finalized_at) },
     ...row.finalization_note == null ? {} : { finalizationNote: String(row.finalization_note) },
+    ...row.source_session_id == null ? {} : { sourceSessionId: String(row.source_session_id) },
+    ...row.source_origin == null || String(row.source_origin).length === 0 ? {} : { sourceOrigin: String(row.source_origin) },
+    ...row.source_turn == null ? {} : { sourceTurn: Number(row.source_turn) },
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   }
@@ -3345,6 +3386,9 @@ function rowToDocumentSummary(row: SqlRow): KnowledgeDocumentSummary {
     ...row.finalized_at == null ? {} : { finalizedAt: String(row.finalized_at) },
     ...row.finalization_note == null ? {} : { finalizationNote: String(row.finalization_note) },
     ...row.source_path == null ? {} : { sourcePath: String(row.source_path) },
+    ...row.source_session_id == null ? {} : { sourceSessionId: String(row.source_session_id) },
+    ...row.source_origin == null || String(row.source_origin).length === 0 ? {} : { sourceOrigin: String(row.source_origin) },
+    ...row.source_turn == null ? {} : { sourceTurn: Number(row.source_turn) },
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   }

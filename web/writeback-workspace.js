@@ -48,8 +48,13 @@ export function createWritebackWorkspace({ element, actionButton, openConfirm, s
     } catch (error) { if (!controller.signal.aborted && !disposed) moreError = error.message }
     finally { if (moreRequest === controller) { moreRequest = undefined; updateFooter() } }
   }
+  function webBasePrefix() {
+    const web = typeof document !== 'undefined' ? document.querySelector('meta[name="dsh-knowledge-web"]')?.content || '' : ''
+    const idx = web.lastIndexOf('/knowledge')
+    return idx > 0 ? web.slice(0, idx).replace(/\/+$/u, '') : ''
+  }
   async function fetchJson(params, method = 'GET', signal) {
-    const response = await fetch(`/knowledge-control/v1/writeback-jobs?${params}`, { method, credentials: 'same-origin', headers: { 'x-dsh-knowledge-client': 'management-web' }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) })
+    const response = await fetch(`${webBasePrefix()}/knowledge-control/v1/writeback-jobs?${params}`, { method, credentials: 'same-origin', headers: { 'x-dsh-knowledge-client': 'management-web' }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.error || `读取回写队列失败（${response.status}）`)
     return data

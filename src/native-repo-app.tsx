@@ -3,6 +3,7 @@ import { createMarkdownEditor } from './web-note-editor.js'
 import { marked } from 'marked'
 import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
+import { withBrowserBasePath } from './base-path.js'
 
 function isAiKnowledgeBaseDisplayName(name: string): boolean {
   const trimmed = name.trim()
@@ -679,7 +680,7 @@ export function apiBaseFromManagementHtml(html: string): string | undefined {
     if (!/name\s*=\s*["']dsh-knowledge-api["']/iu.test(tag)) continue
     const content = /content\s*=\s*["']([^"']*)["']/iu.exec(tag)?.[1]?.trim() ?? ''
     const normalized = content.replace(/\/+$/u, '')
-    if (normalized.startsWith('/') && !normalized.startsWith('//')) return normalized
+    if (normalized.startsWith('/') && !normalized.startsWith('//')) return withBrowserBasePath(normalized)
   }
   return undefined
 }
@@ -699,7 +700,7 @@ async function discoverApiBase(pagePath: string, signal: AbortSignal): Promise<s
   } catch {
     // A page that cannot be read keeps the documented default prefix.
   }
-  return DEFAULT_MANAGEMENT_API_BASE
+  return withBrowserBasePath(DEFAULT_MANAGEMENT_API_BASE)
 }
 
 function sourceExtension(sourcePath: string | undefined): string {
@@ -1424,7 +1425,7 @@ export function KnowledgeNativeRepo({
   const [dreamDay, setDreamDay] = useState('')
   const loadDream = async (): Promise<void> => {
     try {
-      const response = await fetch('/knowledge-control/v1/dream', {
+      const response = await fetch(withBrowserBasePath('/knowledge-control/v1/dream'), {
         credentials: 'include',
         cache: 'no-store',
         headers: { 'x-dsh-knowledge-client': 'management-web', accept: 'application/json' },
@@ -1452,7 +1453,7 @@ export function KnowledgeNativeRepo({
     setDreamBusy(true)
     setDreamNotice('')
     try {
-      const response = await fetch('/knowledge-control/v1/dream', {
+      const response = await fetch(withBrowserBasePath('/knowledge-control/v1/dream'), {
         method: 'PUT',
         credentials: 'include',
         headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' },
@@ -1478,7 +1479,7 @@ export function KnowledgeNativeRepo({
     setDreamBusy(true)
     setDreamNotice('正在整理…')
     try {
-      const response = await fetch('/knowledge-control/v1/dream', {
+      const response = await fetch(withBrowserBasePath('/knowledge-control/v1/dream'), {
         method: 'POST',
         credentials: 'include',
         headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' },
@@ -1580,7 +1581,7 @@ export function KnowledgeNativeRepo({
   const [proposalBusy, setProposalBusy] = useState(false)
   const loadRuleProposals = async (): Promise<void> => {
     try {
-      const response = await fetch('/knowledge-control/v1/rule-proposals', { credentials: 'include', cache: 'no-store', headers: { 'x-dsh-knowledge-client': 'management-web', accept: 'application/json' } })
+      const response = await fetch(withBrowserBasePath('/knowledge-control/v1/rule-proposals'), { credentials: 'include', cache: 'no-store', headers: { 'x-dsh-knowledge-client': 'management-web', accept: 'application/json' } })
       if (!response.ok) return
       const data = await response.json() as { proposals?: RuleProposalItem[] }
       setRuleProposals(Array.isArray(data.proposals) ? data.proposals : [])
@@ -1591,7 +1592,7 @@ export function KnowledgeNativeRepo({
     setProposalBusy(true)
     setRulesNotice('正在根据规则与 lint 结果生成建议…')
     try {
-      const response = await fetch('/knowledge-control/v1/rule-proposals/generate', { method: 'POST', credentials: 'include', headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' }, body: '{}' })
+      const response = await fetch(withBrowserBasePath('/knowledge-control/v1/rule-proposals/generate'), { method: 'POST', credentials: 'include', headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' }, body: '{}' })
       const payload = await response.json().catch(() => ({})) as { error?: string }
       if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`)
       await loadRuleProposals()
@@ -1606,7 +1607,7 @@ export function KnowledgeNativeRepo({
     if (proposalBusy) return
     setProposalBusy(true)
     try {
-      const response = await fetch('/knowledge-control/v1/rule-proposals/decide', { method: 'POST', credentials: 'include', headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' }, body: JSON.stringify({ id, decision }) })
+      const response = await fetch(withBrowserBasePath('/knowledge-control/v1/rule-proposals/decide'), { method: 'POST', credentials: 'include', headers: { 'x-dsh-knowledge-client': 'management-web', 'content-type': 'application/json' }, body: JSON.stringify({ id, decision }) })
       const payload = await response.json().catch(() => ({})) as { error?: string }
       if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`)
       await loadRuleProposals()

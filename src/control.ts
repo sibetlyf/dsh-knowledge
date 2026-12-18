@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { resolveHostBasePath, withBasePath } from './base-path.js'
 import type { KnowledgeConnectionSettings } from './connection.js'
 import type { RuntimeContextLike } from './runtime.js'
 
@@ -45,7 +46,7 @@ export function registerKnowledgeControl(
     path: KNOWLEDGE_CONTROL_PATH,
     handler: async (req, res) => {
       try {
-        await dispatch(req, res, options)
+        await dispatch(req, res, options, resolveHostBasePath(ctx))
       } catch (error) {
         sendControlError(res, error)
       }
@@ -57,10 +58,11 @@ async function dispatch(
   req: IncomingMessage,
   res: ServerResponse,
   options: KnowledgeControlOptions,
+  publicBasePath: string,
 ): Promise<void> {
   const method = req.method ?? 'GET'
   if (method === 'GET') {
-    return sendJson(res, 200, connectionView(options.current(), options))
+    return sendJson(res, 200, connectionView(options.current(), options, publicBasePath))
   }
   if (method !== 'PUT') {
     res.setHeader('allow', 'GET, PUT')
@@ -76,14 +78,18 @@ async function dispatch(
     throw controlError(409, '中央知识库服务不能再连接另一台远程知识库。')
   }
   const active = await options.update(update)
-  sendJson(res, 200, connectionView(active, options))
+  sendJson(res, 200, connectionView(active, options, publicBasePath))
 }
 
 function connectionView(
   settings: KnowledgeConnectionSettings,
   options: Pick<KnowledgeControlOptions, 'canSwitchRemote' | 'writable' | 'managementAvailable' | 'managementPath'>,
+  publicBasePath: string,
 ): KnowledgeConnectionView {
   const managementAvailable = resolveBoolean(options.managementAvailable)
+  const resolvedManagementPath = options.managementPath !== undefined
+    ? withBasePath(options.managementPath, publicBasePath)
+    : undefined
   return {
     backend: settings.backend,
     remoteTimeoutMs: settings.remoteTimeoutMs,
@@ -92,8 +98,8 @@ function connectionView(
     writable: options.writable,
     managementAvailable,
     ...settings.remoteUrl === undefined ? {} : { remoteUrl: settings.remoteUrl },
-    ...managementAvailable && options.managementPath !== undefined
-      ? { managementPath: options.managementPath }
+    ...managementAvailable && resolvedManagementPath !== undefined
+      ? { managementPath: resolvedManagementPath }
       : {},
   }
 }

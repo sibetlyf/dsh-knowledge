@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { resolveHostBasePath, withBasePath } from './base-path.js'
 import type { RuntimeContextLike } from './runtime.js'
 
 interface Asset {
@@ -50,17 +51,33 @@ export function registerKnowledgeWeb(
 ): () => void {
   const webServer = ctx.webServer ?? ctx.get('webServer') as RuntimeContextLike['webServer']
   if (webServer === undefined) throw new Error('exposeWeb requires the DSH webServer service')
-  const indexTemplate = INDEX_TEMPLATE
-    .replaceAll('__DSH_KNOWLEDGE_API_PREFIX__', escapeHtmlAttribute(apiPrefix))
-    .replaceAll('__DSH_KNOWLEDGE_AUTH_MODE__', escapeHtmlAttribute(authMode))
-    .replaceAll('__DSH_KNOWLEDGE_WEB_PATH__', escapeHtmlAttribute(webPath))
-    .replaceAll('__DSH_KNOWLEDGE_ASSET_VERSION__', ASSET_VERSION)
-  const standaloneIndex = Buffer.from(indexTemplate.replaceAll('__DSH_KNOWLEDGE_EMBED_MODE__', 'standalone'))
-  const embeddedIndex = Buffer.from(indexTemplate.replaceAll('__DSH_KNOWLEDGE_EMBED_MODE__', 'embedded'))
+  let cachedPrefix: string | undefined
+  let cachedStandalone: Buffer | undefined
+  let cachedEmbedded: Buffer | undefined
+  const renderIndexes = (): { standaloneIndex: Buffer; embeddedIndex: Buffer } => {
+    const publicBasePath = resolveHostBasePath(ctx)
+    if (cachedPrefix === publicBasePath && cachedStandalone && cachedEmbedded) {
+      return { standaloneIndex: cachedStandalone, embeddedIndex: cachedEmbedded }
+    }
+    const publicApiPrefix = withBasePath(apiPrefix, publicBasePath)
+    const publicWebPath = withBasePath(webPath, publicBasePath)
+    const indexTemplate = INDEX_TEMPLATE
+      .replaceAll('__DSH_KNOWLEDGE_API_PREFIX__', escapeHtmlAttribute(publicApiPrefix))
+      .replaceAll('__DSH_KNOWLEDGE_AUTH_MODE__', escapeHtmlAttribute(authMode))
+      .replaceAll('__DSH_KNOWLEDGE_WEB_PATH__', escapeHtmlAttribute(publicWebPath))
+      .replaceAll('__DSH_KNOWLEDGE_ASSET_VERSION__', ASSET_VERSION)
+    cachedPrefix = publicBasePath
+    cachedStandalone = Buffer.from(indexTemplate.replaceAll('__DSH_KNOWLEDGE_EMBED_MODE__', 'standalone'))
+    cachedEmbedded = Buffer.from(indexTemplate.replaceAll('__DSH_KNOWLEDGE_EMBED_MODE__', 'embedded'))
+    return { standaloneIndex: cachedStandalone, embeddedIndex: cachedEmbedded }
+  }
   return webServer.register({
     kind: 'prefix',
     path: webPath,
-    handler: (req, res) => serveWeb(req, res, webPath, standaloneIndex, embeddedIndex, embedToken),
+    handler: (req, res) => {
+      const { standaloneIndex, embeddedIndex } = renderIndexes()
+      serveWeb(req, res, webPath, standaloneIndex, embeddedIndex, embedToken)
+    },
   })
 }
 

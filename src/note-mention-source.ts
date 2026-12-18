@@ -1,4 +1,5 @@
 import type { InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import { withBrowserBasePath } from './base-path.js'
 import { isNoteId, noteReferenceMarkdown } from './notes/domain.js'
 
 export const NOTE_MENTION_SOURCE = 'knowledge-notes'
@@ -14,7 +15,7 @@ interface NoteMention {
 /** An independent @ source: the host owns keyboard navigation, focus and cancellation. */
 export function createNoteMentionSource(openNote: (id: string) => void, request: typeof fetch = fetch): InputTriggerSource {
   async function read(path: string, signal: AbortSignal): Promise<unknown> {
-    const response = await request(path, {
+    const response = await request(withBrowserBasePath(path), {
       signal, headers: { accept: 'application/json', 'x-dsh-knowledge-client': 'conversation-web' },
     })
     const body: unknown = await response.json()

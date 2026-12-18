@@ -1,3 +1,9 @@
+function webBasePrefix() {
+  const web = typeof document !== 'undefined' ? document.querySelector('meta[name="dsh-knowledge-web"]')?.content || '' : ''
+  const idx = web.lastIndexOf('/knowledge')
+  return idx > 0 ? web.slice(0, idx).replace(/\/+$/u, '') : ''
+}
+
 /** Cache successful model discovery; share in-flight reads and allow retry after failure. */
 export function createModelCatalogLoader(request = fetch, ttlMs = 60000) {
   let cached
@@ -7,7 +13,7 @@ export function createModelCatalogLoader(request = fetch, ttlMs = 60000) {
     if (cached !== undefined && Date.now() < expires) return Promise.resolve(cached)
     if (pending) return pending
     pending = (async () => {
-      const response = await request('/knowledge-control/v1/models', {
+      const response = await request(webBasePrefix() + '/knowledge-control/v1/models', {
         headers: { accept: 'application/json', 'x-dsh-knowledge-client': 'management-web' },
       })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)

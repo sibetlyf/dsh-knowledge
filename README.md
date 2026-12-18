@@ -116,7 +116,7 @@ AI 回写不再需要“先打开目标文档”才能看到：
 ```bash
 npm ci
 npm pack
-dsh plugin --profile web add .\dsh-knowledge-2.48.0.tgz
+dsh plugin --profile web add .\dsh-knowledge-2.48.1.tgz
 ```
 
 旧包名迁移（曾用 `@lemoncat7/dsh-knowledge` 或 `@lyf/dsh-knowledge` 的先移除）：
@@ -137,7 +137,7 @@ dsh plugin --profile web remove @lyf/dsh-knowledge
 私有镜像 `http://36.138.53.195:4873/` 上的包名与源码一致，统一为 **`@cmjt/dsh-knowledge`**：
 
 ```bash
-dsh plugin --profile web add @cmjt/dsh-knowledge@2.48.0 --registry http://36.138.53.195:4873/
+dsh plugin --profile web add @cmjt/dsh-knowledge@2.48.1 --registry http://36.138.53.195:4873/
 ```
 
 > 早期曾以 `@lyf/dsh-knowledge` 发布过，该名称已从私有源删除；如仍装着旧名，先 `dsh plugin --profile web remove @lyf/dsh-knowledge` 再按上面命令安装。包名与 `package.json` 的 `name` 必须一致，否则 DSH 启动会报 `failed to import`。
@@ -148,7 +148,7 @@ dsh plugin --profile web add @cmjt/dsh-knowledge@2.48.0 --registry http://36.138
 dsh plugin --profile web list
 ```
 
-必须显示 `2.48.0`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
+必须显示 `2.48.1`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
 
 ### 方式二：本地构建
 
@@ -167,13 +167,13 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 > **安装后验证**：如果 DSH 报 `Cannot find module ...\@sibetlyf\dsh-knowledge\lib\index.js`，说明安装的是源码，`lib/` 没有构建出来。执行上面的 `npm ci && npm pack` 后，先确认 tarball 内存在：
 >
 > ```powershell
-> tar -tzf .\dsh-knowledge-2.48.0.tgz |
+> tar -tzf .\dsh-knowledge-2.48.1.tgz |
 >   Select-String 'package/lib/index.js'
 > ```
 >
 > 有输出才安装；没有输出说明 `prepare/build` 失败或没有包含 `lib`。
 
-> 安装日志里的 `@cmjt/dsh-knowledge@2.48.0` 是 `package.json` 的包名和版本，不是第二个插件。
+> 安装日志里的 `@cmjt/dsh-knowledge@2.48.1` 是 `package.json` 的包名和版本，不是第二个插件。
 
 ### 方式三：GitHub 源码
 
@@ -181,7 +181,7 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 dsh plugin --profile web add github:sibetlyf/dsh-knowledge
 ```
 
-GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.48.0`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
+GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.48.1`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
 
 ### 修复 pnpm-workspace.yaml
 
@@ -280,3 +280,7 @@ DSH 更新后不再为了补版本声明单独发布插件；按实际接口和�
 - 提示词：何时检索、先用 `kb_search` 摘要够用就答、必要时 `kb_read` 读原文、注明来源；轮末只自动归档最终交付的成品（present 交付的文件、网页剪藏），不要直接操作数据库或写导入脚本。
 
 模块默认启用 Lead 与 Worker 配套；工具和 Skill 按目标预设的准入规则装配，配套已启用且列出的工具在本轮可用时才会注入说明。未安装 orchestrator 时该声明无副作用。
+
+## 发布配置（scope）
+
+仓库根目录的 `.npmrc` 已将 `@cmjt` 作用域指向 moma 私有源（`http://36.138.53.195:4873/`），`package.json` 的 `publishConfig` 也声明了同一 registry 与 `access: public`，因此 `@cmjt/dsh-knowledge` 的发布默认走 moma。

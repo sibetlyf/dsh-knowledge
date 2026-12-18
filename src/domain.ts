@@ -98,6 +98,12 @@ export interface KnowledgeDocument {
   finalizationNote?: string
   /** Present only for linked local sources; the UI opens this file instead of the Markdown mirror. */
   sourcePath?: string
+  /** 来源会话 ID（来自会话产出/附件/抽取时记录，非会话来源为空）。 */
+  sourceSessionId?: string
+  /** 文件来源类型（如 session-output / session-attachment / manual-upload / web-clip / connector / team-sync）。 */
+  sourceOrigin?: string
+  /** 来源会话轮次（可选）。 */
+  sourceTurn?: number
   createdAt: string
   updatedAt: string
 }
@@ -157,6 +163,7 @@ export interface KnowledgeSource {
   messageId?: string
   turn?: number
   clientId?: string
+  origin?: string
   evidence?: KnowledgeEvidence
 }
 

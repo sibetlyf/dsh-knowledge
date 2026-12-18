@@ -21,6 +21,7 @@ import {
   IconDataOutlineRegular as IconDataOutline16,
   IconPanelLeftOutlineRegular as IconPanelLeftOutline16,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { withBrowserBasePath } from './base-path.js'
 import { KnowledgeNativeShell } from './native-shell.js'
 import { installSelectionMemory, setMemorySession } from './selection-memory.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
@@ -192,7 +193,7 @@ function TencentDocsSettings() {
   const [message, setMessage] = useState('')
   const load = useCallback(async () => {
     try {
-      const response = await fetch('/knowledge-local/v1/tencent-docs/status', {
+      const response = await fetch(withBrowserBasePath('/knowledge-local/v1/tencent-docs/status'), {
         credentials: 'same-origin',
         headers: { 'x-dsh-knowledge-client': 'management-web' },
       })
@@ -208,7 +209,7 @@ function TencentDocsSettings() {
     if (!token.trim()) return
     setBusy(true)
     try {
-      const response = await fetch('/knowledge-local/v1/tencent-docs/token', {
+      const response = await fetch(withBrowserBasePath('/knowledge-local/v1/tencent-docs/token'), {
         method: 'POST', credentials: 'same-origin',
         headers: { 'content-type': 'application/json', 'x-dsh-knowledge-client': 'management-web' },
         body: JSON.stringify({ token: token.trim() }),
@@ -221,7 +222,7 @@ function TencentDocsSettings() {
   const clear = async () => {
     setBusy(true)
     try {
-      const response = await fetch('/knowledge-local/v1/tencent-docs/token', {
+      const response = await fetch(withBrowserBasePath('/knowledge-local/v1/tencent-docs/token'), {
         method: 'DELETE', credentials: 'same-origin',
         headers: { 'x-dsh-knowledge-client': 'management-web' },
       })
@@ -424,7 +425,7 @@ interface CloudSyncStatusView {
 }
 
 async function cloudSyncRequest(method: 'GET' | 'PUT' | 'POST', body?: Record<string, unknown>): Promise<CloudSyncStatusView> {
-  const path = method === 'POST' ? '/knowledge-local/v1/cloud-sync/run' : '/knowledge-local/v1/cloud-sync'
+  const path = withBrowserBasePath(method === 'POST' ? '/knowledge-local/v1/cloud-sync/run' : '/knowledge-local/v1/cloud-sync')
   const response = await fetch(path, {
     method,
     headers: {
@@ -894,12 +895,13 @@ function KnowledgeWorkspace({
 
 function KnowledgeSidebarTab({ sessionId }: { sessionId: string | undefined }) {
   const cached = connectionClient.peek()
-  const path = cached?.managementAvailable === true && typeof cached.managementPath === 'string' ? cached.managementPath : '/knowledge'
+  const path = withBrowserBasePath(cached?.managementAvailable === true && typeof cached.managementPath === 'string' ? cached.managementPath : '/knowledge')
   const url = `${knowledgePanelUrl(path, sessionId, undefined, undefined)}${path.includes('?') ? '&' : '?'}embed=sidebar`
   return <iframe className="dsh-knowledge-sidebar-frame" src={url} title="知识库侧边栏" />
 }
 
 function knowledgePanelUrl(managementPath: string, sessionId?: string, projectId?: string, target?: KnowledgeDocumentTarget): string {
+  const prefixedManagementPath = withBrowserBasePath(managementPath)
   const params = new URLSearchParams()
   if (sessionId !== undefined) params.set('sessionId', sessionId)
   if (projectId !== undefined) params.set('projectId', projectId)
@@ -918,7 +920,7 @@ function knowledgePanelUrl(managementPath: string, sessionId?: string, projectId
     }
   }
   const query = params.toString()
-  return query.length === 0 ? managementPath : `${managementPath}${managementPath.includes('?') ? '&' : '?'}${query}`
+  return query.length === 0 ? prefixedManagementPath : `${prefixedManagementPath}${prefixedManagementPath.includes('?') ? '&' : '?'}${query}`
 }
 
 function frameOrigin(frame: HTMLIFrameElement): string | undefined {

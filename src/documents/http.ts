@@ -65,6 +65,9 @@ export async function handleDocsHttp(
 
   if (method === 'GET' && action === 'text' && segments.length === 3) {
     const remoteSource = deps.provider.remoteSources.getByEntry(entry.id)
+    const sourceSessionId = entry.source?.sessionId && entry.source.sessionId !== 'manual-upload'
+      ? entry.source.sessionId
+      : undefined
     return ok({
       id: entry.id,
       title: entry.title,
@@ -72,6 +75,9 @@ export async function handleDocsHttp(
       version: entry.version,
       body: entry.body,
       editable: true,
+      ...(sourceSessionId ? { sourceSessionId } : {}),
+      ...(entry.source?.origin ? { sourceOrigin: entry.source.origin } : {}),
+      ...(typeof entry.source?.turn === 'number' ? { sourceTurn: entry.source.turn } : {}),
       ...(remoteSource ? { remoteSource } : {}),
     })
   }

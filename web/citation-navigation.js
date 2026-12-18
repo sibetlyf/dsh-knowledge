@@ -1,8 +1,14 @@
+function webBasePrefix() {
+  const web = typeof document !== 'undefined' ? document.querySelector('meta[name="dsh-knowledge-web"]')?.content || '' : ''
+  const idx = web.lastIndexOf('/knowledge')
+  return idx > 0 ? web.slice(0, idx).replace(/\/+$/u, '') : ''
+}
+
 /** Validate a historical source before opening the existing document workspace. */
 export async function resolveCitation(raw, signal) {
   let ref
   try { ref = JSON.parse(raw) } catch { throw Error('来源引用格式无效，请从原回答重新打开。') }
-  const response = await fetch('/knowledge-control/v1/activity/citation?' + new URLSearchParams({ citation: raw, sessionId: ref?.sessionId || '' }), {
+  const response = await fetch(webBasePrefix() + '/knowledge-control/v1/activity/citation?' + new URLSearchParams({ citation: raw, sessionId: ref?.sessionId || '' }), {
     signal, headers: { 'x-dsh-knowledge-client': 'conversation-web' },
   })
   const data = await response.json()

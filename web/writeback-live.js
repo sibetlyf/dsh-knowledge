@@ -1,3 +1,9 @@
+function webBasePrefix() {
+  const web = typeof document !== 'undefined' ? document.querySelector('meta[name="dsh-knowledge-web"]')?.content || '' : ''
+  const idx = web.lastIndexOf('/knowledge')
+  return idx > 0 ? web.slice(0, idx).replace(/\/+$/u, '') : ''
+}
+
 // Shared by visible conversation turns; the iframe owns its own single channel.
 const groups = new Map()
 export function subscribeWritebackChanges(client, listener) {
@@ -11,7 +17,7 @@ export function subscribeWritebackChanges(client, listener) {
       const controller = new AbortController()
       request = controller
       try {
-        const response = await fetch(`/knowledge-control/v1/writeback-changes?since=${encodeURIComponent(revision)}`, {
+        const response = await fetch(`${webBasePrefix()}/knowledge-control/v1/writeback-changes?since=${encodeURIComponent(revision)}`, {
           credentials: 'same-origin', cache: 'no-store', headers: { 'x-dsh-knowledge-client': client },
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]),
         })

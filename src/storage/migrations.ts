@@ -10,7 +10,7 @@ type SqlRow = Record<string, unknown>
 /** Versioned upgrades preserve the provider's database and transaction boundaries. */
 export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): void {
   let version = Number((db.prepare('PRAGMA user_version').get() as SqlRow).user_version ?? 0)
-  if (version > 20) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
+  if (version > 21) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
   if (version === 0) db.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE knowledge_entries (
@@ -508,6 +508,71 @@ export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): vo
       throw error
     }
     version = 20
+  }
+
+  if (version <= 20) {
+    // v21：为 knowledge_entries 与 knowledge_documents 增加显式来源字段（source_session_id / source_origin / source_turn）与索引，并从历史 source_json 自动回填
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const table of ['knowledge_entries', 'knowledge_documents']) {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as SqlRow[]
+        const names = new Set(cols.map(c => String(c.name)))
+        if (!names.has('source_session_id')) db.exec(`ALTER TABLE ${table} ADD COLUMN source_session_id TEXT`)
+        if (!names.has('source_origin')) db.exec(`ALTER TABLE ${table} ADD COLUMN source_origin TEXT NOT NULL DEFAULT ''`)
+        if (!names.has('source_turn')) db.exec(`ALTER TABLE ${table} ADD COLUMN source_turn INTEGER`)
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_knowledge_entries_source_session ON knowledge_entries(source_session_id)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_knowledge_documents_source_session ON knowledge_documents(source_session_id)')
+
+      // 从历史 source_json / 正文会话标记自动回填已有记录
+      const existing = db.prepare('SELECT id, source_json, tags_json, body FROM knowledge_entries').all() as SqlRow[]
+      const updateEntryStmt = db.prepare('UPDATE knowledge_entries SET source_session_id=?, source_origin=?, source_turn=? WHERE id=?')
+      const updateDocStmt = db.prepare('UPDATE knowledge_documents SET source_session_id=?, source_origin=?, source_turn=? WHERE id=?')
+      for (const row of existing) {
+        let sessionId: string | null = null
+        let turn: number | null = null
+        let origin = ''
+        if (typeof row.source_json === 'string' && row.source_json.trim().length > 0) {
+          try {
+            const parsed = JSON.parse(row.source_json) as { sessionId?: unknown; turn?: unknown; origin?: unknown }
+            if (typeof parsed.origin === 'string' && parsed.origin.trim()) origin = parsed.origin.trim()
+            if (typeof parsed.sessionId === 'string' && parsed.sessionId.trim()) {
+              const sid = parsed.sessionId.trim()
+              if (sid === 'manual-upload') {
+                if (!origin) origin = 'manual-upload'
+              } else {
+                sessionId = sid
+                if (!origin) origin = 'session'
+              }
+            }
+            if (typeof parsed.turn === 'number' && Number.isInteger(parsed.turn) && parsed.turn >= 0) {
+              turn = parsed.turn
+            }
+          } catch { /* ignore */ }
+        }
+        if (!sessionId && typeof row.body === 'string') {
+          const m = row.body.match(/会话：`([^`]+)`(?:\s*·\s*第\s*(\d+)\s*轮)?/u)
+          if (m?.[1] && m[1] !== 'manual-upload') {
+            sessionId = m[1].trim()
+            if (!origin) origin = 'session'
+            if (m[2] && turn === null) turn = Number(m[2])
+          }
+        }
+        if (!origin && typeof row.tags_json === 'string') {
+          if (row.tags_json.includes('外部文档')) origin = 'connector'
+          else if (row.tags_json.includes('团队资料')) origin = 'team-sync'
+          else if (row.tags_json.includes('我的收藏')) origin = 'favorite'
+          else if (row.tags_json.includes('网页抓取')) origin = 'web-clip'
+        }
+        updateEntryStmt.run(sessionId, origin, turn, String(row.id))
+        updateDocStmt.run(sessionId, origin, turn, String(row.id))
+      }
+      db.exec('PRAGMA user_version = 21; COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    version = 21
   }
 }
 
