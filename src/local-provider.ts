@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { migrateKnowledgeDatabase } from './storage/migrations.js'
 import { FileRevisionTreeStore } from './revision-tree.js'
+import { RemoteSourceStore } from './connectors.js'
 import { documentTitleQuery } from './search-query.js'
 import { noteExcerptMarkdown, type NoteExcerptRequest } from './note-excerpt.js'
 import {
@@ -118,6 +119,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   readonly retrievalIndex: RetrievalIndex
   readonly trinity: TrinityStore
   readonly revisionTree: FileRevisionTreeStore
+  readonly remoteSources: RemoteSourceStore
   readonly ledger: SessionExplorationLedger
 
   async recordRecallIncident(id: string, value: import('./recall-ranking.js').FrictionInput, signal?: AbortSignal): Promise<{ id: string }> {
@@ -151,6 +153,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.retrievalIndex = new RetrievalIndex(this.db)
     this.trinity = new TrinityStore(this.db)
     this.revisionTree = new FileRevisionTreeStore(this.db)
+    this.remoteSources = new RemoteSourceStore(this.db)
     this.ledger = new SessionExplorationLedger()
     if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_candidates'").get()) {
       this.db.exec('CREATE INDEX IF NOT EXISTS knowledge_candidates_page ON knowledge_candidates(status, created_at DESC, id DESC);')
@@ -1183,6 +1186,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (current !== undefined) {
       await this.syncKnowledgeEntryQueued(current.id)
       this.revisionTree.deleteByEntry(current.id)
+      this.remoteSources.deleteByEntry(current.id)
     }
     this.notifyDocumentsChanged(current?.knowledgeBaseId)
     if (current !== undefined) {

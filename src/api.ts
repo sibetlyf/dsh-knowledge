@@ -11,6 +11,7 @@ import { handleWikiHttp } from './wiki/http.js'
 import type { WikiBuildQueue } from './wiki/build-queue.js'
 import { handleSkillsHttp } from './skills/http.js'
 import { handleDocsHttp } from './documents/http.js'
+import { ExternalConnectorNotReadyError, matchExternalDocUrl, type ExternalDocConnectorManager } from './connectors.js'
 import { handleTrinityHttp } from './trinity/http.js'
 import { listArtifacts, readArtifactBytes, replaceArtifactBytes } from './artifacts/http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -79,6 +80,7 @@ export interface KnowledgeApiOptions {
     sync(direction?: 'both' | 'push' | 'pull'): Promise<unknown>
     digest(input: { mode: 'daily' | 'monthly' | 'range'; date?: string; month?: string; startDate?: string; endDate?: string; baseIds?: string[] }): Promise<unknown>
   }
+  connectors?: ExternalDocConnectorManager
   folderAsBase?: (input: { path: string }) => Promise<{ baseId: string; name: string; imported: number; skipped: number; truncated: boolean }>
   service?: {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
@@ -698,6 +700,7 @@ async function dispatch(
       provider,
       llm: options.wikiLlm!,
       ...fallbackRoute === undefined ? {} : { fallbackRoute },
+      ...options.connectors === undefined ? {} : { connectors: options.connectors },
     }
     if (method === 'POST' && segments[2] === 'ai-edit-stream') {
       res.writeHead(200, {
@@ -730,7 +733,12 @@ async function dispatch(
       return
     }
     const result = await handleDocsHttp(docsDeps, method, segments, () => readObject(req))
-    if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'document request failed')
+    if (result.status !== 200) {
+      if (result.status === 422 && typeof result.body === 'object' && result.body !== null) {
+        return sendJson(res, 422, result.body)
+      }
+      throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'document request failed')
+    }
     return sendJson(res, 200, result.body)
   }
   if (segments[0] === 'wiki') {
@@ -1416,16 +1424,61 @@ async function dispatch(
       return sendJson(res, 200, task)
     }
   }
+  if (segments[0] === 'connectors') {
+    if (options.connectors === undefined) throw httpError(501, '外部文档连接器未启用')
+    if (method === 'GET' && segments[1] === 'status' && segments.length === 2) {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, { connectors: await options.connectors.getStatuses() })
+    }
+    if (method === 'POST' && segments[1] === 'import' && segments.length === 2) {
+      requirePermission(actor.permissions, 'write')
+      const body = await readObject(req)
+      const targetUrl = requiredString(body.url, 'url').trim()
+      try {
+        const result = await options.connectors.importFromUrl(targetUrl, {
+          ...(typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? { knowledgeBaseId: body.knowledgeBaseId.trim() } : {}),
+          ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
+        })
+        return sendJson(res, 201, result)
+      } catch (error) {
+        if (error instanceof ExternalConnectorNotReadyError) {
+          return sendJson(res, 422, { error: error.message, code: error.code, connector: error.connector })
+        }
+        throw error
+      }
+    }
+    throw httpError(404, 'connector action was not found')
+  }
   if (segments[0] === 'web-clip' && segments.length === 1 && method === 'POST') {
     requirePermission(actor.permissions, 'write')
-    if (options.webClip === undefined) throw httpError(501, '网页抓取未启用')
     const body = await readObject(req)
+    const clipUrl = requiredString(body.url, 'url').trim()
+    const appendTo = typeof body.appendTo === 'string' && body.appendTo.trim() ? body.appendTo.trim() : undefined
+    // 粘贴的是腾讯文档 / 飞书文档 / Notion / 金山文档链接时，自动路由到对应 DSH 连接器入库
+    if (!appendTo && options.connectors !== undefined && matchExternalDocUrl(clipUrl) !== undefined) {
+      try {
+        const imported = await options.connectors.importFromUrl(clipUrl, {
+          ...(typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? { knowledgeBaseId: body.knowledgeBaseId.trim() } : {}),
+        })
+        return sendJson(res, 201, {
+          ...imported,
+          id: imported.entryId,
+          routedByConnector: true,
+        })
+      } catch (error) {
+        if (error instanceof ExternalConnectorNotReadyError) {
+          return sendJson(res, 422, { error: error.message, code: error.code, connector: error.connector })
+        }
+        throw error
+      }
+    }
+    if (options.webClip === undefined) throw httpError(501, '网页抓取未启用')
     return sendJson(res, 201, await options.webClip({
-      url: requiredString(body.url, 'url').trim(),
+      url: clipUrl,
       ...(typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? { knowledgeBaseId: body.knowledgeBaseId.trim() } : {}),
       ...(typeof body.knowledgeBaseName === 'string' && body.knowledgeBaseName.trim() ? { knowledgeBaseName: body.knowledgeBaseName.trim() } : {}),
       ...(typeof body.group === 'string' && body.group.trim() ? { group: body.group.trim() } : {}),
-      ...(typeof body.appendTo === 'string' && body.appendTo.trim() ? { appendTo: body.appendTo.trim() } : {}),
+      ...(appendTo ? { appendTo } : {}),
     }))
   }
   if (segments[0] === 'folders' && segments[1] === 'import-as-base' && method === 'POST') {

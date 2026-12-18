@@ -16,6 +16,7 @@ import { createOcrSettingsStore } from './ocr-settings.js'
 import { LocalOcrManager } from './local-ocr-manager.js'
 import { CiriBridgeManager, type CiriServiceLike } from './ciri-bridge.js'
 import { TeamSyncManager } from './team-sync.js'
+import { ExternalDocConnectorManager } from './connectors.js'
 import {
   BASE_AI_KNOWLEDGE,
   BASE_CIRI_KNOWLEDGE,
@@ -872,6 +873,30 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     runtime.effect(() => () => teamSyncManager.dispose(), 'dsh-knowledge.team-sync')
   }
 
+  // 统一外部文档连接器（腾讯文档 / 飞书文档 / Notion / 金山文档）
+  const externalConnectors = managementProvider !== undefined
+    ? new ExternalDocConnectorManager({
+        runtime,
+        provider: managementProvider,
+        fetchPublicFallback: async (url, signal) => {
+          const response = await fetch(url, {
+            headers: { 'user-agent': 'Mozilla/5.0 (compatible; DSH-Knowledge/1.0)' },
+            signal: signal ?? AbortSignal.timeout(15_000),
+          })
+          if (!response.ok) return undefined
+          const html = await response.text()
+          const title = (html.match(/<title[^>]*>([^<]+)<\/title>/iu)?.[1] ?? '').trim()
+          const text = html
+            .replace(/<script[\s\S]*?<\/script>/giu, ' ')
+            .replace(/<style[\s\S]*?<\/style>/giu, ' ')
+            .replace(/<[^>]+>/gu, ' ')
+            .replace(/\s+/gu, ' ')
+            .trim()
+          return text.length > 80 ? { title, body: text } : undefined
+        },
+      })
+    : undefined
+
   // OpenViking 轮次结束长期记忆自动沉淀（仅在 OPENVIKING_URL 启用时后台异步触发，100% fail-open）
   runtime.on('agent/turn-stopping', ({ agent, turn }) => {
     const ov = managementProvider?.openVikingAdapter()
@@ -1326,6 +1351,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               digest: (input: { mode: 'daily' | 'monthly' | 'range'; date?: string; month?: string; startDate?: string; endDate?: string; baseIds?: string[] }) => teamSyncManager.runTeamDigest(input),
             },
           }),
+          ...(externalConnectors === undefined ? {} : { connectors: externalConnectors }),
           ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
           ...(gitSync === undefined ? {} : { gitSync: {
             status: () => gitSync.status(),

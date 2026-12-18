@@ -10,7 +10,7 @@ type SqlRow = Record<string, unknown>
 /** Versioned upgrades preserve the provider's database and transaction boundaries. */
 export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): void {
   let version = Number((db.prepare('PRAGMA user_version').get() as SqlRow).user_version ?? 0)
-  if (version > 19) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
+  if (version > 20) throw new Error(`knowledge database schema ${version} is newer than this plugin supports`)
   if (version === 0) db.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE knowledge_entries (
@@ -304,7 +304,7 @@ export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): vo
   if (version <= 16) {
     // v17：把两个默认库的语义说清楚 —— AI 写入库 vs 上传资料库
     db.prepare("UPDATE knowledge_bases SET name='AI 知识库（AI 写入）' WHERE id=? AND name='默认知识库'").run(DEFAULT_KNOWLEDGE_BASE_ID)
-    db.prepare("UPDATE knowledge_bases SET name='资料库（上传与解析）' WHERE name='制品归档'").run()
+    db.prepare("UPDATE knowledge_bases SET name='我的上传' WHERE name='制品归档' AND NOT EXISTS (SELECT 1 FROM knowledge_bases WHERE name='我的上传')").run()
     db.exec('PRAGMA user_version = 17')
     version = 17
   }
@@ -458,6 +458,56 @@ export function migrateKnowledgeDatabase(db: DatabaseSync, notes: NoteStore): vo
       throw error
     }
     version = 19
+  }
+
+  if (version <= 19) {
+    // v20：将历史同类库（「资料库（上传与解析）」「我的资料」「制品归档」）统一合并到「我的上传」，只保留一个上传资料库
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const legacyNames = ['资料库（上传与解析）', '我的资料', '制品归档']
+      const target = db.prepare("SELECT id FROM knowledge_bases WHERE name='我的上传' LIMIT 1").get() as { id?: string } | undefined
+      const legacyRows = db.prepare(
+        `SELECT id, name FROM knowledge_bases WHERE name IN (${legacyNames.map(() => '?').join(',')})`,
+      ).all(...legacyNames) as Array<{ id: string; name: string }>
+      if (legacyRows.length > 0) {
+        let keepId = target?.id
+        if (!keepId) {
+          keepId = legacyRows[0]!.id
+          db.prepare("UPDATE knowledge_bases SET name='我的上传' WHERE id=?").run(keepId)
+        }
+        const mergeIds = legacyRows.map(r => r.id).filter(id => id !== keepId)
+        for (const oldId of mergeIds) {
+          db.prepare('UPDATE knowledge_entries SET knowledge_base_id=? WHERE knowledge_base_id=?').run(keepId, oldId)
+          // 避免 (knowledge_base_id, rel_path) 唯一冲突
+          db.prepare(`
+            DELETE FROM knowledge_documents
+            WHERE knowledge_base_id=?
+              AND EXISTS (
+                SELECT 1 FROM knowledge_documents d2
+                WHERE d2.knowledge_base_id=? AND d2.rel_path=knowledge_documents.rel_path
+              )
+          `).run(oldId, keepId)
+          db.prepare('UPDATE knowledge_documents SET knowledge_base_id=? WHERE knowledge_base_id=?').run(keepId, oldId)
+          db.prepare(`
+            DELETE FROM knowledge_mounts
+            WHERE knowledge_base_id=?
+              AND EXISTS (
+                SELECT 1 FROM knowledge_mounts m2
+                WHERE m2.knowledge_base_id=? AND m2.target_kind=knowledge_mounts.target_kind AND m2.target_id=knowledge_mounts.target_id
+              )
+          `).run(oldId, keepId)
+          db.prepare('UPDATE knowledge_mounts SET knowledge_base_id=? WHERE knowledge_base_id=?').run(keepId, oldId)
+          try { db.prepare('UPDATE wiki_pages SET kb_id=? WHERE kb_id=?').run(keepId, oldId) } catch { /* ignore */ }
+          try { db.prepare('UPDATE wiki_ingest_runs SET kb_id=? WHERE kb_id=?').run(keepId, oldId) } catch { /* ignore */ }
+          db.prepare('DELETE FROM knowledge_bases WHERE id=?').run(oldId)
+        }
+      }
+      db.exec('PRAGMA user_version = 20; COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    version = 20
   }
 }
 

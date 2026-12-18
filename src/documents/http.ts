@@ -8,6 +8,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { LocalKnowledgeProvider } from '../local-provider.js'
+import type { ExternalDocConnectorManager } from '../connectors.js'
+import { ExternalConnectorNotReadyError } from '../connectors.js'
 import { applyDocEdits, summarizeDiff } from './anchored-edit.js'
 import type { LlmLike } from '../runtime.js'
 
@@ -16,6 +18,7 @@ export interface DocsHttpDeps {
   llm: LlmLike
   fallbackRoute?: { provider: string; model: string }
   onDelta?: (text: string) => void
+  connectors?: ExternalDocConnectorManager
 }
 
 export interface DocsHttpResult {
@@ -61,6 +64,7 @@ export async function handleDocsHttp(
   if (entry === undefined) return fail(404, `document ${id} was not found`)
 
   if (method === 'GET' && action === 'text' && segments.length === 3) {
+    const remoteSource = deps.provider.remoteSources.getByEntry(entry.id)
     return ok({
       id: entry.id,
       title: entry.title,
@@ -68,7 +72,29 @@ export async function handleDocsHttp(
       version: entry.version,
       body: entry.body,
       editable: true,
+      ...(remoteSource ? { remoteSource } : {}),
     })
+  }
+
+  if (method === 'POST' && action === 'sync-remote' && segments.length === 3) {
+    if (deps.connectors === undefined) return fail(501, '外部文档连接器未启用')
+    try {
+      const synced = await deps.connectors.syncEntry(entry.id, signal)
+      const latest = await deps.provider.get(entry.id)
+      return ok({
+        id: synced.entryId,
+        title: latest?.title ?? synced.title,
+        version: latest?.version ?? entry.version,
+        body: latest?.body ?? entry.body,
+        action: synced.action,
+        remoteSource: synced.remoteSource,
+      })
+    } catch (error) {
+      if (error instanceof ExternalConnectorNotReadyError) {
+        return { status: 422, body: { error: error.message, code: error.code, connector: error.connector } }
+      }
+      return fail(500, error instanceof Error ? error.message : String(error))
+    }
   }
 
   if (method === 'GET' && action === 'revision-tree' && segments.length === 3) {

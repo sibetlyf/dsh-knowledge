@@ -871,9 +871,10 @@ export function KnowledgeNativeRepo({
   // File-management dialogs: move one document, or create a knowledge base.
   const [moveDraft, setMoveDraft] = useState<{ row: RepoDocument; baseId: string; group: string; wholeGroup: boolean }>()
   const [newBaseDraft, setNewBaseDraft] = useState<{ name: string }>()
-  // 网页剪藏：右键文档区触发；可追加到当前文档，也可另存为新文件。
+  // 链接导入：支持网页抓取与腾讯文档 / 飞书文档 / Notion / 金山文档自动路由。
   const [clipDraft, setClipDraft] = useState<{ url: string; mode: 'append' | 'new'; baseId: string; group: string }>()
   const [clipBusy, setClipBusy] = useState(false)
+  const [clipSetupGuide, setClipSetupGuide] = useState<{ label: string; hint: string; installCmd: string }>()
   // 文档右键里的常用操作：保存、重命名、定位、复制标题。
   const [renameDraft, setRenameDraft] = useState<{ id: string; title: string }>()
   const [renameBusy, setRenameBusy] = useState(false)
@@ -930,10 +931,13 @@ export function KnowledgeNativeRepo({
       return
     }
     setClipBusy(true)
+    setClipSetupGuide(undefined)
     try {
-      const accepted = await requestJson(apiBase, 'web-clip', undefined, {
+      const response = await fetch(`${apiBase}/web-clip`, {
         method: 'POST',
-        body: {
+        credentials: 'include',
+        headers: { ...CLIENT_HEADERS, 'content-type': 'application/json' },
+        body: JSON.stringify({
           url,
           ...clipDraft.mode === 'append'
             ? { appendTo: selection?.id }
@@ -941,8 +945,40 @@ export function KnowledgeNativeRepo({
               ...clipDraft.baseId.length === 0 ? {} : { knowledgeBaseId: clipDraft.baseId },
               ...clipDraft.group.trim().length === 0 ? {} : { group: clipDraft.group.trim() },
             },
-        },
-      }) as { taskId?: string }
+        }),
+      })
+      const accepted = await response.json().catch(() => ({})) as {
+        taskId?: string
+        routedByConnector?: boolean
+        entryId?: string
+        knowledgeBaseId?: string
+        title?: string
+        action?: string
+        remoteSource?: { providerLabel?: string }
+        code?: string
+        error?: string
+        connector?: { label: string; hint: string; installCmd: string }
+      }
+      if (!response.ok) {
+        if (response.status === 422 && accepted.code === 'CONNECTOR_NOT_READY' && accepted.connector) {
+          setClipSetupGuide(accepted.connector)
+          return
+        }
+        throw new Error(accepted.error || `导入失败（HTTP ${response.status}）`)
+      }
+      if (accepted.routedByConnector && typeof accepted.entryId === 'string') {
+        setClipDraft(undefined)
+        const label = accepted.remoteSource?.providerLabel ?? '外部文档'
+        showToast(accepted.action === 'updated' ? `已更新${label}：${accepted.title ?? url}` : `已导入${label}：${accepted.title ?? url}`)
+        setReloadToken(value => value + 1)
+        setSelection({
+          id: accepted.entryId,
+          title: accepted.title ?? url,
+          knowledgeBaseId: accepted.knowledgeBaseId ?? clipDraft.baseId,
+          relPath: `${accepted.title ?? url}.md`,
+        })
+        return
+      }
       setClipDraft(undefined)
       if (typeof accepted.taskId !== 'string') throw new Error('后台任务没有返回编号')
       showToast('已加入后台任务，可在左侧任务面板查看进度')
@@ -2348,16 +2384,6 @@ export function KnowledgeNativeRepo({
                   <section className="dsh-knowledge-repo-group">
                     <div className="dsh-knowledge-repo-group-head">
                       <h4>{navScope === 'recent' ? '最近' : navScope === 'artifacts' ? '本地产物' : '团队空间'}</h4>
-                      <div>
-                        <button
-                          type="button"
-                          title={docSelectMode ? '退出多选' : '批量多选删除'}
-                          style={docSelectMode ? { color: '#dc2626', fontWeight: 700 } : undefined}
-                          onClick={() => { setDocSelectMode(v => !v); setDocCheckedIds(new Set()) }}
-                        >{docSelectMode ? '✕' : '☑'}</button>
-                        <button type="button" title="新建 Markdown" onClick={() => { setCreating(value => !value); setCreateError('') }}>＋</button>
-                        <button type="button" title="上传文件" disabled={uploading} onClick={() => uploadInput.current?.click()}>{uploading ? '处理中…' : '↥'}</button>
-                      </div>
                     </div>
                     {docSelectMode && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '4px 0 8px', padding: '5px 8px', borderRadius: 6, background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)', fontSize: 11.5 }}>
@@ -2574,8 +2600,9 @@ export function KnowledgeNativeRepo({
                 }}>导入本地文件夹为资料库…</button>
                 <button type="button" role="menuitem" onClick={() => {
                   setRowMenu(undefined)
+                  setClipSetupGuide(undefined)
                   setClipDraft({ url: '', mode: 'new', baseId: rowMenu.baseId || bases.find(entry => entry.name === '我的上传')?.id || '', group: '网页抓取' })
-                }}>抓取网页到此资料库…</button>
+                }}>导入链接（网页 / 在线文档）…</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewBaseDraft({ name: '' }) }}>新建资料库…</button>
                 <button type="button" role="menuitem" disabled={baseDeleteBusy !== undefined} onClick={() => { void deleteBase(rowMenu.baseId, rowMenu.baseName) }}>{baseDeleteBusy === rowMenu.baseId ? '正在删除知识库…' : '删除这个知识库…'}</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'recent' ? 'all' : 'recent') }}>{navScope === 'recent' ? '返回全部资料库' : '查看最近更新'}</button>
@@ -2667,13 +2694,22 @@ export function KnowledgeNativeRepo({
         />
       )}
       {clipDraft !== undefined && (
-        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => { if (!clipBusy) setClipDraft(undefined) }}>
+        <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => { if (!clipBusy) { setClipDraft(undefined); setClipSetupGuide(undefined) } }}>
           <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void clipPage() }} onMouseDown={event => event.stopPropagation()}>
-            <h4>{clipDraft.mode === 'append' ? '抓取网页并追加到当前文档' : '抓取网页为新文件'}</h4>
+            <h4>{clipDraft.mode === 'append' ? '抓取网页并追加到当前文档' : '导入链接'}</h4>
             <label>
-              <span>网页地址</span>
-              <input type="text" value={clipDraft.url} disabled={clipBusy} placeholder="https://example.com/article" autoFocus onChange={event => setClipDraft({ ...clipDraft, url: event.target.value })} />
+              <span>链接地址</span>
+              <input type="text" value={clipDraft.url} disabled={clipBusy} placeholder="粘贴网页或腾讯文档 / 飞书 / Notion / 金山文档链接" autoFocus onChange={event => { setClipSetupGuide(undefined); setClipDraft({ ...clipDraft, url: event.target.value }) }} />
             </label>
+            {clipSetupGuide !== undefined && (
+              <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.35)', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div><strong>{clipSetupGuide.label}连接器未就绪</strong>：{clipSetupGuide.hint}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <code style={{ flex: 1, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{clipSetupGuide.installCmd}</code>
+                  <button type="button" style={{ fontSize: 11, padding: '2px 8px' }} onClick={() => { void navigator.clipboard?.writeText(clipSetupGuide.installCmd).then(() => showToast('已复制配置命令')) }}>复制</button>
+                </div>
+              </div>
+            )}
             {clipDraft.mode === 'append'
               ? <p className="dsh-knowledge-repo-config-target">{`追加到：${selection?.title ?? '当前文档'}`}</p>
               : <>
@@ -2684,14 +2720,14 @@ export function KnowledgeNativeRepo({
                   </select>
                 </label>
                 <label>
-                  <span>分组</span>
-                  <input type="text" value={clipDraft.group} disabled={clipBusy} placeholder="网页剪藏" onChange={event => setClipDraft({ ...clipDraft, group: event.target.value })} />
+                  <span>分组（普通网页生效，在线文档自动按平台归类）</span>
+                  <input type="text" value={clipDraft.group} disabled={clipBusy} placeholder="网页抓取" onChange={event => setClipDraft({ ...clipDraft, group: event.target.value })} />
                 </label>
               </>}
-            <p className="dsh-knowledge-repo-config-target">抓取正文并保存为 Markdown，保留来源网址；导航与广告会被去掉。</p>
+            <p className="dsh-knowledge-repo-config-target">支持腾讯文档 / 飞书 / Notion / 金山文档自动走 DSH 连接器导入并保留原链接；普通网页自动提取正文。</p>
             <footer>
-              <button type="submit" disabled={clipBusy || clipDraft.url.trim().length === 0}>{clipBusy ? '抓取中…' : '抓取'}</button>
-              <button type="button" disabled={clipBusy} onClick={() => setClipDraft(undefined)}>取消</button>
+              <button type="submit" disabled={clipBusy || clipDraft.url.trim().length === 0}>{clipBusy ? '导入中…' : clipSetupGuide ? '重试导入' : '导入'}</button>
+              <button type="button" disabled={clipBusy} onClick={() => { setClipDraft(undefined); setClipSetupGuide(undefined) }}>取消</button>
             </footer>
           </form>
         </div>
@@ -3532,18 +3568,93 @@ function LocalOcrPicker({ apiBase, onConfigured }: { apiBase: string; onConfigur
 }
 
 /** Dedicated page: every uploaded file is processed by these rules. */
+function ExternalConnectorsPanel({ apiBase }: { apiBase: string }) {
+  interface ConnectorItem {
+    id: string
+    label: string
+    domains: string[]
+    mode: 'mcp' | 'cli' | 'custom_mcp'
+    status: 'ready' | 'needs_auth' | 'not_installed'
+    installCmd: string
+    hint: string
+    matchedTools: string[]
+  }
+  const [items, setItems] = useState<ConnectorItem[]>([])
+  const [loading, setLoading] = useState(true)
+  const [copiedId, setCopiedId] = useState('')
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      const res = await requestJson(apiBase, 'connectors/status', undefined) as { connectors?: ConnectorItem[] }
+      setItems(Array.isArray(res?.connectors) ? res.connectors : [])
+    } catch {
+      setItems([])
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => { void load() }, [apiBase])
+
+  const copyCmd = (item: ConnectorItem) => {
+    void navigator.clipboard?.writeText(item.installCmd).then(() => {
+      setCopiedId(item.id)
+      globalThis.setTimeout(() => setCopiedId(cur => (cur === item.id ? '' : cur)), 1800)
+    }).catch(() => {})
+  }
+
+  return (
+    <section className="dsh-kn-cfg-card">
+      <div className="dsh-kn-cfg-card-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div>
+          <h4>外部文档连接器</h4>
+          <span>直接复用 DSH 连接器账号（零二次登录）。在「导入链接」中粘贴文档链接将自动按域名路由到对应平台并存入「我的上传 / 外部文档」。</span>
+        </div>
+        <button type="button" className="dsh-kn-cfg-btn-ghost" disabled={loading} onClick={() => { void load() }}>
+          {loading ? '检测中…' : '重新检测'}
+        </button>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+        {items.map(item => {
+          const dotColor = item.status === 'ready' ? '#16a34a' : item.status === 'needs_auth' ? '#d97706' : '#94a3b8'
+          const statusText = item.status === 'ready' ? '已就绪' : item.status === 'needs_auth' ? '待授权' : '未配置'
+          return (
+            <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--knowledge-border, #e2e8f0)', fontSize: 12.5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: dotColor, flex: 'none' }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <strong>{item.label}</strong>
+                  <span style={{ fontSize: 11, color: '#64748b' }}>{item.domains.join(' · ')}</span>
+                  <span style={{ fontSize: 11, color: dotColor, fontWeight: 500 }}>{statusText}</span>
+                </div>
+                <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>{item.hint}</div>
+              </div>
+              {item.status !== 'ready' && (
+                <button type="button" className="dsh-kn-cfg-btn-ghost" style={{ flex: 'none', fontSize: 11.5 }} onClick={() => copyCmd(item)}>
+                  {copiedId === item.id ? '已复制' : item.mode === 'custom_mcp' ? '复制指引' : '复制安装命令'}
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide, onStartOnboarding, bases, onRefreshBases }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
-  const [tab, setTab] = useState<'general' | 'models' | 'ocr' | 'dream' | 'team' | 'ciri'>('general')
+  const [tab, setTab] = useState<'general' | 'models' | 'ocr' | 'dream' | 'connectors' | 'team' | 'ciri'>('general')
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
     onChange({ ...form, ...next })
   }
-  const tabs: Array<{ id: 'general' | 'models' | 'ocr' | 'dream' | 'team' | 'ciri'; label: string }> = [
+  const tabs: Array<{ id: 'general' | 'models' | 'ocr' | 'dream' | 'connectors' | 'team' | 'ciri'; label: string }> = [
     { id: 'general', label: '常规与权限' },
     { id: 'models', label: '模型与 Wiki' },
     { id: 'ocr', label: '本地 OCR' },
     { id: 'dream', label: '每日整理' },
+    { id: 'connectors', label: '外部连接器' },
     { id: 'team', label: '团队同步' },
     { id: 'ciri', label: 'Ciri 桥接' },
   ]
@@ -3908,6 +4019,7 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
             </section>
           )}
 
+          {tab === 'connectors' && <ExternalConnectorsPanel apiBase={apiBase} />}
           {tab === 'team' && <TeamSyncPanel apiBase={apiBase} bases={bases} onRefreshBases={onRefreshBases} />}
           {tab === 'ciri' && <CiriBridgeCard apiBase={apiBase} />}
         </form>}
@@ -3925,6 +4037,50 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const [saveState, setSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('')
   const [saveError, setSaveError] = useState('')
   const [reloadToken, setReloadToken] = useState(0)
+  interface RemoteSourceView {
+    provider: string
+    providerLabel: string
+    remoteUrl: string
+    remoteId: string
+    remoteUpdatedAt: string
+    lastSyncedAt: string
+  }
+  const [remoteSource, setRemoteSource] = useState<RemoteSourceView>()
+  const [remoteSyncing, setRemoteSyncing] = useState(false)
+  const [remoteNotice, setRemoteNotice] = useState('')
+  const syncRemoteDoc = async (): Promise<void> => {
+    if (apiBase === undefined || remoteSyncing) return
+    setRemoteSyncing(true)
+    setRemoteNotice('')
+    try {
+      const response = await fetch(`${apiBase}/docs/${encodeURIComponent(selection.id)}/sync-remote`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { ...CLIENT_HEADERS, 'content-type': 'application/json' },
+        body: '{}',
+      })
+      const data = await response.json().catch(() => ({})) as {
+        body?: string
+        version?: number
+        action?: string
+        remoteSource?: RemoteSourceView
+        error?: string
+      }
+      if (!response.ok) throw new Error(data.error || `拉取失败（HTTP ${response.status}）`)
+      if (typeof data.body === 'string') {
+        setDraft(data.body)
+        setSavedBody(data.body)
+        if (typeof data.version === 'number') setVersion(data.version)
+        void loadIntoEditor.current?.(data.body)
+      }
+      if (data.remoteSource) setRemoteSource(data.remoteSource)
+      setRemoteNotice(data.action === 'unchanged' ? '已是最新' : '已拉取更新')
+    } catch (failure) {
+      setRemoteNotice(errorMessage(failure))
+    } finally {
+      setRemoteSyncing(false)
+    }
+  }
   interface RevisionTreeItem {
     id: string
     entryId: string
@@ -4262,6 +4418,9 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         const text = normalizeDocumentText(value)
         if (text === undefined) throw new Error('文档内容无法识别')
         setMeta(text)
+        const rs = (value as { remoteSource?: RemoteSourceView } | undefined)?.remoteSource
+        setRemoteSource(rs && typeof rs.remoteUrl === 'string' ? rs : undefined)
+        setRemoteNotice('')
         setVersion(text.version)
         setDraft(text.body)
         setSavedBody(text.body)
@@ -4612,6 +4771,27 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
           onClick={() => { void save() }}
         >保存</button>
       </header>
+      {remoteSource !== undefined && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '5px 12px', margin: '0 0 6px', borderRadius: 7, background: 'var(--knowledge-surface-2, rgba(148,163,184,0.08))', border: '1px solid var(--knowledge-border, #e2e8f0)', fontSize: 12 }}>
+          <span style={{ color: 'var(--knowledge-text-secondary, #475569)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            来自 <strong>{remoteSource.providerLabel}</strong>
+            {remoteSource.remoteUpdatedAt ? ` · 更新于 ${remoteSource.remoteUpdatedAt.slice(0, 16).replace('T', ' ')}` : ''}
+            {remoteNotice ? ` · ${remoteNotice}` : ''}
+          </span>
+          <a
+            href={remoteSource.remoteUrl}
+            target="_blank"
+            rel="noreferrer"
+            style={{ fontSize: 11.5, color: 'var(--knowledge-accent, #2563eb)', textDecoration: 'none', flex: 'none' }}
+          >打开原文档</a>
+          <button
+            type="button"
+            disabled={remoteSyncing}
+            onClick={() => { void syncRemoteDoc() }}
+            style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 5, border: '1px solid var(--knowledge-border, #cbd5e1)', background: 'transparent', cursor: remoteSyncing ? 'default' : 'pointer', flex: 'none' }}
+          >{remoteSyncing ? '拉取中…' : '立即拉取更新'}</button>
+        </div>
+      )}
       {treeOpen && (
         <section className="dsh-knowledge-repo-review-panel" aria-label="文件修改树">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>

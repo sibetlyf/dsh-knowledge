@@ -27,12 +27,12 @@ export function registerMinimalKbTools(
 
   const kbSearch: ToolDefinitionLike = {
     name: 'kb_search',
-    description: '在用户资料库中检索：一次调用同时检索结构化 Wiki 与原始文档（PDF / OCR / 网页 / 收藏），返回标题、位置、摘要与可读 id。仅在需要用户保存的资料时调用；摘要不够再用 kb_read。',
+    description: '检索用户资料库（上传文件、PDF/Office/OCR、论文、会议纪要、网页剪藏、在线文档、收藏、历史会话文件与结构化 Wiki）。当用户查找某份文档、资料、之前保存的文件或历史结论时，先用此工具查资料库（未命中再回退查本地目录）。不确定库里有哪些文件时，传 query="目录" 查看资料库与文件总览。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        query: { type: 'string', description: '检索关键词或问题；传「目录」可查看资料库总览。' },
+        query: { type: 'string', description: '检索关键词、文件名或问题；传「目录」可查看全部资料库与最近文件列表。' },
         limit: { type: 'integer', description: '返回条数，默认 5，最大 10。' },
       },
       required: ['query'],
@@ -50,8 +50,8 @@ export function registerMinimalKbTools(
       const bases = (await provider.listKnowledgeBases(exec.signal)).filter(b => b.status === 'active')
       const baseNameById = new Map(bases.map(b => [b.id, b.name]))
 
-      // 总览模式
-      if (/^(?:index|目录|总览|list)$/iu.test(query)) {
+      // 总览模式：返回资料库目录 + 最近文件清单，避免模型为“看有哪些文件”去调 bash
+      if (/^(?:index|目录|总览|list|文件列表|全部文件)$/iu.test(query)) {
         const lines = ['## 知识库目录']
         // 「AI 知识库」默认对用户隐藏；仅在设置里明确开启展示时出现在目录里（仍可被检索命中）。
         const shownBases = bases.filter(base => options.showAiKnowledgeBase?.() === true || !isAiKnowledgeBaseName(base.name))
@@ -59,19 +59,51 @@ export function registerMinimalKbTools(
           const wikiCount = provider.listWikiPages?.(base.id)?.length ?? 0
           lines.push(`- **${base.name}**（${wikiCount} 页 Wiki）${base.description ? `：${base.description.slice(0, 60)}` : ''}`)
         }
+        const recent = await provider.list({ status: 'active', limit: 25 }, exec.signal).catch(() => ({ items: [] }))
+        const visibleDocs = recent.items.filter(item => {
+          const kbName = baseNameById.get(item.knowledgeBaseId) ?? ''
+          return options.showAiKnowledgeBase?.() === true || !isAiKnowledgeBaseName(kbName)
+        })
+        if (visibleDocs.length > 0) {
+          lines.push('', `## 最近文档列表（展示 ${visibleDocs.length} 篇，可直接用 kb_read 读取）`)
+          for (const entry of visibleDocs.slice(0, 25)) {
+            const kbName = baseNameById.get(entry.knowledgeBaseId) ?? entry.knowledgeBaseId
+            const folder = entry.group ? ` / ${entry.group}` : ''
+            lines.push(`- **${entry.title}** | id: \`${entry.id}\` | 位置: ${kbName}${folder}`)
+          }
+        }
         const wikiIndex = provider.wikiIndexMarkdown?.()
         if (wikiIndex) {
-          lines.push('', '## Wiki 索引节选', wikiIndex.slice(0, 2500))
+          lines.push('', '## Wiki 索引节选', wikiIndex.slice(0, 1800))
         }
         return lines.join('\n')
       }
 
-      const [wikiHits, docHits] = await Promise.all([
+      const [wikiHits, rawDocHits] = await Promise.all([
         provider.searchWiki
           ? provider.searchWiki(query, { kbIds: bases.map(b => b.id), limit: Math.min(limit, 5) }, exec.signal).catch(() => [])
           : Promise.resolve([]),
         provider.search({ text: query, includePassage: true, limit }, exec.signal).catch(() => []),
       ])
+
+      // 标题/文件名子串兜底：解决用户只输半个文件名或英文缩写时 FTS5 未分词命中的问题
+      const docHits = [...rawDocHits]
+      if (docHits.length < limit) {
+        const seenIds = new Set(docHits.map(h => h.entry.id))
+        const tokens = query.toLowerCase().split(/\s+/u).filter(t => t.length >= 2)
+        if (tokens.length > 0) {
+          const allRecent = await provider.list({ status: 'active', limit: 200 }, exec.signal).catch(() => ({ items: [] }))
+          for (const entry of allRecent.items) {
+            if (seenIds.has(entry.id)) continue
+            const hay = `${entry.title} ${entry.group ?? ''} ${entry.tags.join(' ')}`.toLowerCase()
+            if (tokens.every(tok => hay.includes(tok))) {
+              docHits.push({ entry, score: 0.5 } as typeof docHits[number])
+              seenIds.add(entry.id)
+              if (docHits.length >= limit) break
+            }
+          }
+        }
+      }
 
       const sections: string[] = []
       if (wikiHits.length > 0) {
