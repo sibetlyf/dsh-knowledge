@@ -65,7 +65,7 @@ export function applyOfficialSidechat(ctx: Context): void {
   const tabs = sections.get?.('sidebarRightTabs')
   const sidebarRight = sections.get?.('sidebarRight')
   if (resources === undefined || tabs === undefined || sidebarRight === undefined) return
-  const id = '@sibetlyf/dsh-knowledge/sidechat'
+  const id = '@cmjt/dsh-knowledge/sidechat'
   ctx.effect(() => resources.register({
     protocol: 'sidechat',
     async* open(address: string, options: { signal: AbortSignal }) {

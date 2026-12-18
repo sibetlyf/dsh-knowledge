@@ -111,7 +111,7 @@ sudo -u teamkb npm install --prefix /opt/team-kb/app --omit=dev --ignore-scripts
 /opt/team-kb/app/cloud/server.mjs
 ```
 
-有些部署把包放在 `node_modules/@sibetlyf/dsh-knowledge`；更新时必须替换 systemd `ExecStart` 实际指向的目录，仅 `git pull` 不会更新独立部署。
+有些部署把包放在 `node_modules/@cmjt/dsh-knowledge`；更新时必须替换 systemd `ExecStart` 实际指向的目录，仅 `git pull` 不会更新独立部署。
 
 ### 更新已部署服务
 

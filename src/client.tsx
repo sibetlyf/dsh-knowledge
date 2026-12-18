@@ -41,7 +41,7 @@ import {
   type ThemeSnapshotLike,
 } from './theme-bridge.js'
 
-const PLUGIN_ID = '@sibetlyf/dsh-knowledge'
+const PLUGIN_ID = '@cmjt/dsh-knowledge'
 const STYLE_ID = `${PLUGIN_ID}/client`
 // The embedded management page ships a static <title>; never surface it as a
 // "current document" label in the native strip.
@@ -758,7 +758,7 @@ function KnowledgeWorkspace({
         const navigation = client.get('uiWorkspace') as { openSession(id: string): void } | undefined
         if (navigation) { navigation.openSession(data.sessionId); activatePluginWorkspace('conversation') }
       }
-      if (data?.type === '@sibetlyf/dsh-knowledge/open-side-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
+      if (data?.type === '@cmjt/dsh-knowledge/open-side-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
         void (async () => {
           const sessions = client.get('sessions') as {
             fork?(options: { sessionId: string }): Promise<string>
@@ -788,7 +788,7 @@ function KnowledgeWorkspace({
           } catch { /* side chat stays optional; the normal assistant remains usable */ }
         })()
       }
-      if (data?.type === '@sibetlyf/dsh-knowledge/add-to-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
+      if (data?.type === '@cmjt/dsh-knowledge/add-to-chat' && typeof data.text === 'string' && data.text.trim().length > 0 && data.text.length <= 12_000) {
         if (typeof data.title === 'string' && data.title.trim().length > 0) setDocumentTitle(data.title.trim())
         const quote = [
           `来自知识库文档《${typeof data.title === 'string' ? data.title : '未命名文档'}》的${data.whole === true ? '全文' : '选区'}：`,

@@ -1949,7 +1949,7 @@ function updateSelectionChatAction() {
         if (sendWhole) showToast('选区已随正文变化，改为加入整篇文档。')
         if (window.parent !== window) {
           window.parent.postMessage({
-            type: '@sibetlyf/dsh-knowledge/add-to-chat',
+            type: '@cmjt/dsh-knowledge/add-to-chat',
             ...payload,
             text: sendWhole ? body : payload.text,
             whole: sendWhole,
@@ -2306,7 +2306,7 @@ function askWholeDocument() {
   const node = { name: fileState.current?.title ?? '当前知识文档', docId: fileState.current?.id }
   if (window.parent !== window) {
     window.parent.postMessage({
-      type: '@sibetlyf/dsh-knowledge/add-to-chat',
+      type: '@cmjt/dsh-knowledge/add-to-chat',
       text,
       title: node.name,
       documentId: node.docId,
@@ -2321,7 +2321,7 @@ function askAssistantFile(node, instruction) {
   const prompt = `${instruction}\n\n文件：${node.name}${node.docId ? `（知识文档 ${node.docId}）` : ''}\n请基于这个文件回答；需要修改时说明改了什么。`
   if (window.parent !== window) {
     window.parent.postMessage({
-      type: '@sibetlyf/dsh-knowledge/add-to-chat',
+      type: '@cmjt/dsh-knowledge/add-to-chat',
       text: prompt,
       title: node.name,
       documentId: node.docId ?? node.id,
@@ -2335,7 +2335,7 @@ function askSideChat(node, instruction) {
   const prompt = `${instruction}\n\n文件：${node.name}${node.docId ? `（知识文档 ${node.docId}）` : ''}`
   if (window.parent !== window) {
     window.parent.postMessage({
-      type: '@sibetlyf/dsh-knowledge/open-side-chat',
+      type: '@cmjt/dsh-knowledge/open-side-chat',
       text: prompt,
       title: node.name,
       documentId: node.docId ?? node.id,
@@ -7314,7 +7314,7 @@ installDragRecovery()
 
 // The native DSH file tree only navigates: it asks this embedded app to open a
 // document, and the existing preview/editor paths stay authoritative.
-const HOST_OPEN_DOCUMENT_MESSAGE = '@sibetlyf/dsh-knowledge/open-document'
+const HOST_OPEN_DOCUMENT_MESSAGE = '@cmjt/dsh-knowledge/open-document'
 window.addEventListener('message', event => {
   if (window.parent === window || event.source !== window.parent || event.origin !== location.origin) return
   const data = event.data

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 /** Message the DSH host posts into the management iframe to open a document. */
-export const KNOWLEDGE_OPEN_DOCUMENT_MESSAGE = '@sibetlyf/dsh-knowledge/open-document'
+export const KNOWLEDGE_OPEN_DOCUMENT_MESSAGE = '@cmjt/dsh-knowledge/open-document'
 
 /** Same-origin management API client identity; the host page must send it too. */
 const CLIENT_HEADERS = { accept: 'application/json', 'x-dsh-knowledge-client': 'management-web' } as const

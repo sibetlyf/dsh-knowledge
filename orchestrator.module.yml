@@ -1,5 +1,5 @@
 schemaVersion: 1
-name: '@sibetlyf/dsh-knowledge'
+name: '@cmjt/dsh-knowledge'
 description: 检索用户长期保存的资料库（上传文件、PDF/Office/论文、网页剪藏、在线文档、收藏、历史会话产出与 Wiki），找用户文档或历史资料时优先使用。
 targets:
   lead:
