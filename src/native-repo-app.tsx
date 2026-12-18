@@ -129,7 +129,15 @@ async function requestJson(
     } catch { /* keep the status based message */ }
     throw new RepoRequestError(message, response.status)
   }
-  return response.json() as Promise<unknown>
+  // DELETE 等接口可能返回 204 / 空响应体：不能直接 response.json()（会抛 Unexpected end of JSON input）。
+  if (response.status === 204) return undefined
+  const text = await response.text()
+  if (text.trim().length === 0) return undefined
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return text as unknown
+  }
 }
 
 function asArray(value: unknown, keys: readonly string[] = ['items']): unknown[] {
