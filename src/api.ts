@@ -637,12 +637,19 @@ async function dispatch(
       const direct = await readFile(source).catch(() => undefined)
       if (direct !== undefined) return sendOpaqueFile(res, name, mediaFromName(name), direct, false)
     }
-    const documentTitle = await provider.getDocument(id).then(document => document?.title, () => undefined)
+    const document = await provider.getDocument(id).catch(() => undefined)
     const archived = await archivedArtifactBytes(options.artifactsRoot, id, {
       ...(source === undefined ? {} : { path: source }),
-      ...(documentTitle === undefined ? {} : { title: documentTitle }),
+      ...(document?.title === undefined ? {} : { title: document.title }),
     })
-    if (archived === undefined) throw httpError(404, '源文件已不存在，归档副本也无法读取')
+    if (archived === undefined) {
+      // 纯知识文档（典型是网页抓取/剪藏：只有 Markdown 正文，没有原件或归档二进制）
+      // 没有可预览的原件时直接回退为正文，避免在原件预览里报 HTTP 404。
+      if (document !== undefined && document.content.trim().length > 0) {
+        return sendOpaqueFile(res, `${document.title || id}.md`, 'text/markdown; charset=utf-8', Buffer.from(document.content, 'utf8'), false)
+      }
+      throw httpError(404, '源文件已不存在，归档副本也无法读取')
+    }
     return sendOpaqueFile(res, archived.name, mediaFromName(archived.name), archived.bytes, false)
   }
   if (segments[0] === 'docs' && segments[2] === 'office-preview' && segments.length === 3 && method === 'GET') {

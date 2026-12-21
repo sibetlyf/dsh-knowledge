@@ -24,7 +24,11 @@ test('document file preview falls back to archived artifact by original path/tit
     },
   }))
   const provider = {
-    async getDocument(id) { return id === 'doc-1' ? { id: 'doc-1', title: '年度报告.pdf' } : undefined },
+    async getDocument(id) {
+      if (id === 'doc-1') return { id: 'doc-1', title: '年度报告.pdf', content: '' }
+      if (id === 'doc-webclip') return { id: 'doc-webclip', title: '网页剪藏标题', content: '# 网页正文\n\n这是网页抓取保存的 Markdown 正文。' }
+      return undefined
+    },
     async linkedSourcePath(id) { return id === 'doc-1' ? missingSource : undefined },
   }
   let handler
@@ -44,6 +48,12 @@ test('document file preview falls back to archived artifact by original path/tit
 
   const missing = await fetch(`${base}/docs/doc-missing/file`, { headers: { 'x-dsh-knowledge-client': 'management-web' } })
   assert.equal(missing.status, 404)
+
+  // 网页抓取只有知识正文、没有原件/归档二进制时，预览回退为正文而不是 404。
+  const webclip = await fetch(`${base}/docs/doc-webclip/file`, { headers: { 'x-dsh-knowledge-client': 'management-web' } })
+  assert.equal(webclip.status, 200)
+  assert.match(webclip.headers.get('content-type'), /text\/markdown/)
+  assert.match(await webclip.text(), /网页抓取保存的 Markdown 正文/)
 })
 
 test('document preview retries the docs file route when a preserved artifact URL returns 404', async () => {
