@@ -27,9 +27,12 @@ export function availableActivitySession<K extends string>(state: {
 }
 
 export interface KnowledgeActivitySelection {
-  mode?: 'knowledge' | 'notes' | 'dag'
+  mode?: 'knowledge' | 'notes' | 'dag' | 'reference'
   knowledgeBaseId?: string | undefined
   documentId?: string | undefined
+  /** 引用卡片打开只读预览时：引用类型与 kb_read 可读 id（wiki:<slug> 或文档 id） */
+  referenceKind?: 'wiki' | 'document' | undefined
+  referenceId?: string | undefined
   noteFolderId?: string | null | undefined
   noteDocumentId?: string | undefined
   noteCrumbs?: { id: string | null; name: string }[]

@@ -34,7 +34,7 @@ import cssText from './client.css'
 import { settingsSurfaceCss } from './settings-surface.js'
 import { registerMainPanel } from './main-panel-compat.js'
 import { installCitationLinks } from './citation-links.js'
-import { SessionRetrievalSection } from './session-retrieval-view.js'
+import { SessionRetrievalSection, SessionWikiTasks } from './session-retrieval-view.js'
 import { RetrievalTurnCards } from './retrieval-turn-cards.js'
 import type { RetrievalReference } from './knowledge-retrieval.js'
 import activityCss from './knowledge-activity.css'
@@ -103,6 +103,10 @@ export function apply(ctx: ClientContext): void {
       sessionId={props.sessionId}
       turn={props.turn.turn}
       onOpenReference={reference => {
+        if (activity !== undefined) {
+          activity.open(props.sessionId, { mode: 'reference', referenceKind: reference.kind, referenceId: reference.readId })
+          return
+        }
         if (reference.kind === 'document' && reference.knowledgeBaseId !== undefined) {
           workspace.openDocument({ view: 'entries', knowledgeBaseId: reference.knowledgeBaseId, documentId: reference.readId })
         } else {
@@ -156,7 +160,7 @@ export function apply(ctx: ClientContext): void {
     id: 'knowledge-session-docs',
     order: 150,
     label: () => '资料库',
-  }, props => <NativeSessionPanelKnowledgeSection props={props} workspace={workspace} />))
+  }, props => <NativeSessionPanelKnowledgeSection props={props} workspace={workspace} activity={activity} />))
 
   activity = createKnowledgeActivityController(ctx, {
     beforeOpen: () => { workspace.close(); if (!docked) activatePluginWorkspace(PLUGIN_ID) },
@@ -1084,9 +1088,11 @@ function EmbeddedDshConversation({
 function NativeSessionPanelKnowledgeSection({
   props,
   workspace,
+  activity,
 }: {
   props: Record<string, unknown>
   workspace: KnowledgeWorkspaceController
+  activity?: KnowledgeActivityController | undefined
 }) {
   const useSessions = props.useSessions as ((selector: (state: SessionListState) => string | undefined) => string | undefined) | undefined
   const scopedSessionId = typeof props.sessionId === 'string' && props.sessionId.length > 0 ? props.sessionId : undefined
@@ -1126,6 +1132,10 @@ function NativeSessionPanelKnowledgeSection({
 
   if (!currentSessionId && docs.length === 0) return null
   const openReference = (reference: RetrievalReference): void => {
+    if (currentSessionId !== undefined && activity !== undefined) {
+      activity.open(currentSessionId, { mode: 'reference', referenceKind: reference.kind, referenceId: reference.readId })
+      return
+    }
     if (reference.kind === 'document' && reference.knowledgeBaseId !== undefined) {
       workspace.openDocument({ view: 'entries', knowledgeBaseId: reference.knowledgeBaseId, documentId: reference.readId })
       return
@@ -1134,6 +1144,7 @@ function NativeSessionPanelKnowledgeSection({
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0', fontSize: 12.5 }}>
+      {currentSessionId !== undefined && <SessionWikiTasks sessionId={currentSessionId} />}
       {currentSessionId !== undefined && (
         <SessionRetrievalSection sessionId={currentSessionId} onOpenReference={openReference} />
       )}

@@ -4,7 +4,7 @@
  * 没有成功命中时保留上一次成功的快照，不展示空面板。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { loadSessionRetrieval } from './knowledge-activity-api.js'
+import { loadActivityWikiTasks, loadSessionRetrieval, type ActivityWikiTask } from './knowledge-activity-api.js'
 import { referenceSourceLabel, type RetrievalReference, type RetrievalSnapshot } from './knowledge-retrieval.js'
 
 interface RelationNode {
@@ -157,6 +157,62 @@ export function SessionRetrievalSection({
           </button>
         ))}
       </div>
+    </section>
+  )
+}
+
+/**
+ * 会话侧栏里的 Wiki 编译进度：每 2 秒读取 Host 的 TaskStore，
+ * 只显示 kind=wiki-build 的任务；进行中的任务排前面，完成的短暂展示后自动消失。
+ */
+export function SessionWikiTasks({ sessionId }: { sessionId: string }) {
+  const [tasks, setTasks] = useState<ActivityWikiTask[]>([])
+  useEffect(() => {
+    let stopped = false
+    const controller = new AbortController()
+    const load = async (): Promise<void> => {
+      try {
+        const next = await loadActivityWikiTasks(sessionId, controller.signal)
+        if (!stopped) setTasks(next.slice(0, 4))
+      } catch { /* 任务接口暂不可用时不打断会话 */ }
+    }
+    void load()
+    const timer = setInterval(() => { void load() }, 2000)
+    return () => { stopped = true; clearInterval(timer); controller.abort() }
+  }, [sessionId])
+  if (tasks.length === 0) return null
+  const activeCount = tasks.filter(task => task.status === 'queued' || task.status === 'running').length
+  return (
+    <section style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0 8px', borderBottom: '1px solid var(--border, #e2e8f0)' }} data-knowledge-wiki-tasks="1" aria-label="Wiki 编译进度">
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 12.5 }}>
+        <strong style={{ fontWeight: 600 }}>Wiki 编译</strong>
+        <span style={{ fontSize: 10.5, color: activeCount > 0 ? 'var(--accent, #2563eb)' : 'var(--text-secondary, #64748b)' }}>
+          {activeCount > 0 ? `${activeCount} 个进行中` : '最近任务'}
+        </span>
+      </div>
+      {tasks.map(task => {
+        const progress = Math.max(0, Math.min(1, Number(task.progress) || 0))
+        const done = task.status === 'done'
+        const failed = task.status === 'failed'
+        return (
+          <div key={task.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5 }}>
+              <span style={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={task.title}>{task.title}</span>
+              <span style={{ flexShrink: 0, fontSize: 10, color: failed ? '#dc2626' : 'var(--text-secondary, #64748b)' }}>
+                {failed ? '失败' : done ? '完成' : task.status === 'queued' ? '排队中' : `${Math.round(progress * 100)}%`}
+              </span>
+            </div>
+            <div aria-hidden="true" style={{ height: 4, borderRadius: 999, overflow: 'hidden', background: 'var(--border, #e2e8f0)' }}>
+              <div style={{ height: '100%', width: `${Math.round(progress * 100)}%`, background: failed ? '#ef4444' : done ? '#16a34a' : '#2563eb', transition: 'width .3s ease' }} />
+            </div>
+            {(task.detail || task.error) && (
+              <span style={{ fontSize: 10.5, color: failed ? '#dc2626' : 'var(--text-secondary, #64748b)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={task.error ?? task.detail}>
+                {failed ? (task.error ?? task.detail ?? '编译失败') : task.detail}
+              </span>
+            )}
+          </div>
+        )
+      })}
     </section>
   )
 }

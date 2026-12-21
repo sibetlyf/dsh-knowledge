@@ -942,6 +942,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             }
             return text
           }
+          const versionBefore = (await managementProvider.get(item.entryId).catch(() => undefined))?.version
           const res = await managementProvider.buildWikiForEntry(
             item.entryId,
             {
@@ -952,14 +953,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             },
             signal,
           )
+          if ((res.status === 'done' || res.status === 'partial') && versionBefore !== undefined) {
+            // 记录队列已经编译过的条目版本；自动补编译扫描据此避免重复烧 Token。
+            wikiAuto.set(item.entryId, { version: versionBefore })
+            saveWikiAuto()
+          }
           onProgress(0.95, '已写入 Wiki 页面与索引')
           return res
         },
       })
+  let reconcileAutoWiki: (() => Promise<void>) | undefined
   if (wikiBuildQueue !== undefined) {
-    void wikiBuildQueue.restore().then(({ restored }) => {
-      if (restored > 0) runtime.logger.info(`dsh-knowledge: 已从磁盘恢复 ${restored} 条未完成的 Wiki 编译任务`)
-    })
     runtime.effect(() => () => wikiBuildQueue.stop(), 'dsh-knowledge.wiki-build-queue')
     // 文档增/删/改全链路自动同步 Wiki（新增/修改送入编译队列；删除/归档自动清理孤立 Wiki 页）
     if (managementProvider !== undefined) {
@@ -989,6 +993,63 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         })()
       }
     }
+    // 事件回调可能因重启/切换连接丢失；周期对账 + 开启自动 Wiki 时立即补扫，
+    // 把“已更新但未编译成功”的近期条目重新入队。队列的 pending/running 会去重。
+    let reconcilingWiki = false
+    reconcileAutoWiki = async (): Promise<void> => {
+      if (managementProvider === undefined || reconcilingWiki) return
+      if (!rulesSettings.read().autoBuildWiki) return
+      reconcilingWiki = true
+      try {
+        const route = await resolveWikiDefaultRoute().catch(() => undefined)
+        if (route === undefined) return
+        const now = Date.now()
+        const queueItems = wikiBuildQueue.list()
+        const queuedOrActive = new Set(queueItems.filter(item => item.status === 'pending' || item.status === 'running').map(item => item.entryId))
+        const recentlyFailed = new Set(queueItems.filter(item => item.status === 'failed' && now - item.updatedAt < 10 * 60_000).map(item => item.entryId))
+        // 队列历史里已经成功编译过、且编译时间晚于条目最后更新时间：跳过，避免老条目被重复编译。
+        const lastBuiltAt = new Map<string, number>()
+        for (const item of queueItems) {
+          if (item.status !== 'done') continue
+          const previous = lastBuiltAt.get(item.entryId) ?? 0
+          if (item.updatedAt > previous) lastBuiltAt.set(item.entryId, item.updatedAt)
+        }
+        const entries = await managementProvider.list({ status: 'active', limit: 200 }).catch(() => ({ items: [] as Array<{ id: string; version: number; title: string; body: string; knowledgeBaseId: string; updatedAt: string }> }))
+        const cutoff = now - 7 * 24 * 60 * 60_000
+        let enqueued = 0
+        for (const entry of entries.items) {
+          if (enqueued >= 8) break
+          if (entry.body.trim().length < 60) continue
+          if (queuedOrActive.has(entry.id) || recentlyFailed.has(entry.id)) continue
+          const compiled = wikiAuto.get(entry.id)
+          if (compiled !== undefined && compiled.version >= entry.version && compiled.failedAt === undefined) continue
+          const updatedAt = Date.parse(entry.updatedAt)
+          if (Number.isFinite(updatedAt) && updatedAt < cutoff) continue
+          const builtAt = lastBuiltAt.get(entry.id)
+          if (builtAt !== undefined && Number.isFinite(updatedAt) && builtAt >= updatedAt) continue
+          wikiBuildQueue.enqueue({
+            entryId: entry.id,
+            kbId: entry.knowledgeBaseId,
+            title: entry.title,
+            provider: route.provider,
+            model: route.model,
+            mode: 'cot',
+          })
+          queuedOrActive.add(entry.id)
+          enqueued += 1
+        }
+        if (enqueued > 0) runtime.logger.info(`dsh-knowledge: 自动 Wiki 补编译入队 ${enqueued} 条`)
+      } finally {
+        reconcilingWiki = false
+      }
+    }
+    void wikiBuildQueue.restore().then(({ restored }) => {
+      if (restored > 0) runtime.logger.info(`dsh-knowledge: 已从磁盘恢复 ${restored} 条未完成的 Wiki 编译任务`)
+      void reconcileAutoWiki?.()
+    })
+    const reconcileTimer = setInterval(() => { void reconcileAutoWiki?.() }, 15_000)
+    reconcileTimer.unref?.()
+    runtime.effect(() => () => clearInterval(reconcileTimer), 'dsh-knowledge.wiki-auto-reconcile')
   }
 
   const handleCodec = new KnowledgeHandleCodec(randomBytes(32), () => createHash('sha256').update(destination()).digest('hex'))
@@ -1245,7 +1306,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     const disposeActivityControl = registerKnowledgeActivityControl(httpRuntime, provider, {
       codec: noteHandleCodec,
       sourceKey: () => createHash('sha256').update(destination()).digest('hex'),
-    })
+    }, { tasks: () => taskStore.list() })
     httpRuntime.effect(() => disposeActivityControl, 'dsh-knowledge.activity-control')
     let disposePublicApi: (() => void) | undefined
     const publicApiView = () => ({
@@ -1562,9 +1623,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             read: () => rulesSettings.read(),
             write: (patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }) => {
               const prevSave = rulesSettings.read().allowAgentSave
+              const prevAutoWiki = rulesSettings.read().autoBuildWiki
               const saved = rulesSettings.write(patch as Parameters<typeof rulesSettings.write>[0])
               if (patch.wikiConcurrency !== undefined) wikiBuildQueue?.setConcurrency(saved.wikiConcurrency)
               if (saved.allowAgentSave !== prevSave) refreshKbTools()
+              if (saved.autoBuildWiki && !prevAutoWiki) void reconcileAutoWiki?.()
               return saved
             },
             preview: () => {

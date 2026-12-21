@@ -124,6 +124,8 @@ export function createKnowledgeActivityController(
         ...state?.noteFolderId === undefined ? {} : { noteFolderId: state.noteFolderId },
         ...state?.noteDocumentId === undefined ? {} : { noteDocumentId: state.noteDocumentId },
         ...state?.noteCrumbs === undefined ? {} : { noteCrumbs: state.noteCrumbs },
+        ...state?.referenceKind === undefined ? {} : { referenceKind: state.referenceKind },
+        ...state?.referenceId === undefined ? {} : { referenceId: state.referenceId },
       }
     },
     select(sessionId, selection) {

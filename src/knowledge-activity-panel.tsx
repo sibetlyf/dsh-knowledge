@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // DSH 0.1.7 renamed size-suffixed icon exports to weight-suffixed ones;
@@ -15,9 +15,11 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { KnowledgeDocument, KnowledgeDocumentSummary, ResolvedKnowledgeMount } from './domain.js'
 import {
+  loadActivityReference,
   loadKnowledgeDocument,
   loadKnowledgeDocumentIndex,
   loadMountedKnowledge,
+  type ActivityReferenceContent,
 } from './knowledge-activity-api.js'
 import type { KnowledgeActivityController } from './knowledge-activity-controller.js'
 import { KnowledgeActivityNotes } from './knowledge-activity-notes.js'
@@ -36,10 +38,26 @@ export function KnowledgeActivityPanel(
   const sessionId = String(props.sessionId)
   const projectId = props.useSessions((state: SessionListState) => state.byId[props.sessionId]?.cwd)
   const initial = props.controller.selection(sessionId)
-  const [mode, setMode] = useState<'knowledge' | 'notes' | 'dag'>(initial.mode ?? 'knowledge')
+  const [mode, setMode] = useState<'knowledge' | 'notes' | 'dag'>(
+    initial.mode === 'notes' || initial.mode === 'dag' ? initial.mode : 'knowledge',
+  )
   const [mounts, setMounts] = useState<ResolvedKnowledgeMount[]>([])
   const [selectedBaseId, setSelectedBaseId] = useState(initial.knowledgeBaseId)
   const [selectedDocumentId, setSelectedDocumentId] = useState(initial.documentId)
+  // 引用卡片可以从外部打开会话侧栏里的只读预览；通过 controller 订阅同步选择。
+  const selectionSnapshot = useSyncExternalStore(
+    props.controller.subscribe,
+    () => JSON.stringify(props.controller.selection(sessionId)),
+  )
+  const externalSelection = useMemo(() => {
+    try { return JSON.parse(selectionSnapshot) as ReturnType<typeof props.controller.selection> } catch { return {} }
+  }, [selectionSnapshot])
+  const referenceKind = externalSelection.mode === 'reference' ? externalSelection.referenceKind : undefined
+  const referenceId = externalSelection.mode === 'reference' ? externalSelection.referenceId : undefined
+  const [referenceValue, setReferenceValue] = useState<ActivityReferenceContent>()
+  const [referenceState, setReferenceState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [referenceError, setReferenceError] = useState('')
+  const [referenceRefresh, setReferenceRefresh] = useState(0)
   const [documents, setDocuments] = useState<KnowledgeDocumentSummary[]>([])
   const [documentValue, setDocumentValue] = useState<KnowledgeDocument>()
   const [queryInput, setQueryInput] = useState('')
@@ -148,6 +166,28 @@ export function KnowledgeActivityPanel(
     return () => { controller.abort() }
   }, [documentRefresh, projectId, selectedDocumentId, sessionId])
 
+  useEffect(() => {
+    if (referenceKind === undefined || referenceId === undefined) {
+      setReferenceValue(undefined)
+      setReferenceState('idle')
+      return undefined
+    }
+    const controller = new AbortController()
+    setReferenceState('loading')
+    setReferenceError('')
+    void loadActivityReference(sessionId, referenceKind, referenceId, controller.signal).then(value => {
+      if (controller.signal.aborted) return
+      setReferenceValue(value)
+      setReferenceState('ready')
+    }).catch(reason => {
+      if (controller.signal.aborted) return
+      setReferenceValue(undefined)
+      setReferenceState('error')
+      setReferenceError(message(reason))
+    })
+    return () => { controller.abort() }
+  }, [referenceKind, referenceId, referenceRefresh, sessionId])
+
   const selectBase = (knowledgeBaseId: string): void => {
     setSelectedBaseId(knowledgeBaseId)
     setSelectedDocumentId(undefined)
@@ -198,7 +238,16 @@ export function KnowledgeActivityPanel(
 
   const selectMode = (nextMode: 'knowledge' | 'notes' | 'dag'): void => {
     setMode(nextMode)
-    props.controller.select(sessionId, { ...props.controller.selection(sessionId), mode: nextMode })
+    props.controller.select(sessionId, {
+      ...props.controller.selection(sessionId), mode: nextMode, referenceKind: undefined, referenceId: undefined,
+    })
+  }
+  const showingReference = referenceKind !== undefined && referenceId !== undefined
+  const closeReference = (): void => {
+    setMode('knowledge')
+    props.controller.select(sessionId, {
+      ...props.controller.selection(sessionId), mode: 'knowledge', referenceKind: undefined, referenceId: undefined,
+    })
   }
 
   return <section className="dsh-knowledge-activity-panel" data-knowledge-surface="activity" aria-label="会话知识库">
@@ -213,6 +262,17 @@ export function KnowledgeActivityPanel(
       </div>
     </header>
 
+    {showingReference ? (
+      <ActivityReferenceReader
+        value={referenceValue}
+        state={referenceState}
+        error={referenceError}
+        kind={referenceKind}
+        onBack={closeReference}
+        onRetry={() => setReferenceRefresh(value => value + 1)}
+      />
+    ) : (
+      <>
     <nav className="dsh-knowledge-activity-tabs" aria-label="知识库内容类型">
       <button type="button" className={mode === 'knowledge' ? 'is-active' : ''} aria-pressed={mode === 'knowledge'} onClick={() => selectMode('knowledge')}><IconDatabaseOutline16 size={15} />知识文档</button>
       <button type="button" className={mode === 'notes' ? 'is-active' : ''} aria-pressed={mode === 'notes'} onClick={() => selectMode('notes')}><IconDataOutline16 size={15} />笔记文档</button>
@@ -256,7 +316,37 @@ export function KnowledgeActivityPanel(
         onBack={closeDocument}
         onRetry={() => setDocumentRefresh(value => value + 1)}
       />}
+      </>
+    )}
   </section>
+}
+
+function ActivityReferenceReader({ value, state, error, kind, onBack, onRetry }: {
+  value: ActivityReferenceContent | undefined
+  state: 'idle' | 'loading' | 'ready' | 'error'
+  error: string
+  kind: 'wiki' | 'document'
+  onBack(): void
+  onRetry(): void
+}): JSX.Element {
+  const html = useMemo(() => value === undefined ? '' : renderMarkdown(readableMarkdown(value.content || value.summary || '')), [value])
+  return <div className="dsh-knowledge-activity-reader" data-knowledge-reference-reader="1" data-reference-kind={kind}>
+    <div className="dsh-knowledge-activity-reader-bar">
+      <button type="button" className="dsh-knowledge-activity-back" onClick={onBack}><IconChevronLeftOutline14 size={14} />返回知识库</button>
+      {value && <span>{kind === 'wiki' ? 'Wiki 页面' : '知识文档'}</span>}
+    </div>
+    {state === 'loading' ? <ActivityState label="正在打开引用…" />
+      : state === 'error' ? <ActivityError message={error} onRetry={onRetry} />
+        : value === undefined ? <ActivityState label="正在准备引用…" />
+          : <><div className="dsh-knowledge-activity-document-heading">
+            <span className="dsh-knowledge-activity-document-icon"><IconDataOutline16 size={18} /></span>
+            <div>
+              <h2 title={value.title}>{value.title}</h2>
+              <p title={value.relPath ?? value.slug ?? value.id}>{value.relPath ?? (value.kind === 'wiki' ? `Wiki · ${value.slug ?? ''}` : '')}</p>
+            </div>
+          </div>
+          <KnowledgeActivityMarkdown html={html} /></>}
+  </div>
 }
 
 function GroupedDocuments({ documents, mounts, searching, onSelect }: { documents: KnowledgeDocumentSummary[]; mounts: ResolvedKnowledgeMount[]; searching: boolean; onSelect(value: KnowledgeDocumentSummary): void }): JSX.Element {

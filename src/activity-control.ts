@@ -14,11 +14,17 @@ export interface NoteMentionOptions {
 export const KNOWLEDGE_ACTIVITY_PATH = '/knowledge-control/v1/activity'
 const MAX_ACTIVITY_NOTE_BYTES = 2 * 1024 * 1024
 
+export interface KnowledgeActivityOptions {
+  /** 后台任务只读列表（用于在会话侧栏显示 Wiki 编译进度）。 */
+  tasks?: () => unknown
+}
+
 /** Same-origin, read-only surface for the conversation details panel. */
 export function registerKnowledgeActivityControl(
   ctx: RuntimeContextLike,
   provider: KnowledgeProvider,
   mentions?: NoteMentionOptions,
+  options: KnowledgeActivityOptions = {},
 ): () => void {
   const webServer = ctx.webServer ?? ctx.get('webServer') as RuntimeContextLike['webServer']
   if (webServer === undefined) throw new Error('knowledge activity panel requires the DSH webServer service')
@@ -26,12 +32,12 @@ export function registerKnowledgeActivityControl(
     kind: 'prefix',
     path: KNOWLEDGE_ACTIVITY_PATH,
     handler: async (req, res) => {
-      try { await dispatch(req, res, provider, mentions) } catch (error) { sendError(res, error) }
+      try { await dispatch(req, res, provider, mentions, options) } catch (error) { sendError(res, error) }
     },
   })
 }
 
-async function dispatch(req: IncomingMessage, res: ServerResponse, provider: KnowledgeProvider, mentions?: NoteMentionOptions): Promise<void> {
+async function dispatch(req: IncomingMessage, res: ServerResponse, provider: KnowledgeProvider, mentions?: NoteMentionOptions, options: KnowledgeActivityOptions = {}): Promise<void> {
   if (req.method !== 'GET') {
     res.setHeader('allow', 'GET')
     throw httpError(405, '会话知识侧栏只支持读取。')
@@ -68,6 +74,37 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, provider: Kno
       ? snapshots[0]
       : snapshots.find(item => item.turn === wantedTurn)
     return sendJson(res, 200, { sessionId, supported: true, snapshot: snapshot ?? null })
+  }
+
+  // 会话侧栏显示 Wiki 编译等后台任务的实时进度（只读）。
+  if (segments[0] === 'tasks' && segments.length === 1) {
+    const tasks = typeof options.tasks === 'function' ? options.tasks() : []
+    return sendJson(res, 200, { tasks: Array.isArray(tasks) ? tasks : [] })
+  }
+
+  // 引用卡片点击：在会话知识侧栏里只读打开对应的知识文档或 Wiki 页面。
+  if (segments[0] === 'reference' && segments.length === 1) {
+    const kind = url.searchParams.get('kind')
+    const id = url.searchParams.get('id')?.trim() ?? ''
+    if ((kind !== 'wiki' && kind !== 'document') || id.length === 0 || id.length > 512) {
+      throw httpError(400, '引用参数无效。')
+    }
+    if (kind === 'wiki') {
+      const slug = id.startsWith('wiki:') ? id.slice(5).trim() : id
+      const page = await provider.getWikiPage?.(slug)
+      if (page === undefined) throw httpError(404, '引用的 Wiki 页面已不存在。')
+      return sendJson(res, 200, {
+        kind: 'wiki', id, title: page.title, content: page.contentMd || page.summary || '',
+        summary: page.summary ?? '', slug: page.slug, knowledgeBaseId: page.kbId, ...(page.updatedAt ? { updatedAt: page.updatedAt } : {}),
+      })
+    }
+    const document = await provider.getDocument(id)
+    if (document === undefined) throw httpError(404, '引用的知识文档已不存在。')
+    return sendJson(res, 200, {
+      kind: 'document', id, title: document.title, content: document.content,
+      relPath: document.relPath, knowledgeBaseId: document.knowledgeBaseId,
+      ...(document.group ? { group: document.group } : {}), updatedAt: document.updatedAt,
+    })
   }
 
   // 主会话 @ 知识库文件：列出可引用的资料文件，并在提交时把选中的文件展开为只读参考内容。

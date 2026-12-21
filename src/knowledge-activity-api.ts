@@ -161,6 +161,56 @@ export async function loadSessionRetrieval(
   return value as unknown as SessionRetrievalPayload
 }
 
+export interface ActivityReferenceContent {
+  kind: 'wiki' | 'document'
+  id: string
+  title: string
+  content: string
+  relPath?: string
+  summary?: string
+  slug?: string
+  group?: string
+  knowledgeBaseId?: string
+  updatedAt?: string
+}
+
+/** 读取引用卡片指向的知识文档 / Wiki 页面，用于在会话侧栏只读预览。 */
+export async function loadActivityReference(
+  sessionId: string,
+  kind: 'wiki' | 'document',
+  id: string,
+  signal?: AbortSignal,
+): Promise<ActivityReferenceContent> {
+  const params = new URLSearchParams({ sessionId, kind, id })
+  const value = await request(`reference?${params}`, signal)
+  if (!isRecord(value) || typeof value.title !== 'string' || typeof value.content !== 'string') {
+    throw new Error('引用预览接口返回了无效数据。')
+  }
+  return value as unknown as ActivityReferenceContent
+}
+
+export interface ActivityWikiTask {
+  id: string
+  kind?: string
+  title: string
+  progress?: number
+  status?: string
+  detail?: string
+  error?: string
+}
+
+/** 读取当前 Host 的后台任务列表（会话侧栏只显示 wiki-build 进度）。 */
+export async function loadActivityWikiTasks(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<ActivityWikiTask[]> {
+  const params = new URLSearchParams({ sessionId })
+  const value = await request(`tasks?${params}`, signal)
+  if (!isRecord(value) || !Array.isArray(value.tasks)) return []
+  return (value.tasks as unknown[]).filter((task): task is ActivityWikiTask =>
+    isRecord(task) && task.kind === 'wiki-build' && typeof task.id === 'string' && typeof task.title === 'string')
+}
+
 async function request(path: string, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch(withBrowserBasePath(`${API_PREFIX}/${path}`), {
     headers: { accept: 'application/json', 'x-dsh-knowledge-client': CLIENT_HEADER },
