@@ -116,7 +116,7 @@ AI 回写不再需要“先打开目标文档”才能看到：
 ```bash
 npm ci
 npm pack
-dsh plugin --profile web add .\dsh-knowledge-2.53.1.tgz
+dsh plugin --profile web add .\dsh-knowledge-2.54.0.tgz
 ```
 
 旧包名迁移（曾用 `@lemoncat7/dsh-knowledge` 或 `@lyf/dsh-knowledge` 的先移除）：
@@ -137,7 +137,7 @@ dsh plugin --profile web remove @lyf/dsh-knowledge
 私有镜像 `http://36.138.53.195:4873/` 上的包名与源码一致，统一为 **`@cmjt/dsh-knowledge`**：
 
 ```bash
-dsh plugin --profile web add @cmjt/dsh-knowledge@2.53.1 --registry http://36.138.53.195:4873/
+dsh plugin --profile web add @cmjt/dsh-knowledge@2.54.0 --registry http://36.138.53.195:4873/
 ```
 
 > 早期曾以 `@lyf/dsh-knowledge` 发布过，该名称已从私有源删除；如仍装着旧名，先 `dsh plugin --profile web remove @lyf/dsh-knowledge` 再按上面命令安装。包名与 `package.json` 的 `name` 必须一致，否则 DSH 启动会报 `failed to import`。
@@ -148,7 +148,7 @@ dsh plugin --profile web add @cmjt/dsh-knowledge@2.53.1 --registry http://36.138
 dsh plugin --profile web list
 ```
 
-必须显示 `2.53.1`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
+必须显示 `2.54.0`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
 
 ### 方式二：本地构建
 
@@ -167,13 +167,13 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 > **安装后验证**：如果 DSH 报 `Cannot find module ...\@sibetlyf\dsh-knowledge\lib\index.js`，说明安装的是源码，`lib/` 没有构建出来。执行上面的 `npm ci && npm pack` 后，先确认 tarball 内存在：
 >
 > ```powershell
-> tar -tzf .\dsh-knowledge-2.53.1.tgz |
+> tar -tzf .\dsh-knowledge-2.54.0.tgz |
 >   Select-String 'package/lib/index.js'
 > ```
 >
 > 有输出才安装；没有输出说明 `prepare/build` 失败或没有包含 `lib`。
 
-> 安装日志里的 `@cmjt/dsh-knowledge@2.53.1` 是 `package.json` 的包名和版本，不是第二个插件。
+> 安装日志里的 `@cmjt/dsh-knowledge@2.54.0` 是 `package.json` 的包名和版本，不是第二个插件。
 
 ### 方式三：GitHub 源码
 
@@ -181,7 +181,7 @@ dsh plugin --profile web add .\dsh-knowledge-*.tgz
 dsh plugin --profile web add github:sibetlyf/dsh-knowledge
 ```
 
-GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.53.1`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
+GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.54.0`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
 
 ### 修复 pnpm-workspace.yaml
 
@@ -271,6 +271,10 @@ DSH 更新后不再为了补版本声明单独发布插件；按实际接口和�
 - **工作日报只读分享**：工作日报页的「分享日报」生成同样的令牌链接；接收者看到全部有记录的日期、日报正文和当天待办，看不到采集设置、项目管理、来源会话或写操作。
 
 公开分享页仍由当前 DSH WebServer 提供。接收者不需要 DSH 账号或 Bearer Token，但必须能访问你的 DSH 地址；要发给不在同一台机器上的人，必须让 DSH 的监听地址或反向代理对该用户可访问。反向代理上的登录保护若要保留，需要把 `/knowledge-local/v1/shared-knowledge/`、`/knowledge-local/v1/shared-base/` 和 `/knowledge-local/v1/shared-worklog/` 设为公开路径。分享链接中的令牌只授予对应页面的只读访问，不携带模型或账户凭据。
+
+## 主会话 @ 知识库文件
+
+在 DSH 主会话输入框中键入 `@` 并继续输入文件名的任意片段，菜单的「知识库文件」分组会联想当前资料库中的文档（显示所属知识库与文件夹）。选中后插入文件引用；发送消息时引用会展开为该文件的只读参考内容（带文档 ID 与位置；超过 12,000 字时提示用 `kb_read` 读取完整原文）。提交时会校验知识库连接来源与文档是否仍存在，失效引用会明确报错而不是静默降级。
 
 ## dsh-orchestrator 能力模块
 

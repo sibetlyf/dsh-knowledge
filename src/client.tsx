@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createConnectionClient, ConnectionRequestError, type KnowledgeConnectionView } from './connection-client.js'
 import { createNoteMentionSource } from './note-mention-source.js'
+import { createKbDocumentMentionSource } from './document-mention-source.js'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -87,6 +88,9 @@ export function apply(ctx: ClientContext): void {
     scoped.effect(() => scoped.inputTriggers.registerSource(createNoteMentionSource(
       noteId => workspace.openDocument({ view: 'notes', noteId }),
     )), 'dsh-knowledge: @ note documents')
+    scoped.effect(() => scoped.inputTriggers.registerSource(createKbDocumentMentionSource(
+      (documentId, knowledgeBaseId) => workspace.openDocument({ view: 'entries', knowledgeBaseId, documentId }),
+    )), 'dsh-knowledge: @ knowledge documents')
   })
   // DSH 0.3.0 原生左侧导航入口（sidebar.panellist）+ 持久化主面板（main keyed slot，含原生嵌入式会话子槽）
   const layoutApi = ctx.layout as unknown as { selectPanel?: (id: string | null) => void }
