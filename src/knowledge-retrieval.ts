@@ -607,7 +607,12 @@ export function buildRelationStructure(
     titleToPageId.set(page.title, id)
     titleToPageId.set(normalizeGraphAlias(page.title), id)
   }
-  for (const ref of references) {
+  // 关系结构只展示参与 Wiki 链接的引用页；纯文档引用留在「引用」列表里，
+  // 避免大量孤立的原始资料节点把关系图撑宽。若本次只有原始资料、没有 Wiki 页，
+  // 则退化为这些引用的平铺节点，保证仍有结构可看。
+  const wikiRefs = references.filter(ref => ref.kind === 'wiki')
+  const relationRefs = wikiRefs.length > 0 ? wikiRefs : references
+  for (const ref of relationRefs) {
     nodes.set(ref.id, { id: ref.id, title: ref.title, kind: 'reference', referenceId: ref.id })
     refIdByTitle.set(ref.title, ref.id)
   }
@@ -617,7 +622,7 @@ export function buildRelationStructure(
     if (!edges.has(key)) edges.set(key, { source, target, relation })
   }
   // 图谱扩展：邻居 → 种子（graphRelations 存的是种子标题）
-  for (const ref of references) {
+  for (const ref of relationRefs) {
     for (const title of ref.graphRelations ?? []) {
       let sourceId = refIdByTitle.get(title)
       if (sourceId === undefined) {
@@ -635,7 +640,7 @@ export function buildRelationStructure(
     }
   }
   // 引用页之间的直接链接（A 的正文链接到 B → A → B）
-  for (const ref of references) {
+  for (const ref of relationRefs) {
     if (ref.kind !== 'wiki' || !graph.pages.has(ref.id)) continue
     for (const neighborId of graph.adjacency.get(ref.id) ?? []) {
       if (nodes.has(neighborId)) addEdge(ref.id, neighborId, 'wikilink')
@@ -643,7 +648,7 @@ export function buildRelationStructure(
   }
   // 引用页的一跳上下文节点（只解释结构，不是引用）
   const titleOf = (id: string): string => graph.pages.get(id)?.title ?? id
-  for (const ref of references) {
+  for (const ref of relationRefs) {
     if (ref.kind !== 'wiki' || !graph.pages.has(ref.id)) continue
     const neighbors = [...(graph.adjacency.get(ref.id) ?? [])].sort((a, b) => titleOf(a).localeCompare(titleOf(b), 'zh-CN'))
     for (const neighborId of neighbors) {

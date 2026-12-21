@@ -56,13 +56,13 @@ function layoutRelations(structure: RetrievalRelationStructure): {
   const nodeIds = new Set(structure.nodes.map(node => node.id))
   const edges = structure.edges.filter(edge => nodeIds.has(edge.source) && nodeIds.has(edge.target) && edge.source !== edge.target)
   const layer = new Map(structure.nodes.map(node => [node.id, 0]))
-  // 有向最长路径分层；环最多推进到节点数，避免无限增长。
+  // 有向最长路径分层（自上而下）；环最多推进到节点数，避免无限增长。
   for (let i = 0; i < structure.nodes.length; i += 1) {
     let changed = false
     for (const edge of edges) {
       const from = layer.get(edge.source) ?? 0
       const to = layer.get(edge.target) ?? 0
-      if (from + 1 > to && from < 12) {
+      if (from + 1 > to && from < 16) {
         layer.set(edge.target, from + 1)
         changed = true
       }
@@ -75,29 +75,52 @@ function layoutRelations(structure: RetrievalRelationStructure): {
   for (const column of columns) column.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id))
 
   const labels = new Map(structure.nodes.map(node => [node.id, truncateLabel(node.title)]))
-  const nodeWidth = Math.min(260, Math.max(120, ...[...labels.values()].map(label => estimateWidth(label) + 30)))
+  const nodeWidth = Math.min(250, Math.max(124, ...[...labels.values()].map(label => estimateWidth(label) + 30)))
   const boxHeight = 38
-  const rowGap = 20
-  const colGap = 62
-  const padX = 26
-  const padY = 24
-  const rows = Math.max(1, ...columns.map(column => column.length))
-  const height = Math.max(110, padY * 2 + rows * boxHeight + (rows - 1) * rowGap)
-  const width = padX * 2 + (maxLayer + 1) * nodeWidth + maxLayer * colGap
-  const positioned: PositionedNode[] = []
-  columns.forEach((column, columnIndex) => {
-    const contentHeight = column.length * boxHeight + Math.max(0, column.length - 1) * rowGap
-    const startY = (height - contentHeight) / 2
-    column.forEach((node, rowIndex) => {
-      positioned.push({
-        node,
-        x: padX + columnIndex * (nodeWidth + colGap),
-        y: startY + rowIndex * (boxHeight + rowGap),
-        w: nodeWidth,
-        h: boxHeight,
-      })
-    })
+  const nodeGapX = 16
+  const rowGap = 14
+  const layerGap = 46
+  const padX = 22
+  const padY = 22
+  // 关键：不再无限横向铺开。固定最大内容宽度，节点多的层自动换行，
+  // 默认图宽最多约 640px；高度随层数增长，由卡片内部纵向滚动承载。
+  const MAX_CONTENT_WIDTH = 600
+  const capacity = Math.max(1, Math.floor((MAX_CONTENT_WIDTH + nodeGapX) / (nodeWidth + nodeGapX)))
+  const chunksByLayer = columns.map(column => {
+    const chunks: Array<Array<RetrievalRelationStructure['nodes'][number]>> = []
+    for (let i = 0; i < column.length; i += capacity) chunks.push(column.slice(i, i + capacity))
+    return chunks
   })
+  let maxUsedWidth = 0
+  for (const chunks of chunksByLayer) {
+    for (const chunk of chunks) {
+      const rowWidth = chunk.length * nodeWidth + Math.max(0, chunk.length - 1) * nodeGapX
+      if (rowWidth > maxUsedWidth) maxUsedWidth = rowWidth
+    }
+  }
+  if (maxUsedWidth === 0) maxUsedWidth = nodeWidth
+  const width = maxUsedWidth + padX * 2
+  const positioned: PositionedNode[] = []
+  let y = padY
+  chunksByLayer.forEach((chunks, layerIndex) => {
+    if (chunks.length === 0) return
+    chunks.forEach((chunk, rowIndex) => {
+      const rowWidth = chunk.length * nodeWidth + Math.max(0, chunk.length - 1) * nodeGapX
+      const startX = padX + (maxUsedWidth - rowWidth) / 2
+      chunk.forEach((node, columnIndex) => {
+        positioned.push({
+          node,
+          x: startX + columnIndex * (nodeWidth + nodeGapX),
+          y,
+          w: nodeWidth,
+          h: boxHeight,
+        })
+      })
+      y += boxHeight + (rowIndex < chunks.length - 1 ? rowGap : 0)
+    })
+    if (layerIndex < chunksByLayer.length - 1) y += layerGap
+  })
+  const height = Math.max(110, y + padY)
   return { positioned, edges, width, height }
 }
 
@@ -133,15 +156,15 @@ function RelationGraphSvg({
         const from = positionById.get(edge.source)
         const to = positionById.get(edge.target)
         if (from === undefined || to === undefined) return null
-        const x1 = from.x + from.w
-        const y1 = from.y + from.h / 2
-        const x2 = to.x
-        const y2 = to.y + to.h / 2
-        const bend = Math.max(28, Math.abs(x2 - x1) * 0.45)
+        const x1 = from.x + from.w / 2
+        const y1 = from.y + from.h
+        const x2 = to.x + to.w / 2
+        const y2 = to.y
+        const bend = Math.max(26, Math.abs(y2 - y1) * 0.45)
         return (
           <path
             key={`${edge.source}->${edge.target}:${edge.relation}`}
-            d={`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`}
+            d={`M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`}
             fill="none" stroke="#64748b" strokeWidth="1.15" markerEnd={`url(#${markerId})`}
           >
             <title>{edge.relation === 'wikilink' ? 'Wiki 链接' : '相关资料'}</title>
@@ -193,13 +216,13 @@ function RelationStructureCard({
         aria-label="关系结构图，点击放大"
         style={{ position: 'relative', border: '1px solid var(--border, #e2e8f0)', borderRadius: 10, background: 'var(--background, #fff)', overflow: 'hidden', cursor: 'zoom-in' }}
       >
-        <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: 620, padding: '10px 6px' }}>
+        <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: 520, padding: '10px 8px' }}>
           <RelationGraphSvg layout={layout} referenceById={referenceById} markerId={markerId} onOpenReference={onZoom} />
         </div>
         <span style={{ position: 'absolute', top: 8, right: 10, display: 'inline-flex', alignItems: 'center', gap: 3, padding: '2px 7px', borderRadius: 999, background: 'var(--knowledge-surface-2, rgba(248,250,252,0.92))', border: '1px solid var(--border, #e2e8f0)', fontSize: 10.5, color: 'var(--text-secondary, #64748b)', pointerEvents: 'none' }}>⤢ 点击放大</span>
-        {layout.width > 620 && (
-          <div style={{ padding: '0 12px 7px', fontSize: 10.5, color: 'var(--text-secondary, #64748b)' }}>← 图中内容较宽，可左右拖动滚动条查看全部节点；点击任意位置放大 →</div>
-        )}
+        <div style={{ padding: '0 12px 7px', fontSize: 10.5, color: 'var(--text-secondary, #64748b)' }}>
+          {layout.height > 500 ? '图已自动换行排列，可在卡片内上下滚动；点击任意位置放大，放大后可继续缩放查看全部节点。' : '点击任意位置放大，放大后可缩放查看全部节点。'}
+        </div>
       </div>
     </section>
   )
