@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { nowIso } from '../domain.js'
 import { computeTimeConfidence, DEFAULT_FORGETTING_POLICY, sanitizeForgettingPolicy, type ConfidenceFreshness, type ForgettingPolicy } from '../memory/forgetting.js'
+import type { RetrievalSnapshot } from '../knowledge-retrieval.js'
 
 export type SceneStatus = 'proto' | 'active' | 'dormant' | 'merged'
 export type MemoryKind = 'profile' | 'preference' | 'episodic' | 'constraint'
@@ -709,6 +710,52 @@ export class TrinityStore {
         skills: nodes.filter(n => n.nodeKind === 'skill').length,
       },
     }
+  }
+
+  /** 保存一次成功的检索引用快照（供对话侧边栏展示引用与关系结构）。 */
+  recordRetrievalSnapshot(sessionId: string, snapshot: RetrievalSnapshot): void {
+    const timestamp = nowIso()
+    const nodeId = `retrieval:${sessionId}:${snapshot.callId}`
+    const label = `检索引用 · ${snapshot.tool}「${snapshot.query.replace(/\s+/gu, ' ').slice(0, 48)}」`
+    this.db.prepare(`
+      INSERT INTO session_knowledge_dag_nodes (
+        session_id, node_id, turn, step, node_kind, label, ref_id, meta_json, created_at
+      ) VALUES (?, ?, ?, ?, 'tool', ?, ?, ?, ?)
+      ON CONFLICT(session_id, node_id) DO UPDATE SET
+        label = excluded.label, meta_json = excluded.meta_json, created_at = excluded.created_at
+    `).run(
+      sessionId,
+      nodeId,
+      1,
+      0,
+      label.slice(0, 160),
+      snapshot.callId,
+      JSON.stringify({ retrieval: snapshot }),
+      timestamp,
+    )
+  }
+
+  /** 某会话最近的成功检索快照（最新在前）。 */
+  listRetrievalSnapshots(sessionId: string, limit = 5): RetrievalSnapshot[] {
+    const rows = this.db.prepare(`
+      SELECT meta_json FROM session_knowledge_dag_nodes
+      WHERE session_id = ? AND node_kind = 'tool'
+        AND json_extract(meta_json, '$.retrieval.callId') IS NOT NULL
+      ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `).all(sessionId, Math.max(1, Math.min(limit, 20))) as SqlRow[]
+    const snapshots: RetrievalSnapshot[] = []
+    for (const row of rows) {
+      try {
+        const meta = JSON.parse(String(row.meta_json ?? '{}')) as { retrieval?: unknown }
+        const snapshot = meta.retrieval
+        if (snapshot !== null && typeof snapshot === 'object'
+          && typeof (snapshot as { callId?: unknown }).callId === 'string'
+          && Array.isArray((snapshot as { references?: unknown }).references)) {
+          snapshots.push(snapshot as RetrievalSnapshot)
+        }
+      } catch { /* ignore malformed old rows */ }
+    }
+    return snapshots
   }
 
   // ==================== 内部行转换 ====================

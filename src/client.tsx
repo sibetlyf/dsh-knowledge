@@ -33,6 +33,8 @@ import cssText from './client.css'
 import { settingsSurfaceCss } from './settings-surface.js'
 import { registerMainPanel } from './main-panel-compat.js'
 import { installCitationLinks } from './citation-links.js'
+import { SessionRetrievalSection } from './session-retrieval-view.js'
+import type { RetrievalReference } from './knowledge-retrieval.js'
 import activityCss from './knowledge-activity.css'
 import { createKnowledgeActivityController, type KnowledgeActivityController } from './knowledge-activity-controller.js'
 import {
@@ -1100,8 +1102,18 @@ function NativeSessionPanelKnowledgeSection({
   }, [currentSessionId])
 
   if (!currentSessionId && docs.length === 0) return null
+  const openReference = (reference: RetrievalReference): void => {
+    if (reference.kind === 'document' && reference.knowledgeBaseId !== undefined) {
+      workspace.openDocument({ view: 'entries', knowledgeBaseId: reference.knowledgeBaseId, documentId: reference.readId })
+      return
+    }
+    workspace.open()
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0', fontSize: 12.5 }}>
+      {currentSessionId !== undefined && (
+        <SessionRetrievalSection sessionId={currentSessionId} onOpenReference={openReference} />
+      )}
       {docs.length === 0 ? (
         <button
           type="button"

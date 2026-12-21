@@ -1,0 +1,160 @@
+/**
+ * 对话侧边栏的检索引用与关系结构。
+ * 数据来自 kb_search / kb_source_search / kb_graph_search 成功写入会话 DAG 的检索快照；
+ * 没有成功命中时保留上一次成功的快照，不展示空面板。
+ */
+import { useEffect, useMemo, useState } from 'react'
+import { loadSessionRetrieval } from './knowledge-activity-api.js'
+import { referenceSourceLabel, type RetrievalReference, type RetrievalSnapshot } from './knowledge-retrieval.js'
+
+interface RelationNode {
+  id: string
+  label: string
+  reference?: RetrievalReference
+  graphResult: boolean
+}
+
+interface RelationGraphData {
+  nodes: RelationNode[]
+  edges: Array<{ source: string; target: string }>
+}
+
+function buildRelationGraph(references: readonly RetrievalReference[]): RelationGraphData {
+  const byTitle = new Map(references.map(reference => [reference.title, reference]))
+  const nodes = new Map<string, RelationNode>()
+  const edges = new Map<string, { source: string; target: string }>()
+  for (const target of references) {
+    if (!target.graphRelations || target.graphRelations.length === 0) continue
+    nodes.set(target.id, { id: target.id, label: target.title, reference: target, graphResult: true })
+    for (const title of target.graphRelations) {
+      const source = byTitle.get(title)
+      const sourceId = source === undefined ? `relation:${title}` : source.id
+      if (!nodes.has(sourceId)) nodes.set(sourceId, { id: sourceId, label: title, ...(source === undefined ? {} : { reference: source }), graphResult: false })
+      const key = [sourceId, target.id].sort().join('\u0000')
+      edges.set(key, { source: sourceId, target: target.id })
+    }
+  }
+  const allNodes = [...nodes.values()]
+  const kept = new Set(allNodes.slice(0, 14).map(node => node.id))
+  return {
+    nodes: allNodes.filter(node => kept.has(node.id)),
+    edges: [...edges.values()].filter(edge => kept.has(edge.source) && kept.has(edge.target)),
+  }
+}
+
+function truncateLabel(value: string, max = 11): string {
+  const chars = [...value.trim()]
+  return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('')}…`
+}
+
+function RetrievalReferenceGraph({
+  references,
+  onOpenReference,
+}: {
+  references: readonly RetrievalReference[]
+  onOpenReference: (reference: RetrievalReference) => void
+}) {
+  const data = useMemo(() => buildRelationGraph(references), [references])
+  const positions = useMemo(() => {
+    const count = Math.max(1, data.nodes.length)
+    return data.nodes.map((node, index) => {
+      const angle = (index / count) * Math.PI * 2 - Math.PI / 2
+      return { node, x: 180 + Math.cos(angle) * 120, y: 82 + Math.sin(angle) * 52 }
+    })
+  }, [data.nodes])
+  if (data.nodes.length < 2 || data.edges.length === 0) return null
+  const positionById = new Map(positions.map(item => [item.node.id, item]))
+  return (
+    <div style={{ margin: '2px 0 6px', border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, background: 'var(--knowledge-surface-2, rgba(248,250,252,0.55))', overflow: 'hidden' }} data-knowledge-retrieval-graph="1">
+      <svg viewBox="0 0 360 164" width="100%" height="164" role="img" aria-label="检索引用关系图">
+        {data.edges.map(edge => {
+          const from = positionById.get(edge.source)
+          const to = positionById.get(edge.target)
+          if (from === undefined || to === undefined) return null
+          return <line key={`${edge.source}|${edge.target}`} x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="rgba(100,116,139,0.55)" strokeWidth="1.3" />
+        })}
+        {positions.map(({ node, x, y }) => (
+          <g
+            key={node.id}
+            transform={`translate(${x}, ${y})`}
+            style={{ cursor: node.reference === undefined ? 'default' : 'pointer' }}
+            onClick={() => { if (node.reference !== undefined) onOpenReference(node.reference) }}
+          >
+            <title>{node.reference === undefined ? node.label : `${node.label} · ${referenceSourceLabel(node.reference)}`}</title>
+            <circle r={node.graphResult ? 7.5 : 6} fill={node.graphResult ? '#2dd4bf' : '#60a5fa'} stroke="var(--background, #fff)" strokeWidth="1.2" />
+            <text y={19} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="var(--text-secondary, #475569)" style={{ pointerEvents: 'none' }}>
+              {truncateLabel(node.label)}
+            </text>
+          </g>
+        ))}
+      </svg>
+    </div>
+  )
+}
+
+export function SessionRetrievalSection({
+  sessionId,
+  onOpenReference,
+}: {
+  sessionId: string
+  onOpenReference: (reference: RetrievalReference) => void
+}) {
+  const [snapshot, setSnapshot] = useState<RetrievalSnapshot | null>(null)
+
+  useEffect(() => {
+    let stopped = false
+    const controller = new AbortController()
+    setSnapshot(null)
+    const load = async (): Promise<void> => {
+      try {
+        const payload = await loadSessionRetrieval(sessionId, controller.signal)
+        if (!stopped) setSnapshot(payload.snapshot)
+      } catch { /* 侧边栏加载失败不影响会话 */ }
+    }
+    void load()
+    const timer = setInterval(() => { void load() }, 2500)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+      controller.abort()
+    }
+  }, [sessionId])
+
+  if (snapshot === null || snapshot.references.length === 0) return null
+  const { references, counts, mode } = snapshot
+  return (
+    <section style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0 8px', borderBottom: '1px solid var(--border, #e2e8f0)' }} data-knowledge-retrieval="1">
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 12.5 }}>
+        <strong style={{ fontWeight: 600 }}>引用（{references.length}）</strong>
+        <span style={{ fontSize: 10.5, color: 'var(--text-secondary, #64748b)' }} title={`RRF k=60 · 模式 ${mode}`}>
+          {mode} · Wiki {counts.tokenHits} · 资料 {counts.sourceHits} · 图谱 {counts.graphHits}
+        </span>
+      </div>
+      <RetrievalReferenceGraph references={references} onOpenReference={onOpenReference} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {references.map((reference, index) => (
+          <button
+            key={reference.id}
+            type="button"
+            onClick={() => onOpenReference(reference)}
+            title={`${reference.title} · ${referenceSourceLabel(reference)} · score ${reference.score.toFixed(4)}`}
+            style={{ display: 'flex', alignItems: 'flex-start', gap: 5, width: '100%', textAlign: 'left', padding: '4px 6px', borderRadius: 6, border: 0, background: 'transparent', cursor: 'pointer', color: 'inherit', fontSize: 12 }}
+          >
+            <span style={{ width: 22, flexShrink: 0, textAlign: 'right', color: 'var(--text-secondary, #64748b)', fontSize: 10.5, lineHeight: '18px' }}>[{index + 1}]</span>
+            <span style={{ minWidth: 0, flex: 1 }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>{reference.title}</span>
+                <span style={{ flexShrink: 0, fontSize: 9.5, lineHeight: '14px', padding: '0 4px', borderRadius: 4, border: '1px solid var(--border, #e2e8f0)', color: 'var(--text-secondary, #64748b)' }}>{referenceSourceLabel(reference)}</span>
+              </span>
+              {reference.snippet.trim().length > 0 && (
+                <span style={{ marginTop: 1, fontSize: 10.5, lineHeight: '15px', color: 'var(--text-secondary, #64748b)', overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                  {reference.snippet.trim().slice(0, 180)}
+                </span>
+              )}
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}

@@ -49,6 +49,7 @@ export interface ActivitySessionDag {
 }
 
 import { withBrowserBasePath } from './base-path.js'
+import type { RetrievalSnapshot } from './knowledge-retrieval.js'
 
 const API_PREFIX = '/knowledge-control/v1/activity'
 const CLIENT_HEADER = 'conversation-web'
@@ -137,6 +138,25 @@ export async function loadSessionKnowledgeDag(
     throw new Error('会话调用链 DAG 接口返回了无效数据。')
   }
   return value as unknown as ActivitySessionDag
+}
+
+export interface SessionRetrievalPayload {
+  sessionId: string
+  supported: boolean
+  snapshot: RetrievalSnapshot | null
+}
+
+/** 读取当前会话最近一次成功检索的引用与关系快照。 */
+export async function loadSessionRetrieval(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<SessionRetrievalPayload> {
+  const params = new URLSearchParams({ sessionId })
+  const value = await request(`retrieval?${params}`, signal)
+  if (!isRecord(value) || typeof value.sessionId !== 'string') {
+    throw new Error('会话检索引用接口返回了无效数据。')
+  }
+  return value as unknown as SessionRetrievalPayload
 }
 
 async function request(path: string, signal?: AbortSignal): Promise<unknown> {
