@@ -147,7 +147,7 @@ test('kb_search fuses wiki + raw sources with RRF, blends graph and records a si
   }
   const tools = createKbSearchTools({}, provider)
   const byName = new Map(tools.map(tool => [tool.name, tool]))
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['kb_graph_search', 'kb_search', 'kb_source_search'])
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['kb_search']); assert.equal(tools.length, 1, '原始资料与关系图扩展是 kb_search 内部通道，不单独暴露给 agent')
   const exec = {
     callId: 'call-1',
     signal: new AbortController().signal,
@@ -167,21 +167,6 @@ test('kb_search fuses wiki + raw sources with RRF, blends graph and records a si
   assert.equal(snap.snapshot.mode, 'hybrid')
   assert.ok(snap.snapshot.counts.graphHits >= 1)
   assert.ok(snap.snapshot.references.some(ref => ref.title === 'Attention 注意力' && ref.graphRelations?.includes('Transformer 架构')))
-
-  // source-only tool
-  const srcOut = await byName.get('kb_source_search').execute({ query: '发布流程', limit: 5 }, { ...exec, callId: 'call-2' })
-  assert.match(srcOut, /release-plan\.md/)
-  assert.match(srcOut, /原始资料/)
-  assert.equal(recorded.at(-1).snapshot.tool, 'kb_source_search')
-  assert.equal(recorded.at(-1).snapshot.references[0].readId, 'doc-release')
-
-  // graph-only tool
-  const graphOut = await byName.get('kb_graph_search').execute({ query: 'Transformer', limit: 5 }, { ...exec, callId: 'call-3' })
-  assert.match(graphOut, /Transformer 架构/)
-  assert.match(graphOut, /Attention 注意力/)
-  assert.match(graphOut, /关系: Transformer 架构/)
-  assert.equal(recorded.at(-1).snapshot.tool, 'kb_graph_search')
-  assert.ok(recorded.at(-1).snapshot.references.some(ref => ref.relation === 'neighbor'))
 
   // empty result does not overwrite the sidebar snapshot
   const before = recorded.length

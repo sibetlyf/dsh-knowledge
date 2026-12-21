@@ -7,7 +7,6 @@ import {
   formatReferences,
   rrfFuse,
   searchSourceKeyword,
-  searchWikiGraph,
   searchWikiKeyword,
   type RetrievalCounts,
   type RetrievalReference,
@@ -105,15 +104,16 @@ function newSnapshot(tool: RetrievalSnapshot['tool'], exec: ToolRunContextLike, 
 
 /**
  * 三个检索工具共同复用一套内核（对齐 llm_wiki 的 wiki.search / source.search / graph.search）：
- *  - kb_search：Wiki 关键词 + 原始资料关键词排名做 RRF，再按 30% 名额做一跳图谱扩展；
- *  - kb_source_search：只搜原始资料（知识文档正文与标题）；
- *  - kb_graph_search：只走关系图（匹配实体 + 一跳邻居）。
+ *  - kb_search：唯一对 agent 暴露的检索入口，内部自动跑 Wiki 关键词 + 原始资料
+ *    关键词排名做 RRF，再按 30% 名额做一跳图谱扩展；
+ *  - 原始资料搜索与关系图扩展都是内部通道，由 kb_search 统一打分，agent 不分别选择、
+ *    也不能手工拆分排序。
  * 每次成功的检索都会写一条会话快照，供对话侧边栏显示引用与关系图。
  */
 export function createKbSearchTools(ctx: RuntimeContextLike, provider: KnowledgeProvider, options: { showAiKnowledgeBase?: () => boolean } = {}): ToolDefinitionLike[] {
   const kbSearch: ToolDefinitionLike = {
     name: 'kb_search',
-    description: '检索用户资料库：Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）+ 关系图一跳扩展，按 RRF 融合成统一排序，返回带编号的引用（id、来源、摘要、关系）。优先用它查资料、历史结论、事实与来源；需要只搜原始资料或只查关系时再用 kb_source_search / kb_graph_search。传 query="目录" 看总览。',
+    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图一跳扩展；返回带编号的引用（id、来源、摘要、关系）。原始资料与关系图是内部通道，不需要也不应分开调用。传 query="目录" 看总览。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -182,62 +182,5 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
     },
   }
 
-  const kbSourceSearch: ToolDefinitionLike = {
-    name: 'kb_source_search',
-    description: '只检索原始资料（用户上传的文件、PDF/Office/OCR、网页剪藏、会话产出等知识文档；不含 Wiki 摘要）。采用与 kb_search 相同的关键词打分：文件名/标题整句/正文整句与词项权重；结果带编号、原文片段与可读 id。需要严格依据原始资料回答时使用。',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        query: { type: 'string', description: '在原始资料中查找的关键词或原句。' },
-        limit: { type: 'integer', description: '返回条数，默认 5，最大 10。' },
-      },
-      required: ['query'],
-    },
-    output: textOutput,
-    isConcurrencySafe: () => true,
-    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
-      const args = asRecord(raw)
-      const query = typeof args.query === 'string' ? args.query.trim() : ''
-      if (query.length === 0) throw new Error('query 不能为空')
-      const limit = clampLimit(args.limit)
-      const bases = (await provider.listKnowledgeBases(exec.signal)).filter(base => base.status === 'active')
-      const searchCtx: SearchContext = { provider, exec, query, limit, bases, pages: [] }
-      const all = searchSourceKeyword(await sourceEntriesFor(searchCtx), query, Math.max(limit * 4, 30))
-      const references = all.slice(0, limit)
-      const counts: RetrievalCounts = { tokenHits: 0, sourceHits: all.length, graphHits: 0, returned: references.length }
-      recordSnapshot(provider, exec, newSnapshot('kb_source_search', exec, query, 'keyword', counts, references))
-      return formatReferences(references, { mode: 'source', counts })
-    },
-  }
-
-  const kbGraphSearch: ToolDefinitionLike = {
-    name: 'kb_graph_search',
-    description: '关系图检索：按实体/概念名称在 Wiki 关系图中找匹配页，并返回一跳邻居（[[wikilink]] 与 frontmatter related 形成的连接）。匹配页在前、邻居在后，带 related_to 关系来源。适用于“谁和谁有关、反链、上下游、相关概念”等问题。',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        query: { type: 'string', description: '实体、概念或主题名称（尽量简短）。' },
-        limit: { type: 'integer', description: '返回条数，默认 5，最大 10。' },
-      },
-      required: ['query'],
-    },
-    output: textOutput,
-    isConcurrencySafe: () => true,
-    async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
-      const args = asRecord(raw)
-      const query = typeof args.query === 'string' ? args.query.trim() : ''
-      if (query.length === 0) throw new Error('query 不能为空')
-      const limit = clampLimit(args.limit)
-      const bases = (await provider.listKnowledgeBases(exec.signal)).filter(base => base.status === 'active')
-      const pages = await activeWikiPages(provider, bases)
-      const references = searchWikiGraph(pages, query, limit)
-      const counts: RetrievalCounts = { tokenHits: 0, sourceHits: 0, graphHits: references.length, returned: references.length }
-      recordSnapshot(provider, exec, newSnapshot('kb_graph_search', exec, query, 'hybrid', counts, references))
-      return formatReferences(references, { mode: 'graph', counts })
-    },
-  }
-
-  return [kbSearch, kbSourceSearch, kbGraphSearch]
+  return [kbSearch]
 }

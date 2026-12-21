@@ -78,7 +78,7 @@ links: []
       },
     }
     const disposeReadOnly = registerMinimalKbTools(runtimeStub, provider, { allowSave: false })
-    assert.deepEqual([...registered.keys()].sort(), ['kb_graph_search', 'kb_read', 'kb_search', 'kb_source_search'])
+    assert.deepEqual([...registered.keys()].sort(), ['kb_read', 'kb_search'])
 
     const exec = { signal: new AbortController().signal }
     const searchOut = await registered.get('kb_search').execute({ query: '扩散模型' }, exec)
@@ -94,7 +94,7 @@ links: []
 
     // 2) 开启 allowSave 后注册 kb_save 并写入「我的收藏 / 对话收藏」
     const disposeWithSave = registerMinimalKbTools(runtimeStub, provider, { allowSave: true })
-    assert.deepEqual([...registered.keys()].sort(), ['kb_graph_search', 'kb_read', 'kb_save', 'kb_search', 'kb_source_search'])
+    assert.deepEqual([...registered.keys()].sort(), ['kb_read', 'kb_save', 'kb_search'])
     const saveOut = await registered.get('kb_save').execute({ title: '重点结论', content: '这是用户明确要求保存的结论。' }, exec)
     assert.match(saveOut, /我的收藏/)
     disposeWithSave()
