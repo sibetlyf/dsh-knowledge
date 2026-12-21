@@ -1,10 +1,11 @@
 /**
  * 主会话回答结束后的两张卡片（conversation.chat.turnTail 槽）：
- *  1. 关系结构：按检索得到的知识关系画左→右分层有向图；
- *  2. 引用（N）：可折叠的编号引用列表 + 小型关系图（有 graphRelations 时）。
+ *  1. 关系结构：按检索得到的知识关系画左→右分层有向图，点击可放大查看；
+ *  2. 引用（N）：可折叠的编号引用列表 + 小型关系图（点击可放大）。
  * 只有该回合有成功检索快照时才显示。
  */
 import { useEffect, useId, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { loadSessionRetrieval } from './knowledge-activity-api.js'
 import { referenceSourceLabel, type RetrievalReference, type RetrievalSnapshot, type RetrievalRelationStructure } from './knowledge-retrieval.js'
 import { RetrievalReferenceGraph } from './session-retrieval-view.js'
@@ -100,75 +101,171 @@ function layoutRelations(structure: RetrievalRelationStructure): {
   return { positioned, edges, width, height }
 }
 
-function RelationStructureCard({
-  snapshot,
+function RelationGraphSvg({
+  layout,
+  referenceById,
+  markerId,
+  scale = 1,
   onOpenReference,
 }: {
-  snapshot: RetrievalSnapshot
+  layout: ReturnType<typeof layoutRelations>
+  referenceById: ReadonlyMap<string, RetrievalReference>
+  markerId: string
+  scale?: number
   onOpenReference: (reference: RetrievalReference) => void
 }) {
-  const markerId = `kb-arrow-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`
-  const structure = useMemo(() => deriveRelations(snapshot), [snapshot])
-  const layout = useMemo(() => layoutRelations(structure), [structure])
-  const referenceById = useMemo(() => new Map(snapshot.references.map(ref => [ref.id, ref])), [snapshot.references])
   const positionById = useMemo(() => new Map(layout.positioned.map(item => [item.node.id, item])), [layout.positioned])
+  return (
+    <svg
+      viewBox={`0 0 ${layout.width} ${layout.height}`}
+      width={Math.round(layout.width * scale)}
+      height={Math.round(layout.height * scale)}
+      role="img"
+      aria-label="检索资料关系结构"
+      style={{ display: 'block', flexShrink: 0, maxWidth: 'none' }}
+    >
+      <defs>
+        <marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569" />
+        </marker>
+      </defs>
+      {layout.edges.map(edge => {
+        const from = positionById.get(edge.source)
+        const to = positionById.get(edge.target)
+        if (from === undefined || to === undefined) return null
+        const x1 = from.x + from.w
+        const y1 = from.y + from.h / 2
+        const x2 = to.x
+        const y2 = to.y + to.h / 2
+        const bend = Math.max(28, Math.abs(x2 - x1) * 0.45)
+        return (
+          <path
+            key={`${edge.source}->${edge.target}:${edge.relation}`}
+            d={`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`}
+            fill="none" stroke="#64748b" strokeWidth="1.15" markerEnd={`url(#${markerId})`}
+          >
+            <title>{edge.relation === 'wikilink' ? 'Wiki 链接' : '相关资料'}</title>
+          </path>
+        )
+      })}
+      {layout.positioned.map(({ node, x, y, w, h }) => {
+        const reference = node.referenceId === undefined ? undefined : referenceById.get(node.referenceId)
+        const clickable = reference !== undefined
+        return (
+          <g
+            key={node.id}
+            transform={`translate(${x}, ${y})`}
+            style={{ cursor: clickable ? 'pointer' : 'default' }}
+            onClick={() => { if (reference !== undefined) onOpenReference(reference) }}
+          >
+            <title>{`${node.title}${node.kind === 'context' ? '（关联上下文，不进入引用列表）' : ''}`}</title>
+            <rect width={w} height={h} rx="4" ry="4" fill={node.kind === 'context' ? '#f8fafc' : '#f5f3ff'} stroke={node.kind === 'context' ? '#cbd5e1' : '#a99ae8'} strokeDasharray={node.kind === 'context' ? '4 3' : undefined} strokeWidth="1" />
+            <text x={w / 2} y={h / 2 + 4.5} textAnchor="middle" fontSize="13.5" fontWeight="500" fill="var(--text, #1e293b)" style={{ pointerEvents: 'none' }}>
+              {truncateLabel(node.title, 40)}
+            </text>
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
+function RelationStructureCard({
+  layout,
+  referenceById,
+  onZoom,
+}: {
+  layout: ReturnType<typeof layoutRelations>
+  referenceById: ReadonlyMap<string, RetrievalReference>
+  onZoom: () => void
+}) {
+  const markerId = `kb-arrow-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`
   if (layout.positioned.length === 0) return null
-  const compact = layout.height <= 98 && layout.positioned.length === 1
   return (
     <section style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-knowledge-relation-structure="1">
       <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, letterSpacing: '.01em' }}>关系结构</h4>
-      <div style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 10, background: 'var(--background, #fff)', overflow: 'hidden' }}>
-        <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: 620, padding: '10px 6px' }} tabIndex={0} aria-label="关系结构图（可滚动查看全部节点）">
-          <svg viewBox={`0 0 ${layout.width} ${layout.height}`} width={layout.width} height={layout.height} role="img" aria-label="检索资料关系结构" style={{ display: 'block', flexShrink: 0, maxWidth: 'none' }}>
-            <defs>
-              <marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569" />
-              </marker>
-            </defs>
-            {layout.edges.map(edge => {
-              const from = positionById.get(edge.source)
-              const to = positionById.get(edge.target)
-              if (from === undefined || to === undefined) return null
-              const x1 = from.x + from.w
-              const y1 = from.y + from.h / 2
-              const x2 = to.x
-              const y2 = to.y + to.h / 2
-              const bend = Math.max(28, Math.abs(x2 - x1) * 0.45)
-              return (
-                <path
-                  key={`${edge.source}->${edge.target}:${edge.relation}`}
-                  d={`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`}
-                  fill="none" stroke="#64748b" strokeWidth="1.15" markerEnd={`url(#${markerId})`}
-                >
-                  <title>{edge.relation === 'wikilink' ? 'Wiki 链接' : '相关资料'}</title>
-                </path>
-              )
-            })}
-            {layout.positioned.map(({ node, x, y, w, h }) => {
-              const reference = node.referenceId === undefined ? undefined : referenceById.get(node.referenceId)
-              const clickable = reference !== undefined
-              return (
-                <g
-                  key={node.id}
-                  transform={`translate(${x}, ${y})`}
-                  style={{ cursor: clickable ? 'pointer' : 'default' }}
-                  onClick={() => { if (reference !== undefined) onOpenReference(reference) }}
-                >
-                  <title>{`${node.title}${node.kind === 'context' ? '（关联上下文，不进入引用列表）' : ''}`}</title>
-                  <rect width={w} height={h} rx="4" ry="4" fill={node.kind === 'context' ? '#f8fafc' : '#f5f3ff'} stroke={node.kind === 'context' ? '#cbd5e1' : '#a99ae8'} strokeDasharray={node.kind === 'context' ? '4 3' : undefined} strokeWidth="1" />
-                  <text x={w / 2} y={h / 2 + 4.5} textAnchor="middle" fontSize="13.5" fontWeight="500" fill="var(--text, #1e293b)" style={{ pointerEvents: 'none' }}>
-                    {truncateLabel(node.title, compact ? 40 : 40)}
-                  </text>
-                </g>
-              )
-            })}
-          </svg>
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onZoom}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onZoom() } }}
+        title="点击放大关系图"
+        aria-label="关系结构图，点击放大"
+        style={{ position: 'relative', border: '1px solid var(--border, #e2e8f0)', borderRadius: 10, background: 'var(--background, #fff)', overflow: 'hidden', cursor: 'zoom-in' }}
+      >
+        <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: 620, padding: '10px 6px' }}>
+          <RelationGraphSvg layout={layout} referenceById={referenceById} markerId={markerId} onOpenReference={onZoom} />
         </div>
+        <span style={{ position: 'absolute', top: 8, right: 10, display: 'inline-flex', alignItems: 'center', gap: 3, padding: '2px 7px', borderRadius: 999, background: 'var(--knowledge-surface-2, rgba(248,250,252,0.92))', border: '1px solid var(--border, #e2e8f0)', fontSize: 10.5, color: 'var(--text-secondary, #64748b)', pointerEvents: 'none' }}>⤢ 点击放大</span>
         {layout.width > 620 && (
-          <div style={{ padding: '0 12px 7px', fontSize: 10.5, color: 'var(--text-secondary, #64748b)' }}>← 图中内容较宽，可左右拖动滚动条查看全部节点 →</div>
+          <div style={{ padding: '0 12px 7px', fontSize: 10.5, color: 'var(--text-secondary, #64748b)' }}>← 图中内容较宽，可左右拖动滚动条查看全部节点；点击任意位置放大 →</div>
         )}
       </div>
     </section>
+  )
+}
+
+function RelationGraphModal({
+  layout,
+  referenceById,
+  onClose,
+  onOpenReference,
+}: {
+  layout: ReturnType<typeof layoutRelations>
+  referenceById: ReadonlyMap<string, RetrievalReference>
+  onClose: () => void
+  onOpenReference: (reference: RetrievalReference) => void
+}) {
+  const markerId = `kb-arrow-modal-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`
+  const [zoom, setZoom] = useState(1.5)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  const fit = (): void => {
+    const width = typeof window === 'undefined' ? 1200 : window.innerWidth
+    const height = typeof window === 'undefined' ? 800 : window.innerHeight
+    setZoom(Math.max(0.6, Math.min(3, Math.min((width * 0.86) / layout.width, (height * 0.68) / layout.height))))
+  }
+  if (typeof document === 'undefined') return null
+  const buttonStyle = { border: '1px solid var(--border, #e2e8f0)', background: 'transparent', color: 'inherit', borderRadius: 6, padding: '3px 9px', fontSize: 12, cursor: 'pointer', lineHeight: '18px' } as const
+  return createPortal(
+    <div
+      onClick={onClose}
+      style={{ position: 'fixed', inset: 0, zIndex: 2147483000, background: 'rgba(15,23,42,.58)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}
+      data-knowledge-relation-zoom="1"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="关系结构放大视图"
+        onClick={event => event.stopPropagation()}
+        style={{ width: 'min(1420px, 95vw)', height: 'min(88vh, 920px)', display: 'flex', flexDirection: 'column', background: 'var(--background, #fff)', color: 'var(--text, #0f172a)', borderRadius: 14, boxShadow: '0 24px 70px rgba(15,23,42,.35)', overflow: 'hidden' }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderBottom: '1px solid var(--border, #e2e8f0)', flexShrink: 0 }}>
+          <strong style={{ fontSize: 15 }}>关系结构</strong>
+          <span style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)' }}>{layout.positioned.length} 个节点 · {layout.edges.length} 条关系 · 点击节点打开引用；Esc 关闭</span>
+          <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <button type="button" style={buttonStyle} aria-label="缩小关系图" onClick={() => setZoom(value => Math.max(0.6, Math.round((value - 0.2) * 10) / 10))}>−</button>
+            <span style={{ minWidth: 42, textAlign: 'center', fontSize: 12 }}>{Math.round(zoom * 100)}%</span>
+            <button type="button" style={buttonStyle} aria-label="放大关系图" onClick={() => setZoom(value => Math.min(3, Math.round((value + 0.2) * 10) / 10))}>＋</button>
+            <button type="button" style={buttonStyle} onClick={fit}>适应窗口</button>
+            <button type="button" style={{ ...buttonStyle, marginLeft: 4 }} aria-label="关闭放大视图" onClick={onClose}>关闭 ✕</button>
+          </div>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 18, background: 'var(--knowledge-surface-2, rgba(248,250,252,0.65))' }}>
+          <RelationGraphSvg
+            layout={layout}
+            referenceById={referenceById}
+            markerId={markerId}
+            scale={zoom}
+            onOpenReference={reference => { onClose(); onOpenReference(reference) }}
+          />
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -188,10 +285,12 @@ function ReferencesCard({
   references,
   snapshot,
   onOpenReference,
+  onZoom,
 }: {
   references: readonly RetrievalReference[]
   snapshot: RetrievalSnapshot
   onOpenReference: (reference: RetrievalReference) => void
+  onZoom: () => void
 }) {
   const [expanded, setExpanded] = useState(true)
   const hasMiniGraph = useMemo(() => references.some(ref => (ref.graphRelations?.length ?? 0) > 0), [references])
@@ -215,8 +314,17 @@ function ReferencesCard({
       {expanded && (
         <div style={{ padding: '0 12px 10px' }}>
           {hasMiniGraph && (
-            <div style={{ padding: '2px 0 6px', borderBottom: '1px solid var(--border, #e2e8f0)', marginBottom: 4 }}>
-              <RetrievalReferenceGraph references={references} onOpenReference={onOpenReference} />
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={onZoom}
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onZoom() } }}
+              title="点击放大关系图"
+              aria-label="引用关系图，点击放大"
+              style={{ position: 'relative', padding: '2px 0 6px', borderBottom: '1px solid var(--border, #e2e8f0)', marginBottom: 4, cursor: 'zoom-in' }}
+            >
+              <RetrievalReferenceGraph references={references} onOpenReference={onZoom} />
+              <span style={{ position: 'absolute', top: 8, right: 10, padding: '2px 7px', borderRadius: 999, background: 'var(--background, #fff)', border: '1px solid var(--border, #e2e8f0)', fontSize: 10.5, color: 'var(--text-secondary, #64748b)', pointerEvents: 'none' }}>⤢ 点击放大</span>
             </div>
           )}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -251,19 +359,32 @@ export function RetrievalTurnCards({
   onOpenReference: (reference: RetrievalReference) => void
 }) {
   const [snapshot, setSnapshot] = useState<RetrievalSnapshot | null>(null)
+  const [zoomOpen, setZoomOpen] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     setSnapshot(null)
+    setZoomOpen(false)
     void loadSessionRetrieval(sessionId, controller.signal, turn).then(payload => {
       if (!controller.signal.aborted) setSnapshot(payload.snapshot)
     }).catch(() => { /* 没有检索快照或服务暂不可用时不显示卡片 */ })
     return () => { controller.abort() }
   }, [sessionId, turn])
+  const structure = useMemo(() => snapshot === null ? { nodes: [], edges: [] } : deriveRelations(snapshot), [snapshot])
+  const layout = useMemo(() => layoutRelations(structure), [structure])
+  const referenceById = useMemo(() => new Map((snapshot?.references ?? []).map(ref => [ref.id, ref])), [snapshot])
   if (snapshot === null || snapshot.references.length === 0) return null
   return (
     <div data-knowledge-retrieval-cards="1" style={{ display: 'flex', flexDirection: 'column', gap: 12, margin: '10px 0 4px' }}>
-      <RelationStructureCard snapshot={snapshot} onOpenReference={onOpenReference} />
-      <ReferencesCard references={snapshot.references} snapshot={snapshot} onOpenReference={onOpenReference} />
+      <RelationStructureCard layout={layout} referenceById={referenceById} onZoom={() => setZoomOpen(true)} />
+      <ReferencesCard references={snapshot.references} snapshot={snapshot} onOpenReference={onOpenReference} onZoom={() => setZoomOpen(true)} />
+      {zoomOpen && layout.positioned.length > 0 && (
+        <RelationGraphModal
+          layout={layout}
+          referenceById={referenceById}
+          onClose={() => setZoomOpen(false)}
+          onOpenReference={onOpenReference}
+        />
+      )}
     </div>
   )
 }
