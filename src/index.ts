@@ -158,8 +158,13 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   const resolveUniver = (): Parameters<typeof openUniverEditor>[0] | undefined => {
     if (boundUniver !== undefined) return boundUniver
     const context = ctx as unknown as { univer?: unknown; get?(name: string): unknown }
-    const direct = context.univer
-    if (direct !== undefined) return direct as Parameters<typeof openUniverEditor>[0]
+    // Cordis 的 ctx 属性访问必须先声明 inject；没有 inject univer 时直接读
+    // ctx.univer 会抛 "cannot get property univer without inject"。这里的
+    // 兼容探测必须包在 try/catch 里，服务未加载时按未就绪处理。
+    try {
+      const direct = context.univer
+      if (direct !== undefined) return direct as Parameters<typeof openUniverEditor>[0]
+    } catch { /* univer 服务不可用或当前插件未 inject */ }
     try {
       return context.get?.('univer') as Parameters<typeof openUniverEditor>[0] | undefined
     } catch {
