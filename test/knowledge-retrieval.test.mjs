@@ -218,3 +218,28 @@ test('TrinityStore stores retrieval snapshots per turn; activity endpoint expose
   const missing = await fetch(`${origin}${KNOWLEDGE_ACTIVITY_PATH}/retrieval?sessionId=sess-none`, { headers: { 'x-dsh-knowledge-client': 'conversation-web', origin } })
   assert.equal((await missing.json()).snapshot, null)
 })
+
+test('multi-term query requires its subject term: 中国移动 PPT must not match a page that only has pptx', () => {
+  const weather = {
+    slug: '南方雨雪情况调研pptx', kbId: 'kb', title: '南方雨雪情况调研.pptx',
+    summary: '一份 PowerPoint 演示文稿', contentMd: '南方低温雨雪天气过程汇报，含 pptx 文件。', status: 'done',
+  }
+  const mobile = {
+    slug: '中国移动年度汇报ppt', kbId: 'kb', title: '中国移动 2026 年度工作 PPT',
+    summary: '中国移动汇报材料', contentMd: '中国移动 2026 年工作汇报，PPT 全文内容。', status: 'done',
+  }
+  assert.deepEqual(searchWikiKeyword([weather], '中国移动 PPT', 5), [], '只匹配文件类型 ppt 不应召回无关主题页')
+  const wikiHits = searchWikiKeyword([weather, mobile], '中国移动 PPT', 5)
+  assert.equal(wikiHits.length, 1)
+  assert.equal(wikiHits[0].title, '中国移动 2026 年度工作 PPT')
+
+  const weatherDoc = { id: 'doc-weather', knowledgeBaseId: 'kb', title: '南方雨雪情况调研.pptx', body: '南方低温雨雪天气过程汇报，含 PPT 文件。' }
+  const mobileDoc = { id: 'doc-mobile', knowledgeBaseId: 'kb', title: '中国移动 PPT 汇报.md', body: '中国移动 2026 年工作汇报 PPT 全文。' }
+  assert.deepEqual(searchSourceKeyword([weatherDoc], '中国移动 PPT', 5), [])
+  const sourceHits = searchSourceKeyword([weatherDoc, mobileDoc], '中国移动 PPT', 5)
+  assert.equal(sourceHits[0].readId, 'doc-mobile')
+
+  // 既有正常的两词查询不受影响
+  const normal = searchWikiKeyword(pages, 'Transformer 架构', 5)
+  assert.equal(normal[0].title, 'Transformer 架构')
+})

@@ -12,7 +12,7 @@
  */
 import type { KnowledgeEntry } from './domain.js'
 import type { WikiPageRecord } from './wiki/store.js'
-import { passesTermCooccurrence } from './wiki/search.js'
+import { passesTermCooccurrence, queryTerms, wikiTokens } from './wiki/search.js'
 
 export const RRF_K = 60
 export const FILENAME_EXACT_BONUS = 200
@@ -159,9 +159,31 @@ export function tokenizeQuery(query: string): string[] {
  * 多词组查询才启用我们原有的词共现精度门控；单个连续短语/单词交给 llm_wiki
  * 的分层打分（否则「架构设计」这类包含性查询会被 67% 覆盖率门槛误杀）。
  */
+const QUERY_FILLER_TERMS = new Set(['怎么', '如何', '什么', '哪些', '哪个', '为什么', '是否', '请', '帮我', '我要', '查找', '搜索', '一下', '介绍', '相关', '关于', '查', '找', '搜', '看'])
+
+function termMatchedForGate(raw: string, textLower: string): boolean {
+  if (textLower.includes(raw)) return true
+  const tokens = wikiTokens(raw)
+  if (tokens.length === 0) return false
+  if (tokens.length === 1) return textLower.includes(tokens[0]!)
+  let hit = 0
+  for (const token of tokens) if (textLower.includes(token)) hit += 1
+  return hit / tokens.length >= 0.67
+}
+
 function passesPrecisionGate(query: string, text: string): boolean {
   const rawTerms = String(query ?? '').trim().split(/[\s,，、;；|｜/]+/u).filter(Boolean)
-  return rawTerms.length <= 1 || passesTermCooccurrence(query, text)
+  if (rawTerms.length <= 1) return true
+  if (!passesTermCooccurrence(query, text)) return false
+  // 多词查询时，第一个实质主题词必须命中；否则「中国移动 PPT」会被一篇只有
+  // “pptx” 的南方雨雪汇报命中——文件类型词不能替代主题词。
+  const lower = text.toLowerCase()
+  const substantial = queryTerms(query).filter(term => !term.isGenericTime && !QUERY_FILLER_TERMS.has(term.raw))
+  if (substantial.length >= 2) {
+    const subject = substantial[0]!
+    if (!termMatchedForGate(subject.raw, lower)) return false
+  }
+  return true
 }
 
 export function trimQueryPunctuation(value: string): string {
