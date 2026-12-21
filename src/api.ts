@@ -637,7 +637,11 @@ async function dispatch(
       const direct = await readFile(source).catch(() => undefined)
       if (direct !== undefined) return sendOpaqueFile(res, name, mediaFromName(name), direct, false)
     }
-    const archived = await archivedArtifactBytes(options.artifactsRoot, id)
+    const documentTitle = await provider.getDocument(id).then(document => document?.title, () => undefined)
+    const archived = await archivedArtifactBytes(options.artifactsRoot, id, {
+      ...(source === undefined ? {} : { path: source }),
+      ...(documentTitle === undefined ? {} : { title: documentTitle }),
+    })
     if (archived === undefined) throw httpError(404, '源文件已不存在，归档副本也无法读取')
     return sendOpaqueFile(res, archived.name, mediaFromName(archived.name), archived.bytes, false)
   }
@@ -2010,17 +2014,62 @@ async function enrichDocumentsWithArchiveSource<T extends { id: string; sourcePa
   }
 }
 
+interface ArchivedArtifactIndexRecord {
+  id?: string
+  entryId?: string
+  blob?: string
+  display?: string
+  path?: string
+  updatedAt?: string
+  archivedAt?: string
+}
+
+function pathKey(value: string): string {
+  return value.replace(/\//gu, '\\').toLowerCase()
+}
+
+/**
+ * Locate the artifact backing a document. Prefer the exact entryId link; for
+ * legacy/broken links fall back to the recorded original path or exact display
+ * title (most recent matching artifact wins). This prevents preview 404s when
+ * an uploaded document's `source_path` has disappeared or older archive
+ * records were written without `entryId`.
+ */
+function findArchivedArtifactRecord(
+  index: { artifacts?: Record<string, ArchivedArtifactIndexRecord> },
+  entryId: string,
+  hints: { path?: string | undefined; title?: string | undefined } = {},
+): [string, ArchivedArtifactIndexRecord] | undefined {
+  const entries = Object.entries(index.artifacts ?? {}).filter(([, item]) => typeof item.blob === 'string')
+  const byEntry = entries.find(([, item]) => item.entryId === entryId)
+  if (byEntry !== undefined) return byEntry
+  const hintPath = hints.path === undefined ? '' : pathKey(hints.path)
+  const hintBase = hintPath.split('\\').pop() ?? ''
+  const hintTitle = (hints.title ?? '').trim().toLowerCase()
+  const matches = entries.filter(([, item]) => {
+    if (hintPath.length > 0 && typeof item.path === 'string') {
+      const recorded = pathKey(item.path)
+      if (recorded === hintPath || (hintBase.length > 0 && (recorded.split('\\').pop() ?? '') === hintBase)) return true
+    }
+    if (hintTitle.length > 0 && typeof item.display === 'string') {
+      const display = item.display.trim().toLowerCase()
+      if (display === hintTitle || display === (hintTitle.split(/[\\/]/u).pop() ?? '')) return true
+    }
+    return false
+  }).sort((left, right) => String(right[1].updatedAt ?? right[1].archivedAt ?? '').localeCompare(String(left[1].updatedAt ?? left[1].archivedAt ?? '')))
+  return matches[0]
+}
+
 /** Archived artifact metadata and blob path for a knowledge document. */
 async function archivedArtifactRecord(
   root: string | undefined,
   entryId: string,
+  hints: { path?: string | undefined; title?: string | undefined } = {},
 ): Promise<{ artifactId: string; blobPath: string; name: string } | undefined> {
   if (root === undefined) return undefined
   try {
-    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as {
-      artifacts?: Record<string, { id?: string; entryId?: string; blob?: string; display?: string; path?: string }>
-    }
-    const hit = Object.entries(index.artifacts ?? {}).find(([, item]) => item.entryId === entryId && typeof item.blob === 'string')
+    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as { artifacts?: Record<string, ArchivedArtifactIndexRecord> }
+    const hit = findArchivedArtifactRecord(index, entryId, hints)
     if (hit === undefined) return undefined
     const [key, record] = hit
     const artifactId = typeof record.id === 'string' && record.id.length > 0 ? record.id : key
@@ -2036,7 +2085,7 @@ async function archivedArtifactRecord(
 
 /** 优先解析外链本机源文件，不存在时回退到资料库归档的二进制原件（支持新建/上传的 Office 文件）。 */
 async function resolveDocumentOfficeSource(
-  provider: { linkedSourcePath?: (id: string) => Promise<string | undefined> },
+  provider: { linkedSourcePath?: (id: string) => Promise<string | undefined>; getDocument?: (id: string) => Promise<{ title?: string } | undefined> },
   artifactsRoot: string | undefined,
   entryId: string,
 ): Promise<{ kind: 'linked'; path: string; name: string } | { kind: 'artifact'; artifactId: string; path: string; name: string } | undefined> {
@@ -2047,7 +2096,11 @@ async function resolveDocumentOfficeSource(
       return { kind: 'linked', path: linked, name: linked.split(/[\\/]/u).pop() ?? entryId }
     }
   }
-  const archived = await archivedArtifactRecord(artifactsRoot, entryId)
+  let title: string | undefined
+  if (linked === undefined && provider.getDocument !== undefined) {
+    title = await provider.getDocument(entryId).then(document => document?.title, () => undefined)
+  }
+  const archived = await archivedArtifactRecord(artifactsRoot, entryId, { ...(linked === undefined ? {} : { path: linked }), ...(title === undefined ? {} : { title }) })
   if (archived !== undefined) {
     return { kind: 'artifact', artifactId: archived.artifactId, path: archived.blobPath, name: archived.name }
   }
@@ -2055,11 +2108,16 @@ async function resolveDocumentOfficeSource(
 }
 
 /** Archived bytes for a document whose original path no longer exists. */
-async function archivedArtifactBytes(root: string | undefined, entryId: string): Promise<{ bytes: Buffer; name: string } | undefined> {
+async function archivedArtifactBytes(
+  root: string | undefined,
+  entryId: string,
+  hints: { path?: string | undefined; title?: string | undefined } = {},
+): Promise<{ bytes: Buffer; name: string } | undefined> {
   if (root === undefined) return undefined
   try {
-    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as { artifacts?: Record<string, { entryId?: string; blob?: string; display?: string; path?: string }> }
-    const record = Object.values(index.artifacts ?? {}).find(item => item.entryId === entryId && typeof item.blob === 'string')
+    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as { artifacts?: Record<string, ArchivedArtifactIndexRecord> }
+    const hit = findArchivedArtifactRecord(index, entryId, hints)
+    const record = hit?.[1]
     if (record?.blob === undefined) return undefined
     const name = (record.display ?? record.path ?? entryId).split(/[\\/]/u).pop() ?? entryId
     return { bytes: await readFile(join(root, record.blob)), name }

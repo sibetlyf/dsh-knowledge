@@ -2066,7 +2066,10 @@ export function KnowledgeNativeRepo({
           id: match.id,
           title: match.title,
           relPath: match.relPath,
+          ...(match.knowledgeBaseId.length === 0 ? {} : { knowledgeBaseId: match.knowledgeBaseId }),
+          ...(next.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: next.knowledgeBaseId }),
           ...(next.artifactUrl === undefined ? {} : { artifactUrl: next.artifactUrl }),
+          ...(next.artifactId === undefined ? {} : { artifactId: next.artifactId }),
         })
       })
       .catch(() => {})
@@ -5159,13 +5162,26 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     let objectUrl: string | undefined
     setPreviewUrl(undefined)
     setPreviewError('')
-    void fetch(fileUrl, {
-      credentials: 'include',
-      cache: 'no-store',
-      headers: { ...CLIENT_HEADERS, accept: '*/*' },
-      signal: controller.signal,
-    }).then(async response => {
-      if (!response.ok) throw new Error(`预览读取失败（HTTP ${response.status}）`)
+    const candidateUrls = [fileUrl]
+    if (apiBase !== undefined && selection.artifactUrl !== undefined && !selection.id.startsWith('artifact:')) {
+      const documentUrl = `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
+      if (!candidateUrls.includes(documentUrl)) candidateUrls.push(documentUrl)
+    }
+    void (async () => {
+      let response: Response | undefined
+      for (const url of candidateUrls) {
+        const current = await fetch(url, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { ...CLIENT_HEADERS, accept: '*/*' },
+          signal: controller.signal,
+        })
+        response = current
+        if (current.ok) break
+        // 没找到 artifact 时再回退到文档原文件/归档副本；其它错误照常提示。
+        if (current.status !== 404) break
+      }
+      if (response === undefined || !response.ok) throw new Error(`预览读取失败（HTTP ${response?.status ?? 404}）`)
       const buf = await response.arrayBuffer()
       if (buf.byteLength === 0) throw new Error('文件内容为空，无法预览')
       const contentType = response.headers.get('content-type') ?? ''
@@ -5178,7 +5194,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       const blob = new Blob([buf], { type: isPdf ? 'application/pdf' : (contentType || 'application/octet-stream') })
       objectUrl = URL.createObjectURL(blob)
       setPreviewUrl(objectUrl)
-    }).catch(failure => {
+    })().catch(failure => {
       if (!controller.signal.aborted) {
         setPreviewUrl(undefined)
         setPreviewError(errorMessage(failure))
@@ -5192,7 +5208,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         globalThis.setTimeout(() => URL.revokeObjectURL(toRevoke), 3000)
       }
     }
-  }, [editable, fileUrl, office])
+  }, [apiBase, editable, fileUrl, office, selection.artifactUrl, selection.id])
 
   // Autosave the bound document shortly after typing stops. A version conflict
   // or a failed request keeps the draft and surfaces through the save state.
