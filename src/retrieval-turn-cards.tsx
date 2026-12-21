@@ -47,22 +47,75 @@ function estimateWidth(label: string): number {
   return width
 }
 
+function fitLabel(value: string, maxWidth: number): string {
+  const chars = [...value.trim().replace(/\s+/gu, ' ')]
+  let used = 0
+  let out = ''
+  for (const ch of chars) {
+    const width = estimateWidth(ch)
+    if (used + width > maxWidth) {
+      const kept = [...out]
+      while (kept.length > 0 && estimateWidth(kept.join('') + '…') > maxWidth) kept.pop()
+      return kept.join('') + '…'
+    }
+    out += ch
+    used += width
+  }
+  return out
+}
+
+function simplifyRelationEdges(structure: RetrievalRelationStructure): RetrievalRelationStructure['edges'] {
+  const ids = new Set(structure.nodes.map(node => node.id))
+  const seenPairs = new Set<string>()
+  const outgoing = new Map<string, RetrievalRelationStructure['edges']>()
+  for (const edge of structure.edges) {
+    if (edge.source === edge.target || !ids.has(edge.source) || !ids.has(edge.target)) continue
+    // 同一对页面之间的重复/反向边只留一条，避免同一对节点被多条线淹没。
+    const pair = [edge.source, edge.target].sort().join('\u0000')
+    if (seenPairs.has(pair)) continue
+    seenPairs.add(pair)
+    const list = outgoing.get(edge.source) ?? []
+    list.push(edge)
+    outgoing.set(edge.source, list)
+  }
+  for (const list of outgoing.values()) {
+    list.sort((a, b) => (a.relation === b.relation ? 0 : a.relation === 'wikilink' ? -1 : 1) || a.target.localeCompare(b.target))
+  }
+  const incoming = new Map<string, number>()
+  for (const list of outgoing.values()) for (const edge of list) incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1)
+  const visited = new Set<string>()
+  const treeEdges: RetrievalRelationStructure['edges'] = []
+  const visit = (id: string): void => {
+    visited.add(id)
+    for (const edge of outgoing.get(id) ?? []) {
+      if (visited.has(edge.target)) continue
+      treeEdges.push(edge)
+      visit(edge.target)
+    }
+  }
+  for (const node of structure.nodes) if ((incoming.get(node.id) ?? 0) === 0) visit(node.id)
+  for (const node of structure.nodes) if (!visited.has(node.id)) visit(node.id)
+  return treeEdges
+}
+
 function layoutRelations(structure: RetrievalRelationStructure): {
   positioned: PositionedNode[]
   edges: RetrievalRelationStructure['edges']
   width: number
   height: number
+  labels: Map<string, string>
 } {
-  const nodeIds = new Set(structure.nodes.map(node => node.id))
-  const edges = structure.edges.filter(edge => nodeIds.has(edge.source) && nodeIds.has(edge.target) && edge.source !== edge.target)
+  // 密集的 Wiki 交叉引用只保留一条生成树主线（每个节点一个父节点），
+  // 重复边、反向边和交叉连线全部隐藏，避免一张图几十条线糊在一起。
+  const edges = simplifyRelationEdges(structure)
   const layer = new Map(structure.nodes.map(node => [node.id, 0]))
-  // 有向最长路径分层（自上而下）；环最多推进到节点数，避免无限增长。
+  // 有向树分层（自上而下）；环已在生成树中消除。
   for (let i = 0; i < structure.nodes.length; i += 1) {
     let changed = false
     for (const edge of edges) {
       const from = layer.get(edge.source) ?? 0
       const to = layer.get(edge.target) ?? 0
-      if (from + 1 > to && from < 16) {
+      if (from + 1 > to) {
         layer.set(edge.target, from + 1)
         changed = true
       }
@@ -76,6 +129,7 @@ function layoutRelations(structure: RetrievalRelationStructure): {
 
   const labels = new Map(structure.nodes.map(node => [node.id, truncateLabel(node.title)]))
   const nodeWidth = Math.min(250, Math.max(124, ...[...labels.values()].map(label => estimateWidth(label) + 30)))
+  const fittedLabels = new Map(structure.nodes.map(node => [node.id, fitLabel(node.title, nodeWidth - 22)]))
   const boxHeight = 38
   const nodeGapX = 16
   const rowGap = 14
@@ -83,7 +137,7 @@ function layoutRelations(structure: RetrievalRelationStructure): {
   const padX = 22
   const padY = 22
   // 关键：不再无限横向铺开。固定最大内容宽度，节点多的层自动换行，
-  // 默认图宽最多约 640px；高度随层数增长，由卡片内部纵向滚动承载。
+  // 默认图宽最多约 650px；高度随层数增长，由卡片内部纵向滚动承载。
   const MAX_CONTENT_WIDTH = 600
   const capacity = Math.max(1, Math.floor((MAX_CONTENT_WIDTH + nodeGapX) / (nodeWidth + nodeGapX)))
   const chunksByLayer = columns.map(column => {
@@ -121,7 +175,7 @@ function layoutRelations(structure: RetrievalRelationStructure): {
     if (layerIndex < chunksByLayer.length - 1) y += layerGap
   })
   const height = Math.max(110, y + padY)
-  return { positioned, edges, width, height }
+  return { positioned, edges, width, height, labels: fittedLabels }
 }
 
 function RelationGraphSvg({
@@ -184,7 +238,7 @@ function RelationGraphSvg({
             <title>{`${node.title}${node.kind === 'context' ? '（关联上下文，不进入引用列表）' : ''}`}</title>
             <rect width={w} height={h} rx="4" ry="4" fill={node.kind === 'context' ? '#f8fafc' : '#f5f3ff'} stroke={node.kind === 'context' ? '#cbd5e1' : '#a99ae8'} strokeDasharray={node.kind === 'context' ? '4 3' : undefined} strokeWidth="1" />
             <text x={w / 2} y={h / 2 + 4.5} textAnchor="middle" fontSize="13.5" fontWeight="500" fill="var(--text, #1e293b)" style={{ pointerEvents: 'none' }}>
-              {truncateLabel(node.title, 40)}
+              {layout.labels.get(node.id) ?? truncateLabel(node.title, 40)}
             </text>
           </g>
         )
@@ -195,10 +249,12 @@ function RelationGraphSvg({
 
 function RelationStructureCard({
   layout,
+  totalEdges,
   referenceById,
   onZoom,
 }: {
   layout: ReturnType<typeof layoutRelations>
+  totalEdges: number
   referenceById: ReadonlyMap<string, RetrievalReference>
   onZoom: () => void
 }) {
@@ -221,7 +277,7 @@ function RelationStructureCard({
         </div>
         <span style={{ position: 'absolute', top: 8, right: 10, display: 'inline-flex', alignItems: 'center', gap: 3, padding: '2px 7px', borderRadius: 999, background: 'var(--knowledge-surface-2, rgba(248,250,252,0.92))', border: '1px solid var(--border, #e2e8f0)', fontSize: 10.5, color: 'var(--text-secondary, #64748b)', pointerEvents: 'none' }}>⤢ 点击放大</span>
         <div style={{ padding: '0 12px 7px', fontSize: 10.5, color: 'var(--text-secondary, #64748b)' }}>
-          {layout.height > 500 ? '图已自动换行排列，可在卡片内上下滚动；点击任意位置放大，放大后可继续缩放查看全部节点。' : '点击任意位置放大，放大后可缩放查看全部节点。'}
+          {layout.edges.length < totalEdges ? `已自动简化关系主线（${layout.edges.length}/${totalEdges} 条），隐藏重复与交叉连线；` : ''}{layout.height > 500 ? '可在卡片内上下滚动；' : ''}点击任意位置放大，放大后可继续缩放查看全部节点。
         </div>
       </div>
     </section>
@@ -230,11 +286,13 @@ function RelationStructureCard({
 
 function RelationGraphModal({
   layout,
+  totalEdges,
   referenceById,
   onClose,
   onOpenReference,
 }: {
   layout: ReturnType<typeof layoutRelations>
+  totalEdges: number
   referenceById: ReadonlyMap<string, RetrievalReference>
   onClose: () => void
   onOpenReference: (reference: RetrievalReference) => void
@@ -268,7 +326,7 @@ function RelationGraphModal({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderBottom: '1px solid var(--border, #e2e8f0)', flexShrink: 0 }}>
           <strong style={{ fontSize: 15 }}>关系结构</strong>
-          <span style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)' }}>{layout.positioned.length} 个节点 · {layout.edges.length} 条关系 · 点击节点打开引用；Esc 关闭</span>
+          <span style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)' }}>{layout.positioned.length} 个节点 · 主线 {layout.edges.length} 条{totalEdges > layout.edges.length ? `（已从 ${totalEdges} 条中简化，隐藏重复与交叉关系）` : ' 关系'} · 点击节点打开引用；Esc 关闭</span>
           <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <button type="button" style={buttonStyle} aria-label="缩小关系图" onClick={() => setZoom(value => Math.max(0.6, Math.round((value - 0.2) * 10) / 10))}>−</button>
             <span style={{ minWidth: 42, textAlign: 'center', fontSize: 12 }}>{Math.round(zoom * 100)}%</span>
@@ -398,11 +456,12 @@ export function RetrievalTurnCards({
   if (snapshot === null || snapshot.references.length === 0) return null
   return (
     <div data-knowledge-retrieval-cards="1" style={{ display: 'flex', flexDirection: 'column', gap: 12, margin: '10px 0 4px' }}>
-      <RelationStructureCard layout={layout} referenceById={referenceById} onZoom={() => setZoomOpen(true)} />
+      <RelationStructureCard layout={layout} totalEdges={structure.edges.length} referenceById={referenceById} onZoom={() => setZoomOpen(true)} />
       <ReferencesCard references={snapshot.references} snapshot={snapshot} onOpenReference={onOpenReference} onZoom={() => setZoomOpen(true)} />
       {zoomOpen && layout.positioned.length > 0 && (
         <RelationGraphModal
           layout={layout}
+          totalEdges={structure.edges.length}
           referenceById={referenceById}
           onClose={() => setZoomOpen(false)}
           onOpenReference={onOpenReference}
