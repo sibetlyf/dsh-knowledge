@@ -42,7 +42,7 @@ function buildRelationGraph(references: readonly RetrievalReference[]): Relation
   }
 }
 
-function truncateLabel(value: string, max = 11): string {
+function truncateLabel(value: string, max = 16): string {
   const chars = [...value.trim()]
   return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('')}…`
 }
@@ -59,14 +59,15 @@ export function RetrievalReferenceGraph({
     const count = Math.max(1, data.nodes.length)
     return data.nodes.map((node, index) => {
       const angle = (index / count) * Math.PI * 2 - Math.PI / 2
-      return { node, x: 180 + Math.cos(angle) * 120, y: 82 + Math.sin(angle) * 52 }
+      return { node, x: 260 + Math.cos(angle) * 172, y: 108 + Math.sin(angle) * 68 }
     })
   }, [data.nodes])
   if (data.nodes.length < 2 || data.edges.length === 0) return null
   const positionById = new Map(positions.map(item => [item.node.id, item]))
   return (
     <div style={{ margin: '2px 0 6px', border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, background: 'var(--knowledge-surface-2, rgba(248,250,252,0.55))', overflow: 'hidden' }} data-knowledge-retrieval-graph="1">
-      <svg viewBox="0 0 360 164" width="100%" height="164" role="img" aria-label="检索引用关系图">
+      <div style={{ overflowX: 'auto' }}>
+      <svg viewBox="0 0 520 216" width={520} height={216} role="img" aria-label="检索引用关系图" style={{ display: 'block', flexShrink: 0, maxWidth: 'none' }}>
         {data.edges.map(edge => {
           const from = positionById.get(edge.source)
           const to = positionById.get(edge.target)
@@ -81,13 +82,14 @@ export function RetrievalReferenceGraph({
             onClick={() => { if (node.reference !== undefined) onOpenReference(node.reference) }}
           >
             <title>{node.reference === undefined ? node.label : `${node.label} · ${referenceSourceLabel(node.reference)}`}</title>
-            <circle r={node.graphResult ? 7.5 : 6} fill={node.graphResult ? '#2dd4bf' : '#60a5fa'} stroke="var(--background, #fff)" strokeWidth="1.2" />
-            <text y={19} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="var(--text-secondary, #475569)" style={{ pointerEvents: 'none' }}>
+            <circle r={node.graphResult ? 8.5 : 7} fill={node.graphResult ? '#2dd4bf' : '#60a5fa'} stroke="var(--background, #fff)" strokeWidth="1.2" />
+            <text y={21} textAnchor="middle" fontSize="12.5" fontWeight="600" fill="var(--text-secondary, #475569)" style={{ pointerEvents: 'none' }}>
               {truncateLabel(node.label)}
             </text>
           </g>
         ))}
       </svg>
+      </div>
     </div>
   )
 }

@@ -35,14 +35,14 @@ interface PositionedNode {
   h: number
 }
 
-function truncateLabel(value: string, max = 30): string {
+function truncateLabel(value: string, max = 40): string {
   const chars = [...value.trim().replace(/\s+/gu, ' ')]
   return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('')}…`
 }
 
 function estimateWidth(label: string): number {
   let width = 0
-  for (const ch of label) width += /[\u0000-\u00ff]/u.test(ch) ? 6.4 : 12.8
+  for (const ch of label) width += /[\u0000-\u00ff]/u.test(ch) ? 7.2 : 14.4
   return width
 }
 
@@ -74,14 +74,14 @@ function layoutRelations(structure: RetrievalRelationStructure): {
   for (const column of columns) column.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id))
 
   const labels = new Map(structure.nodes.map(node => [node.id, truncateLabel(node.title)]))
-  const nodeWidth = Math.min(210, Math.max(96, ...[...labels.values()].map(label => estimateWidth(label) + 24)))
-  const boxHeight = 32
-  const rowGap = 14
-  const colGap = 48
-  const padX = 18
-  const padY = 18
+  const nodeWidth = Math.min(260, Math.max(120, ...[...labels.values()].map(label => estimateWidth(label) + 30)))
+  const boxHeight = 38
+  const rowGap = 20
+  const colGap = 62
+  const padX = 26
+  const padY = 24
   const rows = Math.max(1, ...columns.map(column => column.length))
-  const height = Math.max(96, padY * 2 + rows * boxHeight + (rows - 1) * rowGap)
+  const height = Math.max(110, padY * 2 + rows * boxHeight + (rows - 1) * rowGap)
   const width = padX * 2 + (maxLayer + 1) * nodeWidth + maxLayer * colGap
   const positioned: PositionedNode[] = []
   columns.forEach((column, columnIndex) => {
@@ -118,8 +118,8 @@ function RelationStructureCard({
     <section style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-knowledge-relation-structure="1">
       <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, letterSpacing: '.01em' }}>关系结构</h4>
       <div style={{ border: '1px solid var(--border, #e2e8f0)', borderRadius: 10, background: 'var(--background, #fff)', overflow: 'hidden' }}>
-        <div style={{ overflowX: 'auto', padding: '4px 2px' }}>
-          <svg viewBox={`0 0 ${layout.width} ${layout.height}`} width="100%" role="img" aria-label="检索资料关系结构" style={{ display: 'block', height: 'auto', minWidth: layout.width > 520 ? Math.min(layout.width, 620) : undefined }}>
+        <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: 620, padding: '10px 6px' }} tabIndex={0} aria-label="关系结构图（可滚动查看全部节点）">
+          <svg viewBox={`0 0 ${layout.width} ${layout.height}`} width={layout.width} height={layout.height} role="img" aria-label="检索资料关系结构" style={{ display: 'block', flexShrink: 0, maxWidth: 'none' }}>
             <defs>
               <marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                 <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569" />
@@ -156,14 +156,17 @@ function RelationStructureCard({
                 >
                   <title>{`${node.title}${node.kind === 'context' ? '（关联上下文，不进入引用列表）' : ''}`}</title>
                   <rect width={w} height={h} rx="4" ry="4" fill={node.kind === 'context' ? '#f8fafc' : '#f5f3ff'} stroke={node.kind === 'context' ? '#cbd5e1' : '#a99ae8'} strokeDasharray={node.kind === 'context' ? '4 3' : undefined} strokeWidth="1" />
-                  <text x={w / 2} y={h / 2 + 4} textAnchor="middle" fontSize="12" fill="var(--text, #1e293b)" style={{ pointerEvents: 'none' }}>
-                    {truncateLabel(node.title, compact ? 30 : 30)}
+                  <text x={w / 2} y={h / 2 + 4.5} textAnchor="middle" fontSize="13.5" fontWeight="500" fill="var(--text, #1e293b)" style={{ pointerEvents: 'none' }}>
+                    {truncateLabel(node.title, compact ? 40 : 40)}
                   </text>
                 </g>
               )
             })}
           </svg>
         </div>
+        {layout.width > 620 && (
+          <div style={{ padding: '0 12px 7px', fontSize: 10.5, color: 'var(--text-secondary, #64748b)' }}>← 图中内容较宽，可左右拖动滚动条查看全部节点 →</div>
+        )}
       </div>
     </section>
   )
