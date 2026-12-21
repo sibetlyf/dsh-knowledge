@@ -923,7 +923,7 @@ export class ArtifactArchiver {
       knowledgeBaseId: input.baseId,
       group: paper === undefined
         ? artifactGroup(input.input.extension, input.input.source)
-        : `上传文件/论文/${paper.categories[0] ?? '综合'}`,
+        : '论文',
       title,
       body: artifactBody({
         title,
@@ -1073,10 +1073,10 @@ function artifactTitle(display: string): string {
   return clean.length <= max ? clean : `…${clean.slice(-(max - 1))}`
 }
 
-/** Group artifact documents by their file category so one base stays browsable. */
-export function artifactGroup(extension: string, source?: string): string {
-  const prefix = source === 'upload' ? '上传文件' : '会话产出'
-  return `${prefix}/${artifactCategory(extension)}`.slice(0, 64)
+/** 简化分组：上传 / 会话产出只保留来源这一层文件夹（不再多套一层「上传文件/文档」或「会话产出/文档」）。 */
+export function artifactGroup(_extension: string, source?: string): string {
+  // 知识文档的 group 必须是非空的有效分组；单层来源文件夹既避免嵌套，也满足创建校验。
+  return source === 'upload' ? '上传文件' : '会话产出'
 }
 
 function paperTitle(title: string): string {

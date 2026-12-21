@@ -2,6 +2,7 @@ import { BASE_FAVORITES, FOLDER_FAVORITE_CHAT, isAiKnowledgeBaseName } from './d
 import { normalizeDraft } from './domain.js'
 import type { KnowledgeProvider } from './provider.js'
 import type { RuntimeContextLike, ToolDefinitionLike, ToolRunContextLike } from './runtime.js'
+import { passesTermCooccurrence } from './wiki/search.js'
 
 const textOutput = {
   schema: { type: 'string' },
@@ -86,8 +87,11 @@ export function registerMinimalKbTools(
         provider.search({ text: query, includePassage: true, limit }, exec.signal).catch(() => []),
       ])
 
-      // 标题/文件名子串兜底：解决用户只输半个文件名或英文缩写时 FTS5 未分词命中的问题
-      const docHits = [...rawDocHits]
+      // 过滤掉仅撞了单个年份/泛词的低相关文档命中，避免噪音误导模型
+      const docHits = rawDocHits.filter(hit => {
+        const hay = `${hit.entry.title}\n${hit.entry.group ?? ''}\n${hit.entry.tags.join(' ')}\n${hit.passage?.text ?? ''}\n${hit.entry.body.slice(0, 4000)}`
+        return passesTermCooccurrence(query, hay)
+      })
       if (docHits.length < limit) {
         const seenIds = new Set(docHits.map(h => h.entry.id))
         const tokens = query.toLowerCase().split(/\s+/u).filter(t => t.length >= 2)

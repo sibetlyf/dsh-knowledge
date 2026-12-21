@@ -235,6 +235,8 @@ export interface ObsidianWikiGraph {
   orphans: string[]
   unresolved: Array<{ source: string; target: string }>
   folders: Array<{ kbId: string; kbName: string; count: number; slugs: string[] }>
+  /** 资料库现有文档文件夹路径（形如 "<库名>/<多级文件夹>"），用于与 Wiki 多级目录联动 */
+  entryFolders?: string[]
   /** Louvain 社区发现结果 */
   communities?: import('./wiki/graph.js').WikiCommunityInfo[]
   /** 惊喜连接洞察 */

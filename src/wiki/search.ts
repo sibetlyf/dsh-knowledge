@@ -33,6 +33,59 @@ export interface WikiSearchHit {
 }
 
 const CJK = /[\u3040-\u9fff]/
+/** 纯年份、月份或高频时间泛词：不能单独作为召回依据，且权重降低。 */
+const TIME_GENERIC_RE = /^(?:19\d{2}|20\d{2}|今年|去年|明年|本月|上月|下月|本周|上周|今天|昨天|最近|最新|当前|年度|季度|月度|\d{1,2}月|\d{1,2}日)$/u
+
+/** 按空格/标点拆出语义词组，用于词组级共现校验（防止仅撞一个 2026 就召回整堆日报）。 */
+export function queryTerms(query: string): Array<{ raw: string; tokens: string[]; isGenericTime: boolean }> {
+  const parts = String(query ?? '')
+    .trim()
+    .split(/[\s,，、;；|｜/]+/u)
+    .map(p => p.trim())
+    .filter(p => p.length > 0)
+  const seen = new Set<string>()
+  const out: Array<{ raw: string; tokens: string[]; isGenericTime: boolean }> = []
+  for (const raw of parts) {
+    const lower = raw.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    const tokens = wikiTokens(lower)
+    if (tokens.length === 0) continue
+    out.push({ raw: lower, tokens, isGenericTime: TIME_GENERIC_RE.test(lower) })
+  }
+  return out
+}
+
+/** 判断一篇文档是否命中某个词组：完整子串命中，或该词组 2-gram 覆盖率 >= 0.67。 */
+function termMatched(term: { raw: string; tokens: string[] }, targetLower: string): boolean {
+  if (targetLower.includes(term.raw)) return true
+  if (term.tokens.length <= 1) return term.tokens.length === 1 && targetLower.includes(term.tokens[0]!)
+  let hit = 0
+  for (const t of term.tokens) if (targetLower.includes(t)) hit += 1
+  return hit / term.tokens.length >= 0.67
+}
+
+/** 词组级共现门控：多词组查询不能只靠 1 个年份/泛词或单点无关词混进结果。 */
+export function passesTermCooccurrence(query: string, combinedText: string): boolean {
+  const terms = queryTerms(query)
+  if (terms.length === 0) return false
+  const lower = combinedText.toLowerCase()
+  let totalMatched = 0
+  let nonTimeMatched = 0
+  for (const term of terms) {
+    if (termMatched(term, lower)) {
+      totalMatched += 1
+      if (!term.isGenericTime) nonTimeMatched += 1
+    }
+  }
+  if (totalMatched === 0) return false
+  const nonTimeTerms = terms.filter(t => !t.isGenericTime)
+  // 若查询包含实质（非时间）词组，则至少要命中 1 个实质词组（杜绝只撞了 "2026" 的日报）
+  if (nonTimeTerms.length > 0 && nonTimeMatched === 0) return false
+  // 若查询有 >= 3 个实质词组（如「中国移动 股票 财报 股息 估值」），至少要同时命中 >= 2 个实质词组
+  if (nonTimeTerms.length >= 3 && nonTimeMatched < 2) return false
+  return true
+}
 
 /** 中文按二元组切，英文/数字按词切（保留 `-` 与 `_` 内部的词） */
 export function wikiTokens(text: string): string[] {
@@ -50,20 +103,45 @@ export function wikiTokens(text: string): string[] {
   return [...tokens]
 }
 
-function coverage(tokens: readonly string[], text: string): number {
+function weightedCoverage(tokens: readonly string[], text: string, weights?: ReadonlyMap<string, number>): number {
   if (tokens.length === 0) return 0
   const target = String(text ?? '').toLowerCase()
-  let hit = 0
-  for (const token of tokens) if (target.includes(token)) hit += 1
-  return hit / tokens.length
+  let hitWeight = 0
+  let totalWeight = 0
+  for (const token of tokens) {
+    const w = weights?.get(token) ?? (TIME_GENERIC_RE.test(token) ? 0.25 : 1)
+    totalWeight += w
+    if (target.includes(token)) hitWeight += w
+  }
+  return totalWeight > 0 ? hitWeight / totalWeight : 0
 }
 
-/** 打分：标题 3、摘要 2、正文 1；needs_review 页降权（它本来就不完整） */
-export function scoreWikiPage(page: WikiSearchPage, tokens: readonly string[]): number {
+function computeIdfWeights(pages: readonly WikiSearchPage[], tokens: readonly string[]): Map<string, number> {
+  const n = Math.max(1, pages.length)
+  const weights = new Map<string, number>()
+  for (const token of tokens) {
+    if (TIME_GENERIC_RE.test(token)) {
+      weights.set(token, 0.2)
+      continue
+    }
+    let df = 0
+    for (const p of pages) {
+      const hay = `${p.title}\n${p.summary}\n${p.contentMd}`.toLowerCase()
+      if (hay.includes(token)) df += 1
+    }
+    // 平滑 IDF：出现在几乎所有文档里的泛词权重大幅降低，稀缺核心词权重更高
+    const idf = Math.log((n + 1) / (df + 1)) + 0.35
+    weights.set(token, Math.max(0.2, idf))
+  }
+  return weights
+}
+
+/** 打分：标题 3、摘要 2、正文 1（按 IDF 与时间泛词降权）；needs_review 页降权 */
+export function scoreWikiPage(page: WikiSearchPage, tokens: readonly string[], weights?: ReadonlyMap<string, number>): number {
   if (tokens.length === 0) return 0
-  const title = coverage(tokens, page.title)
-  const summary = coverage(tokens, page.summary)
-  const body = coverage(tokens, page.contentMd)
+  const title = weightedCoverage(tokens, page.title, weights)
+  const summary = weightedCoverage(tokens, page.summary, weights)
+  const body = weightedCoverage(tokens, page.contentMd, weights)
   const base = title * 3 + summary * 2 + body
   const penalty = page.status === 'done' ? 1 : page.status === 'partial' ? 0.75 : 0.5
   return Math.round(base * penalty * 1000) / 1000
@@ -91,10 +169,13 @@ export function searchWikiPages(
 ): WikiSearchHit[] {
   const tokens = wikiTokens(query)
   if (tokens.length === 0) return []
-  const minScore = options.minScore ?? 0.15
+  const minScore = options.minScore ?? 0.35
+  const weights = computeIdfWeights(pages, tokens)
   const scored: WikiSearchHit[] = []
   for (const page of pages) {
-    const score = scoreWikiPage(page, tokens)
+    const combined = `${page.title}\n${page.summary}\n${page.contentMd}`
+    if (!passesTermCooccurrence(query, combined)) continue
+    const score = scoreWikiPage(page, tokens, weights)
     if (score < minScore) continue
     scored.push({
       slug: page.slug,

@@ -12,6 +12,7 @@ function isAiKnowledgeBaseDisplayName(name: string): boolean {
 import { Icon } from './ui-icons.js'
 import { NativeWikiSidebar, NativeWikiView, type WikiGraphNodeItem } from './native-wiki-view.js'
 import { KnowledgeHomeView, type HomeConnectorItem, type HomeDocItem, type HomeNavKey } from './knowledge-home-view.js'
+import { buildOfficeTemplateFile, buildTextTemplate, NEW_FILE_KINDS, type NewFileKind } from './new-file-templates.js'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -871,7 +872,12 @@ export function KnowledgeNativeRepo({
       return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [])
     } catch { return new Set() }
   })
-  type RepoMenu = { kind: 'row'; row: RepoDocument; x: number; y: number } | { kind: 'base'; baseId: string; baseName: string; x: number; y: number } | { kind: 'document'; x: number; y: number }
+  type RepoMenu =
+    | { kind: 'row'; row: RepoDocument; x: number; y: number }
+    | { kind: 'folder'; folderPath: string; docs: RepoDocument[]; x: number; y: number }
+    | { kind: 'base'; baseId: string; baseName: string; x: number; y: number }
+    | { kind: 'document'; x: number; y: number }
+    | { kind: 'home'; x: number; y: number }
   const [rowMenu, setRowMenu] = useState<RepoMenu>()
   const openRowMenu = (row: RepoDocument, event: React.MouseEvent): void => {
     setRowMenu({ kind: 'row', row, x: event.clientX, y: event.clientY })
@@ -1383,7 +1389,125 @@ export function KnowledgeNativeRepo({
   const [storageStats, setStorageStats] = useState<{ totalBytes: number; totalDocs: number }>()
   const [teamSyncEnabled, setTeamSyncEnabled] = useState(false)
   const [ciriBridgeEnabled, setCiriBridgeEnabled] = useState(false)
-  const [configInitialTab, setConfigInitialTab] = useState<'general' | 'connectors'>('general')
+  const [configInitialTab, setConfigInitialTab] = useState<'general' | 'connectors' | 'team'>('general')
+  const [deleteConfirm, setDeleteConfirm] = useState<{ rows: RepoDocument[]; folderPath?: string; step: 1 | 2; busy: boolean }>()
+  const [newFileKind, setNewFileKind] = useState<NewFileKind>('md')
+  const [newFileFolder, setNewFileFolder] = useState('')
+  const [customFolders, setCustomFolders] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('dsh-knowledge:custom-folders:v1')
+      const parsed = saved ? JSON.parse(saved) : []
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : []
+    } catch {
+      return []
+    }
+  })
+  const [wikiEntryFolders, setWikiEntryFolders] = useState<string[]>([])
+  const [newFolderDraft, setNewFolderDraft] = useState<{ name: string }>()
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('dsh-knowledge:custom-folders:v1', JSON.stringify(customFolders))
+    } catch {}
+  }, [customFolders])
+
+  const wikiExtraFolders = useMemo(() => {
+    const activeBaseName = bases.find(b => b.id === openBaseId)?.name ?? bases[0]?.name ?? '我的上传'
+    const merged = new Set<string>(wikiEntryFolders)
+    for (const folder of customFolders) {
+      const clean = folder.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      if (clean) merged.add(`${activeBaseName}/${clean}`)
+    }
+    return [...merged].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  }, [bases, customFolders, openBaseId, wikiEntryFolders])
+
+  const createTypedFile = async (): Promise<void> => {
+    if (apiBase === undefined) return
+    const title = newTitle.trim()
+    if (!title) return
+    setCreateError('')
+    const targetBase = bases.find(b => b.id === createBaseId) ?? bases.find(b => b.name === '我的上传') ?? bases[0]
+    if (!targetBase) {
+      setCreateError('暂无可用的资料库')
+      return
+    }
+    try {
+      if (newFileKind === 'docx' || newFileKind === 'xlsx' || newFileKind === 'pptx') {
+        const { fileName, bytes, mime } = buildOfficeTemplateFile(newFileKind, title)
+        const file = new File([bytes.buffer as ArrayBuffer], fileName, { type: mime })
+        setCreating(false)
+        setNewTitle('')
+        await uploadFiles([file], targetBase.name)
+        return
+      }
+      const { fileTitle, body } = buildTextTemplate(newFileKind, title)
+      const created = await requestJson(apiBase, 'entries', undefined, {
+        method: 'POST',
+        body: {
+          draft: {
+            knowledgeBaseId: targetBase.id,
+            title: fileTitle,
+            body,
+            ...(newFileFolder.trim() ? { group: newFileFolder.trim() } : {}),
+            type: 'fact',
+            tags: [],
+            scope: { kind: 'global' },
+            confidence: 0.9,
+          },
+        },
+      }) as { id?: string; title?: string; knowledgeBaseId?: string }
+      setCreating(false)
+      setNewTitle('')
+      setNewFileFolder('')
+      setReloadToken(value => value + 1)
+      if (typeof created?.id === 'string' && created.id.length > 0) {
+        openDocumentTab({
+          id: created.id,
+          title: created.title ?? fileTitle,
+          knowledgeBaseId: created.knowledgeBaseId ?? targetBase.id,
+          relPath: `${fileTitle}${newFileKind === 'md' ? '.md' : ''}`,
+        })
+      }
+    } catch (failure) {
+      setCreateError(errorMessage(failure))
+    }
+  }
+
+  const moveDocToFolder = async (doc: HomeDocItem, targetFolderPath: string): Promise<void> => {
+    if (apiBase === undefined) return
+    try {
+      await requestJson(apiBase, 'document-groups', undefined, {
+        method: 'POST',
+        body: { knowledgeBaseId: doc.knowledgeBaseId, ids: [doc.id], group: targetFolderPath },
+      })
+      showToast(targetFolderPath ? `已移动到文件夹「${targetFolderPath}」` : '已移回根目录')
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      showToast(`移动失败：${errorMessage(failure)}`, 'error')
+    }
+  }
+
+  const batchMoveDocsToFolder = async (docs: HomeDocItem[], targetFolderPath: string): Promise<void> => {
+    if (apiBase === undefined || docs.length === 0) return
+    try {
+      const byBase = new Map<string, string[]>()
+      for (const d of docs) {
+        const list = byBase.get(d.knowledgeBaseId) ?? []
+        list.push(d.id)
+        byBase.set(d.knowledgeBaseId, list)
+      }
+      for (const [kbId, ids] of byBase) {
+        await requestJson(apiBase, 'document-groups', undefined, {
+          method: 'POST',
+          body: { knowledgeBaseId: kbId, ids, group: targetFolderPath },
+        })
+      }
+      showToast(targetFolderPath ? `已移动 ${docs.length} 个文件到「${targetFolderPath}」` : `已将 ${docs.length} 个文件移回根目录`)
+      setReloadToken(value => value + 1)
+    } catch (failure) {
+      showToast(`批量移动失败：${errorMessage(failure)}`, 'error')
+    }
+  }
 
   const openDocumentTab = useCallback((next: Selection) => {
     setOpenTabs(prev => (prev.some(t => t.id === next.id) ? prev : [...prev, next]))
@@ -1562,7 +1686,7 @@ export function KnowledgeNativeRepo({
     }
   }
   // 自定义抽取规则：注入抽取提示词，决定哪些内容能进知识库。
-  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean }>()
+  const [rulesForm, setRulesForm] = useState<{ rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean; enableExternalConnectors: boolean }>()
   const [onboardingDismissed, setOnboardingDismissed] = useState(false)
   const [onboardingForced, setOnboardingForced] = useState(false)
   const orderedVisibleBases = useMemo(() => {
@@ -1640,6 +1764,7 @@ export function KnowledgeNativeRepo({
         showAiKnowledgeBase: record.showAiKnowledgeBase === true,
         archiveFinalOnly: record.archiveFinalOnly !== false,
         onboardingCompleted: record.onboardingCompleted === true,
+        enableExternalConnectors: record.enableExternalConnectors === true,
       })
       const availRecord = avail !== null && typeof avail === 'object' ? avail as { models?: Array<{ provider: string; model: string }> } : {}
       setAvailableWikiModels(Array.isArray(availRecord.models) ? availRecord.models : [])
@@ -1713,6 +1838,7 @@ export function KnowledgeNativeRepo({
           showAiKnowledgeBase: rulesForm.showAiKnowledgeBase,
           archiveFinalOnly: rulesForm.archiveFinalOnly,
           onboardingCompleted: rulesForm.onboardingCompleted,
+          enableExternalConnectors: rulesForm.enableExternalConnectors,
         },
       })
       setRulesNotice('已保存，下一次抽取与 Wiki 编译生效')
@@ -2295,7 +2421,7 @@ export function KnowledgeNativeRepo({
         // 整片中间区域都可右键：左栏与右栏的菜单由各自的行处理。
         const target = event.target
         if (!(target instanceof HTMLElement)) return
-        if (target.closest('.dsh-knowledge-repo-files, .dsh-knowledge-repo-session, .dsh-knowledge-repo-menu, .dsh-knowledge-repo-dialog') !== null) return
+        if (target.closest('.dsh-kn-home, .dsh-knowledge-repo-files, .dsh-knowledge-repo-session, .dsh-knowledge-repo-menu, .dsh-knowledge-repo-dialog') !== null) return
         // 选中文字时保留原生菜单（复制/查找）；未选中才给出抓取菜单。
         const selected = globalThis.getSelection?.()?.toString().trim() ?? ''
         if (selected.length > 0) return
@@ -2309,7 +2435,8 @@ export function KnowledgeNativeRepo({
             docs={homeDocs}
             bases={bases}
             connectors={homeConnectors}
-            showTeamBase={teamSyncEnabled}
+            teamSyncEnabled={teamSyncEnabled}
+            connectorsEnabled={rulesForm?.enableExternalConnectors === true}
             showCiriBase={ciriBridgeEnabled}
             showAiBase={rulesForm?.showAiKnowledgeBase === true}
             {...(storageStats ? { storageStats } : {})}
@@ -2320,15 +2447,21 @@ export function KnowledgeNativeRepo({
             onSelectNav={setHomeNav}
             onOpenDoc={doc => openDocumentTab(toSelection(doc))}
             onRowMenu={(doc, event) => openRowMenu(doc, event)}
+            onFolderMenu={(folderPath, docs, event) => setRowMenu({ kind: 'folder', folderPath, docs, x: event.clientX, y: event.clientY })}
+            onAreaMenu={event => setRowMenu({ kind: 'home', x: event.clientX, y: event.clientY })}
             onOpenWiki={() => { setWikiView(true); setConfigView(false) }}
             onOpenConfig={tab => { setConfigInitialTab(tab ?? 'general'); setConfigView(true); setWikiView(false) }}
-            onNewMarkdown={() => {
+            onNewFile={kind => {
               const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
               setCreateBaseId(targetBase?.id ?? '')
+              setNewFileKind(kind)
+              setNewFileFolder('')
               setCreating(true)
               setCreateError('')
               setNewTitle('')
             }}
+            onNewFolder={() => setNewFolderDraft({ name: '' })}
+            customFolders={customFolders}
             onUploadFiles={() => {
               const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
               if (targetBase) setCreateBaseId(targetBase.id)
@@ -2338,6 +2471,11 @@ export function KnowledgeNativeRepo({
               const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
               if (targetBase) setCreateBaseId(targetBase.id)
               void uploadFiles(files, '我的上传')
+            }}
+            onMoveDocToFolder={(doc, targetFolderPath) => { void moveDocToFolder(doc, targetFolderPath) }}
+            onBatchMoveDocs={batchMoveDocsToFolder}
+            onBatchDeleteDocs={docs => {
+              if (docs.length > 0) setDeleteConfirm({ rows: docs, step: 1, busy: false })
             }}
             onImportLink={() => {
               setClipSetupGuide(undefined)
@@ -2356,17 +2494,57 @@ export function KnowledgeNativeRepo({
             if (files.length > 0) void uploadFiles(files, '我的上传')
           }} />
           {creating && (
-            <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setCreating(false)}>
-              <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void createMarkdown() }} onMouseDown={event => event.stopPropagation()}>
-                <h4>新建 Markdown 文档</h4>
+            <div className="dsh-knowledge-repo-menu-backdrop" style={{ zIndex: 230 }} onMouseDown={() => setCreating(false)}>
+              <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void createTypedFile() }} onMouseDown={event => event.stopPropagation()}>
+                <h4>新建文件</h4>
                 <label>
-                  <span>文档标题</span>
-                  <input type="text" value={newTitle} placeholder="输入标题" autoFocus onChange={e => setNewTitle(e.target.value)} />
+                  <span>文件类型</span>
+                  <select value={newFileKind} onChange={e => setNewFileKind(e.target.value as NewFileKind)}>
+                    {NEW_FILE_KINDS.map(opt => (
+                      <option key={opt.kind} value={opt.kind}>{opt.icon} {opt.label} ({opt.ext})</option>
+                    ))}
+                  </select>
                 </label>
+                <label>
+                  <span>文件名称</span>
+                  <input type="text" value={newTitle} placeholder="输入文件名称" autoFocus onChange={e => setNewTitle(e.target.value)} />
+                </label>
+                {(newFileKind === 'md' || newFileKind === 'html' || newFileKind === 'txt') && (
+                  <label>
+                    <span>所属文件夹（可选，支持多级如 <code>项目/方案</code>）</span>
+                    <input type="text" value={newFileFolder} placeholder="留空放到根目录" onChange={e => setNewFileFolder(e.target.value)} />
+                  </label>
+                )}
                 {createError && <p className="dsh-knowledge-repo-error">{createError}</p>}
                 <footer>
                   <button type="submit" disabled={!newTitle.trim()}>创建</button>
                   <button type="button" onClick={() => setCreating(false)}>取消</button>
+                </footer>
+              </form>
+            </div>
+          )}
+          {newFolderDraft !== undefined && (
+            <div className="dsh-knowledge-repo-menu-backdrop" style={{ zIndex: 230 }} onMouseDown={() => setNewFolderDraft(undefined)}>
+              <form
+                className="dsh-knowledge-repo-dialog"
+                onMouseDown={e => e.stopPropagation()}
+                onSubmit={e => {
+                  e.preventDefault()
+                  const name = newFolderDraft.name.trim().replace(/^\/+|\/+$/gu, '')
+                  if (!name) return
+                  setCustomFolders(prev => (prev.includes(name) ? prev : [...prev, name]))
+                  setNewFolderDraft(undefined)
+                  showToast(`已新建文件夹「${name}」，可拖入文件`)
+                }}
+              >
+                <h4>新建文件夹</h4>
+                <label>
+                  <span>文件夹名称（支持多级路径如 <code>项目/周报</code>）</span>
+                  <input type="text" value={newFolderDraft.name} placeholder="输入文件夹名称" autoFocus onChange={e => setNewFolderDraft({ name: e.target.value })} />
+                </label>
+                <footer>
+                  <button type="submit" disabled={!newFolderDraft.name.trim()}>创建</button>
+                  <button type="button" onClick={() => setNewFolderDraft(undefined)}>取消</button>
                 </footer>
               </form>
             </div>
@@ -2578,6 +2756,7 @@ export function KnowledgeNativeRepo({
           {wikiView
             ? <NativeWikiSidebar
                 nodes={wikiNodes}
+                extraFolders={wikiExtraFolders}
                 selectedSlug={wikiSelectedSlug}
                 onSelectSlug={slug => setWikiSelectedSlug(slug)}
                 onBatchDelete={batchDeleteWikiPages}
@@ -2721,9 +2900,13 @@ export function KnowledgeNativeRepo({
               bases={bases}
               selectedBaseId={base?.id}
               externalSidebar
+              extraFolders={wikiExtraFolders}
               selectedSlug={wikiSelectedSlug}
               onSelectSlug={setWikiSelectedSlug}
-              onNodesLoaded={setWikiNodes}
+              onNodesLoaded={(nodes, entryFolders) => {
+                setWikiNodes(nodes)
+                if (Array.isArray(entryFolders)) setWikiEntryFolders(entryFolders)
+              }}
               reloadToken={wikiReloadToken}
               onClose={() => setWikiView(false)}
             />
@@ -2774,6 +2957,17 @@ export function KnowledgeNativeRepo({
               onBackToFiles={() => { setSelection(undefined); setSessionCollapsed(true) }}
               onSourceSession={setActiveDocSourceSessionId}
               onOpenSession={onOpenSession}
+              onRequestDelete={() => {
+                const docRow = knownDocuments.current.get(selection.id) ?? {
+                  id: selection.id,
+                  title: selection.title,
+                  knowledgeBaseId: selection.knowledgeBaseId ?? '',
+                  relPath: selection.relPath,
+                  group: '',
+                  updatedAt: '',
+                }
+                setDeleteConfirm({ rows: [docRow], step: 1, busy: false })
+              }}
               onDeleted={() => { closeDocumentTab(selection.id); setReloadToken(value => value + 1) }} />}
       </section>}
       {!filesOnlyMode && <div
@@ -2813,8 +3007,49 @@ export function KnowledgeNativeRepo({
                 <button type="button" role="menuitem" onClick={() => { void ocrRow(rowMenu.row) }}>识别文字（OCR）</button>
                 <button type="button" role="menuitem" onClick={() => { void revealRow(rowMenu.row) }}>在资源管理器中打开</button>
                 <button type="button" role="menuitem" onClick={() => openMoveDialog(rowMenu.row)}>移动到…</button>
-                <button type="button" role="menuitem" onClick={() => { void trashRow(rowMenu.row) }}>删除（移入垃圾箱）</button>
+                <button type="button" role="menuitem" onClick={() => {
+                  const row = rowMenu.row
+                  setRowMenu(undefined)
+                  setDeleteConfirm({ rows: [row], step: 1, busy: false })
+                }}>删除…</button>
+                <hr style={{ margin: '4px 0', border: 0, borderTop: '1px solid var(--knowledge-border, #e5e7eb)' }} />
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFileKind('md'); setNewFileFolder(''); setCreating(true); setCreateError(''); setNewTitle('') }}>＋ 新建文件（MD / Word / Excel / PPT / HTML）…</button>
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFolderDraft({ name: '' }) }}>📁 新建文件夹…</button>
+                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setClipSetupGuide(undefined); setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的上传')?.id ?? '', group: '网页抓取' }) }}>🔗 导入链接…</button>
               </>
+              : rowMenu.kind === 'folder'
+                ? <>
+                  <button type="button" role="menuitem" onClick={() => {
+                    const folderPath = rowMenu.folderPath
+                    setRowMenu(undefined)
+                    setNewFolderDraft({ name: `${folderPath}/` })
+                  }}>📁 在此新建子文件夹…</button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    const folderPath = rowMenu.folderPath
+                    setRowMenu(undefined)
+                    setNewFileKind('md')
+                    setNewFileFolder(folderPath)
+                    setCreating(true)
+                    setCreateError('')
+                    setNewTitle('')
+                  }}>＋ 在此新建文件（MD / Word / Excel / PPT / HTML）…</button>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
+                  <hr style={{ margin: '4px 0', border: 0, borderTop: '1px solid var(--knowledge-border, #e5e7eb)' }} />
+                  <button type="button" role="menuitem" style={{ color: '#dc2626' }} onClick={() => {
+                    const { folderPath, docs } = rowMenu
+                    setRowMenu(undefined)
+                    setDeleteConfirm({ rows: docs, folderPath, step: 1, busy: false })
+                  }}>🗑 删除文件夹…</button>
+                </>
+              : rowMenu.kind === 'home'
+                ? <>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFileKind('md'); setNewFileFolder(''); setCreating(true); setCreateError(''); setNewTitle('') }}>＋ 新建文件（MD / Word / Excel / PPT / HTML）…</button>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFolderDraft({ name: '' }) }}>📁 新建文件夹…</button>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setClipSetupGuide(undefined); setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的上传')?.id ?? '', group: '网页抓取' }) }}>🔗 导入链接…</button>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setFolderForm(true); setFolderError(''); setFolderNotice('') }}>📂 导入本地文件夹…</button>
+                </>
               : rowMenu.kind === 'document'
                 ? <>
                   <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); saveCurrentDocument() }}>保存（Ctrl+S）</button>
@@ -2824,14 +3059,18 @@ export function KnowledgeNativeRepo({
                   }}>重命名文档…</button>
                   <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => { void revealSelection() }}>在资源管理器中打开</button>
                   <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => { void copyTitle() }}>复制标题</button>
+                  <hr style={{ margin: '4px 0', border: 0, borderTop: '1px solid var(--knowledge-border, #e5e7eb)' }} />
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
                   <button type="button" role="menuitem" onClick={() => {
                     setRowMenu(undefined)
+                    setClipSetupGuide(undefined)
                     setClipDraft({ url: '', mode: 'append', baseId: '', group: '网页抓取' })
                   }}>抓取网页并追加到当前文档…</button>
                   <button type="button" role="menuitem" onClick={() => {
                     setRowMenu(undefined)
+                    setClipSetupGuide(undefined)
                     setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的上传')?.id ?? '', group: '网页抓取' })
-                  }}>抓取网页为新文件…</button>
+                  }}>🔗 导入链接为新文件…</button>
                 </>
                 : <>
                 <button type="button" role="menuitem" onClick={() => {
@@ -2872,6 +3111,63 @@ export function KnowledgeNativeRepo({
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'recent' ? 'all' : 'recent') }}>{navScope === 'recent' ? '返回全部资料库' : '查看最近更新'}</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setWikiView(false); setConfigView(false); setNavScope(current => current === 'artifacts' ? 'all' : 'artifacts') }}>{navScope === 'artifacts' ? '返回全部资料库' : '查看本地产物'}</button>
               </>}
+          </div>
+        </div>
+      )}
+      {deleteConfirm !== undefined && (
+        <div className="dsh-knowledge-repo-menu-backdrop" style={{ zIndex: 240 }} onMouseDown={() => { if (!deleteConfirm.busy) setDeleteConfirm(undefined) }}>
+          <div className="dsh-knowledge-repo-dialog" role="alertdialog" aria-modal="true" onMouseDown={e => e.stopPropagation()}>
+            <h4>{deleteConfirm.step === 1 ? '删除确认（第 1/2 步）' : '二次确认删除（第 2/2 步）'}</h4>
+            <p style={{ margin: '6px 0 12px', fontSize: 13, color: deleteConfirm.step === 2 ? '#dc2626' : 'var(--knowledge-text-secondary, #475569)' }}>
+              {deleteConfirm.folderPath !== undefined
+                ? (deleteConfirm.rows.length === 0
+                  ? (deleteConfirm.step === 1
+                    ? `确定要删除空文件夹「${deleteConfirm.folderPath}」吗？`
+                    : `请再次确认：确定删除空文件夹「${deleteConfirm.folderPath}」？`)
+                  : (deleteConfirm.step === 1
+                    ? `确定要删除文件夹「${deleteConfirm.folderPath}」及其中的 ${deleteConfirm.rows.length} 个文件吗？`
+                    : `请再次确认：删除文件夹「${deleteConfirm.folderPath}」及其中的 ${deleteConfirm.rows.length} 个文件后将从资料库移除且不可直接撤销，确定继续？`))
+                : deleteConfirm.rows.length === 1
+                  ? (deleteConfirm.step === 1
+                    ? `确定要删除文件「${deleteConfirm.rows[0]!.title}」吗？`
+                    : `请再次确认：删除「${deleteConfirm.rows[0]!.title}」后将从资料库移除且不可直接撤销，确定继续？`)
+                  : (deleteConfirm.step === 1
+                    ? `确定要批量删除已选的 ${deleteConfirm.rows.length} 个文件吗？`
+                    : `请再次确认：批量删除这 ${deleteConfirm.rows.length} 个文件后将从资料库移除且不可直接撤销，确定继续？`)}
+            </p>
+            <footer>
+              {deleteConfirm.step === 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirm(prev => (prev ? { ...prev, step: 2 } : undefined))}
+                >继续删除</button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={deleteConfirm.busy}
+                  style={{ background: '#dc2626', color: '#fff', borderColor: '#dc2626' }}
+                  onClick={async () => {
+                    const targets = deleteConfirm.rows
+                    const deletingFolder = deleteConfirm.folderPath
+                    setDeleteConfirm(prev => (prev ? { ...prev, busy: true } : undefined))
+                    try {
+                      for (const targetRow of targets) {
+                        await trashRow(targetRow)
+                        closeDocumentTab(targetRow.id)
+                      }
+                      if (deletingFolder !== undefined) {
+                        setCustomFolders(prev => prev.filter(f => f !== deletingFolder && !f.startsWith(`${deletingFolder}/`)))
+                        showToast(targets.length > 0 ? `已删除文件夹「${deletingFolder}」及 ${targets.length} 个文件` : `已删除文件夹「${deletingFolder}」`)
+                      }
+                      setDeleteConfirm(undefined)
+                    } catch {
+                      setDeleteConfirm(undefined)
+                    }
+                  }}
+                >{deleteConfirm.busy ? '删除中…' : deleteConfirm.folderPath !== undefined ? '确认彻底删除文件夹' : deleteConfirm.rows.length > 1 ? `确认彻底删除 (${deleteConfirm.rows.length})` : '确认彻底删除'}</button>
+              )}
+              <button type="button" disabled={deleteConfirm.busy} onClick={() => setDeleteConfirm(undefined)}>取消</button>
+            </footer>
           </div>
         </div>
       )}
@@ -3071,6 +3367,7 @@ interface NativeDocumentPaneProps {
   onBackToFiles?: () => void
   onSourceSession?: (sessionId: string | undefined) => void
   onOpenSession?: ((sessionId: string) => void) | undefined
+  onRequestDelete?: () => void
   onDeleted?: () => void
 }
 
@@ -3110,11 +3407,11 @@ interface RepoConfigPageProps {
   onDreamRun: (day: string, all?: boolean) => void
   dreamDay: string
   onDreamDayChange: (day: string) => void
-  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean } | undefined
+  rules: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean; enableExternalConnectors: boolean } | undefined
   availableWikiModels: ReadonlyArray<{ provider: string; model: string }>
   rulesBusy: boolean
   rulesNotice: string
-  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean }) => void
+  onRulesChange: (next: { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider: string; wikiModel: string; wikiConcurrency: number; autoBuildWiki: boolean; featureRoutes: Record<string, { provider: string; model: string }>; forgetting: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave: boolean; showAiKnowledgeBase: boolean; archiveFinalOnly: boolean; onboardingCompleted: boolean; enableExternalConnectors: boolean }) => void
   onRulesSave: () => void
   promptPreview: string
   ruleProposals: Array<{ id: string; rules: string; wikiSchema: string; reason: string; createdAt: number }>
@@ -3922,7 +4219,7 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
     { id: 'models', label: '模型与 Wiki' },
     { id: 'ocr', label: '本地 OCR' },
     { id: 'dream', label: '每日整理' },
-    { id: 'connectors', label: '外部连接器' },
+    ...(rules?.enableExternalConnectors === true ? [{ id: 'connectors' as const, label: '外部连接器' }] : []),
     { id: 'team', label: '团队同步' },
     { id: 'ciri', label: 'Ciri 桥接' },
   ]
@@ -4019,6 +4316,18 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
                     <div>
                       <b>只归档本轮最终成品（默认开启）</b>
                       <small>开启后只保存本轮 present 交付的成品、网页剪藏等最终产物，不保存写文件/编辑/脚本产生的中间文件；用户上传的附件仍会归档。关闭后恢复为按本轮触达的文件归档。</small>
+                    </div>
+                  </label>
+                  <label className="dsh-kn-cfg-switch-item">
+                    <input
+                      type="checkbox"
+                      checked={rules?.enableExternalConnectors ?? false}
+                      disabled={rulesBusy || rules === undefined}
+                      onChange={event => rules !== undefined && onRulesChange({ ...rules, enableExternalConnectors: event.target.checked })}
+                    />
+                    <div>
+                      <b>启用外部文档连接器（实验性，默认关闭）</b>
+                      <small>开启后才显示腾讯文档 / 飞书 / Notion / 金山文档连接器配置与侧栏入口。</small>
                     </div>
                   </label>
                 </div>
@@ -4295,7 +4604,7 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
   )
 }
 
-function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, sourceSessionId, sessionOpen, onToggleSidebar, onToggleSession, onBackToFiles, onSourceSession, onOpenSession, onDeleted }: NativeDocumentPaneProps) {
+function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, sourceSessionId, sessionOpen, onToggleSidebar, onToggleSession, onBackToFiles, onSourceSession, onOpenSession, onRequestDelete, onDeleted }: NativeDocumentPaneProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   const [meta, setMeta] = useState<DocumentTextState>()
@@ -4784,11 +5093,11 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         type="button"
         className={`dsh-knowledge-repo-delete${confirmDelete ? ' is-armed' : ''}`}
         disabled={deleting || apiBase === undefined}
-        title={confirmDelete ? '再次点击确认删除' : '删除这个文件'}
-        onClick={() => { void remove() }}
+        title="删除这个文件（需两次确认）"
+        onClick={() => { if (onRequestDelete) onRequestDelete(); else void remove() }}
         onBlur={() => setConfirmDelete(false)}
         style={{ marginLeft: 'auto' }}
-      >{deleting ? '删除中…' : confirmDelete ? '确认删除' : '删除'}</button>
+      >{deleting ? '删除中…' : '删除'}</button>
       {sourceSessionId && onOpenSession !== undefined && (
         <button
           type="button"

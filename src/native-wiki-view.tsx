@@ -47,11 +47,11 @@ interface FolderTreeNode {
   pages: WikiGraphNodeItem[]
 }
 
-function buildFolderTree(nodes: readonly WikiGraphNodeItem[]): FolderTreeNode {
+function buildFolderTree(nodes: readonly WikiGraphNodeItem[], extraFolders?: readonly string[]): FolderTreeNode {
   const root: FolderTreeNode = { name: '', path: '', children: new Map(), pages: [] }
-  for (const node of nodes) {
-    const rawPath = (node.folderPath || `${node.kbName}/${normalizePageType(node)}`).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-    const parts = rawPath.split('/').filter(Boolean)
+  const ensureDir = (rawPath: string): FolderTreeNode => {
+    const cleaned = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    const parts = cleaned.split('/').filter(Boolean)
     let curr = root
     let acc = ''
     for (const part of parts) {
@@ -63,15 +63,30 @@ function buildFolderTree(nodes: readonly WikiGraphNodeItem[]): FolderTreeNode {
       }
       curr = next
     }
-    curr.pages.push(node)
+    return curr
+  }
+  for (const folder of extraFolders ?? []) {
+    if (folder.trim()) ensureDir(folder)
+  }
+  for (const node of nodes) {
+    const rawPath = node.folderPath || `${node.kbName}/${normalizePageType(node)}`
+    const target = ensureDir(rawPath)
+    target.pages.push(node)
   }
   return root
+}
+
+function countFolderPages(dir: FolderTreeNode): number {
+  let count = dir.pages.length
+  for (const child of dir.children.values()) count += countFolderPages(child)
+  return count
 }
 
 interface WikiGraphData {
   nodes: WikiGraphNodeItem[]
   edges: Array<{ source: string; target: string; kind: string; weight?: number }>
   orphans: string[]
+  entryFolders?: string[]
   communities?: Array<{ id: number; nodeCount: number; cohesion: number; topNodes: string[]; nodeIds: string[] }>
   surprisingConnections?: Array<{ source?: { slug?: string; label?: string }; target?: { slug?: string; label?: string }; reasons?: string[] }>
   knowledgeGaps?: Array<{ type: string; title: string; suggestion: string; nodeIds: string[] }>
@@ -107,18 +122,20 @@ export interface NativeWikiViewProps {
   externalSidebar?: boolean
   selectedSlug?: string | undefined
   onSelectSlug?: (slug: string) => void
-  onNodesLoaded?: (nodes: WikiGraphNodeItem[]) => void
+  onNodesLoaded?: (nodes: WikiGraphNodeItem[], entryFolders?: string[]) => void
+  extraFolders?: readonly string[]
   reloadToken?: number | undefined
 }
 
 export function NativeWikiSidebar(props: {
   nodes: readonly WikiGraphNodeItem[]
+  extraFolders?: readonly string[]
   selectedSlug?: string | undefined
   onSelectSlug: (slug: string) => void
   onBatchDelete?: (slugs: string[]) => Promise<void>
 }): ReactElement {
   const [search, setSearch] = useState('')
-  const [treeMode, setTreeMode] = useState<'type' | 'folder'>('type')
+  const [treeMode, setTreeMode] = useState<'type' | 'folder'>('folder')
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
   const [collapsedTypes, setCollapsedTypes] = useState<Set<string>>(new Set())
   const [selectMode, setSelectMode] = useState(false)
@@ -213,15 +230,19 @@ export function NativeWikiSidebar(props: {
           >{deleting ? '删除中…' : '删除'}</button>
         </div>
       )}
-      {filteredNodes.length === 0 ? (
+      {filteredNodes.length === 0 && (treeMode !== 'folder' || (props.extraFolders?.length ?? 0) === 0 || search.trim().length > 0) ? (
         <div style={{ fontSize: 12, opacity: 0.65, lineHeight: 1.6, padding: '4px 2px' }}>
           {props.nodes.length === 0 ? '暂无 Wiki 页，点击右侧「+ 编译 Wiki 入队」即可生成。' : '没有匹配的 Wiki 页面。'}
         </div>
       ) : treeMode === 'folder' ? (() => {
-        const root = buildFolderTree(filteredNodes)
+        const visibleFolders = search.trim()
+          ? (props.extraFolders ?? []).filter(f => f.toLowerCase().includes(search.trim().toLowerCase()))
+          : props.extraFolders
+        const root = buildFolderTree(filteredNodes, visibleFolders)
         const renderDir = (dir: FolderTreeNode, depth: number): ReactElement => {
           const isCollapsed = collapsedDirs.has(dir.path)
-          const childDirs = [...dir.children.values()].sort((a, b) => a.name.localeCompare(b.name))
+          const childDirs = [...dir.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+          const totalInDir = countFolderPages(dir)
           return (
             <div key={dir.path || 'root'} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               {dir.path && (
@@ -235,11 +256,12 @@ export function NativeWikiSidebar(props: {
                   })}
                   style={{
                     textAlign: 'left', padding: '3px 4px', paddingLeft: depth * 12 + 4, border: 0, background: 'transparent',
-                    cursor: 'pointer', fontSize: 11.5, fontWeight: 700, opacity: 0.8, display: 'flex', alignItems: 'center', gap: 4,
+                    cursor: 'pointer', fontSize: 11.5, fontWeight: 700, opacity: totalInDir > 0 ? 0.85 : 0.6, display: 'flex', alignItems: 'center', gap: 4,
                   }}
                 >
                   <span>{isCollapsed ? '▸' : '▾'}</span>
-                  <span>📁 {dir.name}</span>
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>📁 {dir.name}</span>
+                  <span style={{ fontSize: 10.5, fontWeight: 500, opacity: 0.65 }}>{totalInDir}</span>
                 </button>
               )}
               {!isCollapsed && (
@@ -612,7 +634,7 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
   const [availableModels, setAvailableModels] = useState<Array<{ provider: string; model: string }>>([])
   const [featureRoutes, setFeatureRoutes] = useState<Record<string, { provider: string; model: string }>>({})
   const [savingRoute, setSavingRoute] = useState(false)
-  const [treeMode, setTreeMode] = useState<'folder' | 'type'>('type')
+  const [treeMode, setTreeMode] = useState<'folder' | 'type'>('folder')
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
   const [collapsedTypes, setCollapsedTypes] = useState<Set<string>>(new Set())
   const [graphHideOrphans, setGraphHideOrphans] = useState(true)
@@ -634,7 +656,7 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
     setLoading(true)
     try {
       const [g, q, ov, m, avail, rulesResp] = await Promise.all([
-        wikiFetchJson<WikiGraphData>(props.apiBase, 'trinity/obsidian-wiki').catch(() => ({ nodes: [], edges: [], orphans: [] })),
+        wikiFetchJson<WikiGraphData>(props.apiBase, 'trinity/obsidian-wiki').catch((): WikiGraphData => ({ nodes: [], edges: [], orphans: [], entryFolders: [] })),
         wikiFetchJson<WikiQueueState>(props.apiBase, 'wiki/queue').catch(() => ({ stats: { pending: 0, running: 0, done: 0, failed: 0, cancelled: 0, paused: false }, items: [] })),
         wikiFetchJson<{ ok: boolean; status: string }>(props.apiBase, 'wiki/openviking/health').catch(() => ({ ok: false, status: 'disabled' })),
         wikiFetchJson<{ features?: Array<{ feature: string; provider?: string; model?: string; reason: string }> }>(props.apiBase, 'wiki/models').catch(() => ({ features: [] })),
@@ -642,7 +664,7 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
         wikiFetchJson<{ featureRoutes?: Record<string, { provider: string; model: string }> }>(props.apiBase, 'rules-settings').catch(() => ({ featureRoutes: {} })),
       ])
       setGraph(g)
-      props.onNodesLoaded?.(g.nodes)
+      props.onNodesLoaded?.(g.nodes, g.entryFolders)
       setQueue(q)
       setOvHealth(ov)
       setModels(m.features ?? [])
@@ -967,15 +989,17 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
           </div>
           {loading && graph.nodes.length === 0 ? (
             <div style={{ fontSize: 12, opacity: 0.6 }}>正在加载 Wiki…</div>
-          ) : filteredNodes.length === 0 ? (
+          ) : filteredNodes.length === 0 && (treeMode !== 'folder' || ((props.extraFolders?.length ?? 0) + (graph.entryFolders?.length ?? 0)) === 0 || search.trim().length > 0) ? (
             <div style={{ fontSize: 12, opacity: 0.65, lineHeight: 1.6 }}>
               当前还没有编译出的 Wiki 页。点击右上角「+ 编译 Wiki 入队」即可自动抽取实体、概念与关系图。
             </div>
           ) : treeMode === 'folder' ? (() => {
-            const root = buildFolderTree(filteredNodes)
+            const mergedExtraFolders = [...new Set([...(graph.entryFolders ?? []), ...(props.extraFolders ?? [])])]
+            const root = buildFolderTree(filteredNodes, search.trim() ? undefined : mergedExtraFolders)
             const renderDir = (dir: FolderTreeNode, depth: number): ReactElement => {
               const isCollapsed = collapsedDirs.has(dir.path)
-              const childDirs = [...dir.children.values()].sort((a, b) => a.name.localeCompare(b.name))
+              const childDirs = [...dir.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+              const totalInDir = countFolderPages(dir)
               return (
                 <div key={dir.path || 'root'} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   {dir.path && (
@@ -989,11 +1013,12 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
                       })}
                       style={{
                         textAlign: 'left', padding: '3px 4px', paddingLeft: depth * 12 + 4, border: 0, background: 'transparent',
-                        cursor: 'pointer', fontSize: 11.5, fontWeight: 700, opacity: 0.8, display: 'flex', alignItems: 'center', gap: 4,
+                        cursor: 'pointer', fontSize: 11.5, fontWeight: 700, opacity: totalInDir > 0 ? 0.85 : 0.6, display: 'flex', alignItems: 'center', gap: 4,
                       }}
                     >
                       <span>{isCollapsed ? '▸' : '▾'}</span>
-                      <span>📁 {dir.name}</span>
+                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>📁 {dir.name}</span>
+                      <span style={{ fontSize: 10.5, fontWeight: 500, opacity: 0.65 }}>{totalInDir}</span>
                     </button>
                   )}
                   {!isCollapsed && (

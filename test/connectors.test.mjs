@@ -13,22 +13,22 @@ import {
 test('matchExternalDocUrl: 准确按域名路由 4 大外部文档平台', () => {
   const qq = matchExternalDocUrl('https://docs.qq.com/doc/DQW1234567890')
   assert.equal(qq?.provider, 'tencent-docs')
-  assert.equal(qq?.targetGroup, '外部文档/腾讯文档')
+  assert.equal(qq?.targetGroup, '腾讯文档')
   assert.equal(qq?.remoteId, 'DQW1234567890')
 
   const feishu = matchExternalDocUrl('https://demo.feishu.cn/docx/doxcnABCDEF1234')
   assert.equal(feishu?.provider, 'feishu')
-  assert.equal(feishu?.targetGroup, '外部文档/飞书文档')
+  assert.equal(feishu?.targetGroup, '飞书文档')
   assert.equal(feishu?.remoteId, 'doxcnABCDEF1234')
 
   const notion = matchExternalDocUrl('https://www.notion.so/team/Roadmap-0123456789abcdef0123456789abcdef')
   assert.equal(notion?.provider, 'notion')
-  assert.equal(notion?.targetGroup, '外部文档/Notion')
+  assert.equal(notion?.targetGroup, 'Notion')
   assert.equal(notion?.remoteId, '0123456789abcdef0123456789abcdef')
 
   const wps = matchExternalDocUrl('https://www.kdocs.cn/l/ch123456789')
   assert.equal(wps?.provider, 'wps')
-  assert.equal(wps?.targetGroup, '外部文档/金山文档')
+  assert.equal(wps?.targetGroup, '金山文档')
   assert.equal(wps?.remoteId, 'ch123456789')
 
   assert.equal(matchExternalDocUrl('https://example.com/blog/post'), undefined)
@@ -87,7 +87,7 @@ test('ExternalDocConnectorManager: MCP/CLI 导入、保留远端元数据、去�
     const notionUrl = 'https://www.notion.so/team/Roadmap-0123456789abcdef0123456789abcdef'
     const first = await manager.importFromUrl(notionUrl)
     assert.equal(first.action, 'created')
-    assert.equal(first.group, '外部文档/Notion')
+    assert.equal(first.group, 'Notion')
     assert.equal(first.remoteSource.remoteUrl, notionUrl)
     assert.equal(first.remoteSource.remoteId, '0123456789abcdef0123456789abcdef')
     assert.equal(first.remoteSource.remoteUpdatedAt, '2026-12-18T08:00:00Z')
@@ -104,7 +104,7 @@ test('ExternalDocConnectorManager: MCP/CLI 导入、保留远端元数据、去�
     // 4) 飞书链接走 lark-cli 导入
     const feishuRes = await manager.importFromUrl('https://demo.feishu.cn/docx/doxcnXYZ999')
     assert.equal(feishuRes.action, 'created')
-    assert.equal(feishuRes.group, '外部文档/飞书文档')
+    assert.equal(feishuRes.group, '飞书文档')
     assert.equal(feishuRes.title, '飞书架构设计')
 
     // 5) 未安装的腾讯文档抛出 ExternalConnectorNotReadyError 并带引导信息

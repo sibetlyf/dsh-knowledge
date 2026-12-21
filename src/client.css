@@ -3033,3 +3033,92 @@ body[data-ds-dark-theme] .dsh-kn-ai-chat-pill {
   background: var(--knowledge-hover, rgba(15, 23, 42, 0.08));
   color: var(--knowledge-text, #111827);
 }
+
+/* 行内拖拽调整文件夹与团队资料未配置空态 */
+.dsh-kn-home-row.is-dragging {
+  opacity: 0.45;
+}
+.dsh-kn-home-row.is-folder.is-drop-target td {
+  background: rgba(37, 99, 235, 0.12) !important;
+  outline: 1.5px solid var(--knowledge-accent, #2563eb);
+  outline-offset: -1px;
+}
+.dsh-kn-home-root-drop {
+  margin: 0 22px 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1.5px dashed var(--knowledge-border, #94a3b8);
+  text-align: center;
+  font-size: 12px;
+  color: var(--knowledge-text-secondary, #64748b);
+}
+.dsh-kn-home-root-drop.is-over {
+  border-color: var(--knowledge-accent, #2563eb);
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--knowledge-accent, #2563eb);
+  font-weight: 500;
+}
+.dsh-kn-home-team-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 72px 16px;
+  color: var(--knowledge-text-secondary, #64748b);
+  font-size: 13.5px;
+}
+
+/* 批量多选复选框与批量操作条 */
+.dsh-kn-menu-sep {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--knowledge-border, #e5e7eb);
+}
+.dsh-kn-home-check-cell input[type="checkbox"] {
+  opacity: 0;
+  cursor: pointer;
+}
+.dsh-kn-home-table.is-selecting .dsh-kn-home-check-cell input[type="checkbox"],
+.dsh-kn-home-row:hover .dsh-kn-home-check-cell input[type="checkbox"],
+.dsh-kn-home-check-cell input[type="checkbox"]:checked,
+.dsh-kn-home-check-cell input[type="checkbox"]:focus-visible {
+  opacity: 1;
+}
+.dsh-kn-home-row.is-selected td {
+  background: rgba(37, 99, 235, 0.06) !important;
+}
+.dsh-kn-home-batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 22px 8px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: rgba(37, 99, 235, 0.06);
+  font-size: 12.5px;
+}
+.dsh-kn-home-batch-bar span {
+  margin-right: auto;
+}
+.dsh-kn-home-batch-bar button {
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--knowledge-border, #cbd5e1);
+  background: var(--knowledge-surface, #fff);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dsh-kn-home-batch-bar button.is-danger {
+  border-color: #dc2626;
+  background: #dc2626;
+  color: #fff;
+}
+.dsh-kn-home-batch-bar button.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--knowledge-text-secondary, #64748b);
+}

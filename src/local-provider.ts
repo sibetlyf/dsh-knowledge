@@ -2780,6 +2780,38 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       ? this.wikiServiceInstance().wiki.listPages(kbId, 1000)
       : this.wikiServiceInstance().wiki.listAllPages(2000)
 
+    // 读取资料库文档的最新文件夹路径，使文档归入/移动文件夹后与 Wiki 多级目录自动联动
+    const defaultGroups = new Set(['', '默认', '未分组', '会话文件', '外链文档', '会话附件'])
+    const entryFolderById = new Map<string, string>()
+    const entryFolderByTitle = new Map<string, string>()
+    const chunkToEntryId = new Map<string, string>()
+    const entryFolderSet = new Set<string>()
+    try {
+      const entryRows = (kbId
+        ? this.db.prepare('SELECT id, knowledge_base_id, title, document_group FROM knowledge_entries WHERE knowledge_base_id=? AND status=?').all(kbId, 'active')
+        : this.db.prepare('SELECT id, knowledge_base_id, title, document_group FROM knowledge_entries WHERE status=?').all('active')) as SqlRow[]
+      for (const row of entryRows) {
+        const entryId = String(row.id ?? '')
+        const entryKbId = String(row.knowledge_base_id ?? '')
+        const entryTitle = String(row.title ?? '').trim().toLowerCase()
+        const rawGroup = String(row.document_group ?? '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+        if (!rawGroup || defaultGroups.has(rawGroup)) continue
+        const entryKbName = kbNameMap.get(entryKbId) ?? entryKbId
+        const fullFolder = `${entryKbName}/${rawGroup}`
+        if (entryId) entryFolderById.set(entryId, fullFolder)
+        if (entryTitle) entryFolderByTitle.set(entryTitle, fullFolder)
+        entryFolderSet.add(fullFolder)
+      }
+      if (entryFolderById.size > 0) {
+        const chunkRows = this.db.prepare('SELECT id, entry_id FROM knowledge_chunks').all() as SqlRow[]
+        for (const row of chunkRows) {
+          const cid = String(row.id ?? '')
+          const eid = String(row.entry_id ?? '')
+          if (cid && eid && entryFolderById.has(eid)) chunkToEntryId.set(cid, eid)
+        }
+      }
+    } catch {}
+
     const slugSet = new Set(pages.map(page => page.slug))
     const titleToSlug = new Map<string, string>()
     for (const page of pages) {
@@ -2841,7 +2873,41 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const fm = extractWikiFrontmatter(page.contentMd)
       const explicitFolder = (fm.category ?? fm.folder ?? fm.path ?? '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
       const slugDir = page.slug.includes('/') ? page.slug.split('/').slice(0, -1).join('/') : ''
-      const folderPath = explicitFolder || slugDir || `${kbName}/${fm.type || 'concept'}`
+      // 优先同步源文档当前的文件夹归属（用户拖动文档到新建文件夹后，Wiki 目录即时联动）
+      let sourceEntryFolder = ''
+      for (const cite of citations as unknown[]) {
+        if (typeof cite === 'string') {
+          const eid = chunkToEntryId.get(cite) ?? cite
+          if (entryFolderById.has(eid)) {
+            sourceEntryFolder = entryFolderById.get(eid)!
+            break
+          }
+        } else if (cite && typeof cite === 'object') {
+          const rec = cite as Record<string, unknown>
+          const eid = typeof rec.entryId === 'string' ? rec.entryId : typeof rec.documentId === 'string' ? rec.documentId : ''
+          if (eid && entryFolderById.has(eid)) {
+            sourceEntryFolder = entryFolderById.get(eid)!
+            break
+          }
+        }
+      }
+      if (!sourceEntryFolder && Array.isArray(fm.sources)) {
+        for (const src of fm.sources) {
+          const key = String(src).trim()
+          if (entryFolderById.has(key)) {
+            sourceEntryFolder = entryFolderById.get(key)!
+            break
+          }
+          if (entryFolderByTitle.has(key.toLowerCase())) {
+            sourceEntryFolder = entryFolderByTitle.get(key.toLowerCase())!
+            break
+          }
+        }
+      }
+      const normalizedExplicit = explicitFolder
+        ? (explicitFolder.startsWith(`${kbName}/`) ? explicitFolder : `${kbName}/${explicitFolder}`)
+        : ''
+      const folderPath = sourceEntryFolder || normalizedExplicit || slugDir || `${kbName}/${fm.type || 'concept'}`
 
       return {
         slug: page.slug,
@@ -2898,6 +2964,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       orphans: nodes.filter(node => node.orphan).map(node => node.slug),
       unresolved,
       folders: [...foldersMap.values()].map(folder => ({ ...folder, count: folder.slugs.length })),
+      entryFolders: [...entryFolderSet].sort((a, b) => a.localeCompare(b, 'zh-CN')),
       communities: enriched.communities,
       surprisingConnections: enriched.surprisingConnections,
       knowledgeGaps: enriched.knowledgeGaps,

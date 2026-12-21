@@ -53,6 +53,8 @@ export interface RulesSettings {
   archiveFinalOnly: boolean
   /** 是否已完成首次使用配置引导 */
   onboardingCompleted: boolean
+  /** 是否启用外部文档连接器（腾讯文档/飞书/Notion/金山文档，默认 false） */
+  enableExternalConnectors: boolean
 }
 
 export interface RulesSettingsStore {
@@ -102,6 +104,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
     showAiKnowledgeBase: defaults.showAiKnowledgeBase ?? false,
     archiveFinalOnly: defaults.archiveFinalOnly ?? true,
     onboardingCompleted: defaults.onboardingCompleted ?? false,
+    enableExternalConnectors: defaults.enableExternalConnectors ?? false,
   }
   const path = databasePath === undefined || databasePath === ':memory:' ? undefined : join(dirname(databasePath), FILE)
   if (path !== undefined) {
@@ -127,6 +130,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         showAiKnowledgeBase: typeof raw.showAiKnowledgeBase === 'boolean' ? raw.showAiKnowledgeBase : current.showAiKnowledgeBase,
         archiveFinalOnly: typeof raw.archiveFinalOnly === 'boolean' ? raw.archiveFinalOnly : current.archiveFinalOnly,
         onboardingCompleted: typeof raw.onboardingCompleted === 'boolean' ? raw.onboardingCompleted : current.onboardingCompleted,
+        enableExternalConnectors: typeof raw.enableExternalConnectors === 'boolean' ? raw.enableExternalConnectors : current.enableExternalConnectors,
       }
     } catch {
       /* first run: keep the configured defaults */
@@ -168,6 +172,7 @@ export function createRulesSettingsStore(databasePath: string | undefined, defau
         showAiKnowledgeBase: typeof patch.showAiKnowledgeBase === 'boolean' ? patch.showAiKnowledgeBase : current.showAiKnowledgeBase,
         archiveFinalOnly: typeof patch.archiveFinalOnly === 'boolean' ? patch.archiveFinalOnly : current.archiveFinalOnly,
         onboardingCompleted: typeof patch.onboardingCompleted === 'boolean' ? patch.onboardingCompleted : current.onboardingCompleted,
+        enableExternalConnectors: typeof patch.enableExternalConnectors === 'boolean' ? patch.enableExternalConnectors : current.enableExternalConnectors,
       }
       if (path !== undefined) {
         try { writeFileSync(path, JSON.stringify(current, null, 2), { mode: 0o600 }) } catch { /* keep the in-memory value */ }

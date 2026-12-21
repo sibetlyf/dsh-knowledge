@@ -216,7 +216,7 @@ export function matchExternalDocUrl(rawUrl: string): MatchedExternalDoc | undefi
       providerLabel: '腾讯文档',
       remoteUrl: parsed.toString(),
       remoteId: docId,
-      targetGroup: '外部文档/腾讯文档',
+      targetGroup: '腾讯文档',
     }
   }
 
@@ -232,7 +232,7 @@ export function matchExternalDocUrl(rawUrl: string): MatchedExternalDoc | undefi
       providerLabel: '飞书文档',
       remoteUrl: parsed.toString(),
       remoteId: docId,
-      targetGroup: '外部文档/飞书文档',
+      targetGroup: '飞书文档',
     }
   }
 
@@ -246,7 +246,7 @@ export function matchExternalDocUrl(rawUrl: string): MatchedExternalDoc | undefi
       providerLabel: 'Notion',
       remoteUrl: parsed.toString(),
       remoteId,
-      targetGroup: '外部文档/Notion',
+      targetGroup: 'Notion',
     }
   }
 
@@ -261,7 +261,7 @@ export function matchExternalDocUrl(rawUrl: string): MatchedExternalDoc | undefi
       providerLabel: '金山文档',
       remoteUrl: parsed.toString(),
       remoteId: docId,
-      targetGroup: '外部文档/金山文档',
+      targetGroup: '金山文档',
     }
   }
 

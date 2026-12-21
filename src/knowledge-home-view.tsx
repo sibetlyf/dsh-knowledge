@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { NEW_FILE_KINDS, type NewFileKind } from './new-file-templates.js'
 
 export interface HomeDocItem {
   id: string
@@ -45,7 +46,8 @@ export interface KnowledgeHomeViewProps {
   docs: readonly HomeDocItem[]
   bases: readonly HomeBaseItem[]
   connectors: readonly HomeConnectorItem[]
-  showTeamBase?: boolean
+  teamSyncEnabled?: boolean
+  connectorsEnabled?: boolean
   showCiriBase?: boolean
   showAiBase?: boolean
   storageStats?: { totalBytes: number; totalDocs: number }
@@ -56,11 +58,18 @@ export interface KnowledgeHomeViewProps {
   onSelectNav: (nav: HomeNavKey) => void
   onOpenDoc: (doc: HomeDocItem) => void
   onRowMenu: (doc: HomeDocItem, event: React.MouseEvent) => void
+  onFolderMenu: (folderPath: string, docs: HomeDocItem[], event: React.MouseEvent) => void
+  onAreaMenu: (event: React.MouseEvent) => void
   onOpenWiki: () => void
-  onOpenConfig: (tab?: 'general' | 'connectors') => void
-  onNewMarkdown: () => void
+  onOpenConfig: (tab?: 'general' | 'connectors' | 'team') => void
+  onNewFile: (kind: NewFileKind) => void
+  onNewFolder: () => void
+  customFolders: readonly string[]
   onUploadFiles: () => void
   onDropFiles: (files: File[]) => void
+  onMoveDocToFolder: (doc: HomeDocItem, targetFolderPath: string) => void
+  onBatchMoveDocs: (docs: HomeDocItem[], targetFolderPath: string) => Promise<void>
+  onBatchDeleteDocs: (docs: HomeDocItem[]) => void
   onImportLink: () => void
   onImportFolder: () => void
 }
@@ -78,6 +87,9 @@ interface FolderTreeNode {
 type FlatTreeRow =
   | { kind: 'folder'; node: FolderTreeNode; depth: number; expanded: boolean }
   | { kind: 'file'; doc: HomeDocItem; depth: number }
+
+const DOC_DRAG_MIME = 'application/x-dsh-doc-id'
+const REDUNDANT_PREFIXES = new Set(['上传文件', '会话产出', '外部文档', '外链文档', '文档', '制品', '默认', '未分组'])
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
@@ -122,18 +134,32 @@ function ownerOrSourceLabel(doc: HomeDocItem): string {
   return '个人'
 }
 
-function splitFolderSegments(group: string): string[] {
-  return group
+/** 保留多级文件夹结构，同时仅剥离最外层冗余包装词（上传文件/会话产出等）。 */
+function collectFolderDocs(node: FolderTreeNode): HomeDocItem[] {
+  const result: HomeDocItem[] = [...node.files]
+  for (const child of node.children.values()) {
+    result.push(...collectFolderDocs(child))
+  }
+  return result
+}
+
+function splitFolderPath(group: string): string[] {
+  const segs = group
     .split(/\s*(?:\/|·)\s*/u)
     .map(s => s.trim())
     .filter(Boolean)
+  while (segs.length > 0 && REDUNDANT_PREFIXES.has(segs[0]!)) {
+    segs.shift()
+  }
+  return segs
 }
 
 export function KnowledgeHomeView({
   docs,
   bases,
   connectors,
-  showTeamBase = false,
+  teamSyncEnabled = false,
+  connectorsEnabled = false,
   showCiriBase = false,
   showAiBase = false,
   storageStats,
@@ -144,11 +170,18 @@ export function KnowledgeHomeView({
   onSelectNav,
   onOpenDoc,
   onRowMenu,
+  onFolderMenu,
+  onAreaMenu,
   onOpenWiki,
   onOpenConfig,
-  onNewMarkdown,
+  onNewFile,
+  onNewFolder,
+  customFolders,
   onUploadFiles,
   onDropFiles,
+  onMoveDocToFolder,
+  onBatchMoveDocs,
+  onBatchDeleteDocs,
   onImportLink,
   onImportFolder,
 }: KnowledgeHomeViewProps) {
@@ -157,12 +190,19 @@ export function KnowledgeHomeView({
   const [sortBy, setSortBy] = useState<'updated' | 'title'>('updated')
   const [newMenuOpen, setNewMenuOpen] = useState(false)
   const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(() => new Set())
-  const [dragOver, setDragOver] = useState(false)
-  const [areaMenu, setAreaMenu] = useState<{ x: number; y: number }>()
+  const [dragOverFiles, setDragOverFiles] = useState(false)
+  const [draggingDocId, setDraggingDocId] = useState<string>()
+  const [dropTargetFolder, setDropTargetFolder] = useState<string>()
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [lastCheckedId, setLastCheckedId] = useState<string>()
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false)
+  const [batchMoveFolder, setBatchMoveFolder] = useState('')
+  const [batchBusy, setBatchBusy] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setExpandedFolders(new Set())
+    setSelectedIds(new Set())
   }, [activeNav])
 
   useEffect(() => {
@@ -174,11 +214,10 @@ export function KnowledgeHomeView({
     return () => document.removeEventListener('mousedown', onDown)
   }, [newMenuOpen])
 
-  // 默认只展示「来自任务」+「我的资料」两个核心库；其余扩展库仅在配置里明确勾选开启后才展示
-  const hasTeamBase = showTeamBase && bases.some(b => b.name === '团队资料')
   const hasCiriBase = showCiriBase && bases.some(b => b.name === 'Ciri 知识库' || b.name === 'Ciri 大脑')
   const hasAiBase = showAiBase && bases.some(b => b.name === 'AI 知识库' || b.name === 'AI 知识库（AI 写入）' || b.name === '默认知识库')
-  const readyConnectors = connectors.filter(c => c.status === 'ready')
+  const readyConnectors = connectorsEnabled ? connectors.filter(c => c.status === 'ready') : []
+  const docsById = useMemo(() => new Map(docs.map(d => [d.id, d])), [docs])
 
   const viewTitle = useMemo(() => {
     if (activeNav === 'recent') return '最近'
@@ -200,7 +239,7 @@ export function KnowledgeHomeView({
       if (activeNav === 'tasks') {
         if (doc.baseName !== '会话文件' && !doc.sourceSessionId) return false
       } else if (activeNav === 'mine') {
-        if (doc.baseName !== '我的上传' && doc.baseName !== '我的资料' && doc.baseName !== '我的收藏' && doc.baseName !== '网页抓取') return false
+        if (doc.baseName !== '我的上传' && doc.baseName !== '我的资料' && doc.baseName !== '我的收藏' && doc.baseName !== '网页抓取' && doc.baseName !== '会话文件') return false
       } else if (activeNav === 'team') {
         if (doc.baseName !== '团队资料') return false
       } else if (activeNav === 'ciri') {
@@ -211,7 +250,6 @@ export function KnowledgeHomeView({
         const pid = activeNav.slice('connector:'.length)
         if (doc.remoteProvider !== pid) return false
       } else if (activeNav === 'recent') {
-        if (!showTeamBase && doc.baseName === '团队资料') return false
         if (!showCiriBase && (doc.baseName === 'Ciri 知识库' || doc.baseName === 'Ciri 大脑')) return false
         if (!showAiBase && (doc.baseName === 'AI 知识库' || doc.baseName === 'AI 知识库（AI 写入）' || doc.baseName === '默认知识库')) return false
       }
@@ -221,9 +259,8 @@ export function KnowledgeHomeView({
       }
       return true
     })
-  }, [activeNav, docs, search, showAiBase, showCiriBase, showTeamBase])
+  }, [activeNav, docs, search, showAiBase, showCiriBase])
 
-  // 最近视图或搜索态平铺展示；其余视图按树形行内展开（点击文件夹直接原地展开/折叠）
   const flatMode = activeNav === 'recent' || search.trim().length > 0
 
   const rows = useMemo((): FlatTreeRow[] => {
@@ -236,8 +273,22 @@ export function KnowledgeHomeView({
     }
 
     const root: FolderTreeNode = { path: '', name: '', children: new Map(), files: [], totalCount: 0, totalBytes: 0, updatedAt: '' }
+    for (const folderPath of customFolders) {
+      const segs = splitFolderPath(folderPath)
+      let cur = root
+      let acc = ''
+      for (const seg of segs) {
+        acc = acc ? `${acc}/${seg}` : seg
+        let child = cur.children.get(seg)
+        if (!child) {
+          child = { path: acc, name: seg, children: new Map(), files: [], totalCount: 0, totalBytes: 0, updatedAt: '' }
+          cur.children.set(seg, child)
+        }
+        cur = child
+      }
+    }
     for (const doc of scopedDocs) {
-      const segs = splitFolderSegments(doc.group)
+      const segs = splitFolderPath(doc.group)
       const docBytes = typeof doc.sizeBytes === 'number' && Number.isFinite(doc.sizeBytes) ? doc.sizeBytes : 0
       let cur = root
       let acc = ''
@@ -272,7 +323,45 @@ export function KnowledgeHomeView({
     }
     walk(root, 0)
     return out
-  }, [expandedFolders, flatMode, scopedDocs, sortBy])
+  }, [customFolders, expandedFolders, flatMode, scopedDocs, sortBy])
+
+  const visibleFileRows = useMemo(
+    () => rows.filter((r): r is Extract<FlatTreeRow, { kind: 'file' }> => r.kind === 'file').map(r => r.doc),
+    [rows],
+  )
+  const selectedDocs = useMemo(
+    () => visibleFileRows.filter(d => selectedIds.has(d.id)),
+    [selectedIds, visibleFileRows],
+  )
+  const allVisibleSelected = visibleFileRows.length > 0 && visibleFileRows.every(d => selectedIds.has(d.id))
+
+  const toggleSelectDoc = (docId: string, shiftKey: boolean) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (shiftKey && lastCheckedId) {
+        const ids = visibleFileRows.map(d => d.id)
+        const a = ids.indexOf(lastCheckedId)
+        const b = ids.indexOf(docId)
+        if (a >= 0 && b >= 0) {
+          const [start, end] = a < b ? [a, b] : [b, a]
+          for (let i = start; i <= end; i++) next.add(ids[i]!)
+          return next
+        }
+      }
+      if (next.has(docId)) next.delete(docId)
+      else next.add(docId)
+      return next
+    })
+    setLastCheckedId(docId)
+  }
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set())
+    } else {
+      setSelectedIds(new Set(visibleFileRows.map(d => d.id)))
+    }
+  }
 
   const toggleFolder = (path: string) => {
     setExpandedFolders(prev => {
@@ -283,21 +372,38 @@ export function KnowledgeHomeView({
     })
   }
 
+  const handleDropToFolder = (e: React.DragEvent, targetFolderPath: string) => {
+    const docId = e.dataTransfer.getData(DOC_DRAG_MIME) || draggingDocId
+    if (!docId) return
+    e.preventDefault()
+    e.stopPropagation()
+    setDraggingDocId(undefined)
+    setDropTargetFolder(undefined)
+    const doc = docsById.get(docId)
+    if (doc) onMoveDocToFolder(doc, targetFolderPath)
+  }
+
   return (
     <div
-      className={`dsh-kn-home${dragOver ? ' is-drag-over' : ''}`}
+      className={`dsh-kn-home${dragOverFiles ? ' is-drag-over' : ''}`}
       onDragOver={e => {
+        if (draggingDocId) return
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault()
-          setDragOver(true)
+          setDragOverFiles(true)
         }
       }}
       onDragLeave={e => {
-        if (e.currentTarget === e.target) setDragOver(false)
+        if (e.currentTarget === e.target) setDragOverFiles(false)
       }}
       onDrop={e => {
+        if (draggingDocId) {
+          setDraggingDocId(undefined)
+          setDropTargetFolder(undefined)
+          return
+        }
         e.preventDefault()
-        setDragOver(false)
+        setDragOverFiles(false)
         const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : []
         if (dropped.length > 0) onDropFiles(dropped)
       }}
@@ -334,16 +440,16 @@ export function KnowledgeHomeView({
 
           <div className="dsh-kn-home-nav-divider" />
 
+          {/* 初始固定两个核心资料库：我的资料 + 团队资料 */}
           <button type="button" className={`dsh-kn-home-nav-item${activeNav === 'mine' ? ' is-active' : ''}`} onClick={() => onSelectNav('mine')}>
             <span className="dsh-kn-home-nav-ic">📂</span>
             <span>我的资料</span>
           </button>
-          {hasTeamBase && (
-            <button type="button" className={`dsh-kn-home-nav-item${activeNav === 'team' ? ' is-active' : ''}`} onClick={() => onSelectNav('team')}>
-              <span className="dsh-kn-home-nav-ic">👥</span>
-              <span>团队资料</span>
-            </button>
-          )}
+          <button type="button" className={`dsh-kn-home-nav-item${activeNav === 'team' ? ' is-active' : ''}`} onClick={() => onSelectNav('team')}>
+            <span className="dsh-kn-home-nav-ic">👥</span>
+            <span>团队资料</span>
+          </button>
+
           {hasCiriBase && (
             <button type="button" className={`dsh-kn-home-nav-item${activeNav === 'ciri' ? ' is-active' : ''}`} onClick={() => onSelectNav('ciri')}>
               <span className="dsh-kn-home-nav-ic">🧠</span>
@@ -361,7 +467,7 @@ export function KnowledgeHomeView({
             <span>Wiki 与图谱</span>
           </button>
 
-          {readyConnectors.map(conn => {
+          {connectorsEnabled && readyConnectors.map(conn => {
             const key: HomeNavKey = `connector:${conn.id}`
             return (
               <button
@@ -376,10 +482,12 @@ export function KnowledgeHomeView({
             )
           })}
 
-          <button type="button" className="dsh-kn-home-nav-item is-muted" onClick={() => onOpenConfig('connectors')}>
-            <span className="dsh-kn-home-nav-ic">⊞</span>
-            <span>连接更多</span>
-          </button>
+          {connectorsEnabled && (
+            <button type="button" className="dsh-kn-home-nav-item is-muted" onClick={() => onOpenConfig('connectors')}>
+              <span className="dsh-kn-home-nav-ic">⊞</span>
+              <span>连接更多</span>
+            </button>
+          )}
         </nav>
 
         <footer className="dsh-kn-home-nav-foot">
@@ -395,7 +503,8 @@ export function KnowledgeHomeView({
           const target = e.target as HTMLElement | null
           if (target?.closest('tr.dsh-kn-home-row:not(.is-folder)')) return
           e.preventDefault()
-          setAreaMenu({ x: e.clientX, y: e.clientY })
+          e.stopPropagation()
+          onAreaMenu(e)
         }}
       >
         <header className="dsh-kn-home-toolbar">
@@ -429,10 +538,20 @@ export function KnowledgeHomeView({
               >{uploading ? '上传中…' : '＋ 新建'}</button>
               {newMenuOpen && (
                 <div className="dsh-kn-home-new-menu" role="menu">
-                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onNewMarkdown() }}>新建 Markdown 文档</button>
-                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onUploadFiles() }}>上传本地文件（支持批量）</button>
-                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onImportLink() }}>导入链接（网页 / 腾讯文档 / 飞书 / Notion / 金山）</button>
-                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onImportFolder() }}>导入本地文件夹</button>
+                  {NEW_FILE_KINDS.map(item => (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setNewMenuOpen(false); onNewFile(item.kind) }}
+                    >{item.icon} {item.label}</button>
+                  ))}
+                  <hr className="dsh-kn-menu-sep" />
+                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onUploadFiles() }}>↑ 上传本地文件（支持批量/拖拽）</button>
+                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onImportFolder() }}>📂 导入本地文件夹</button>
+                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onImportLink() }}>🔗 添加链接</button>
+                  <hr className="dsh-kn-menu-sep" />
+                  <button type="button" role="menuitem" onClick={() => { setNewMenuOpen(false); onNewFolder() }}>📁 新建文件夹</button>
                 </div>
               )}
             </div>
@@ -448,102 +567,191 @@ export function KnowledgeHomeView({
           </div>
         )}
 
-        {dragOver && (
-          <div className="dsh-kn-home-drop-banner">松开鼠标即可批量上传文件到「我的资料」</div>
+        {dragOverFiles && (
+          <div className="dsh-kn-home-drop-banner">松开鼠标即可批量上传本地文件到资料库</div>
+        )}
+
+        {selectedDocs.length > 0 && (
+          <div className="dsh-kn-home-batch-bar" role="region" aria-label="批量操作">
+            <span>已选 <strong>{selectedDocs.length}</strong> 个文件</span>
+            <button type="button" onClick={() => { setBatchMoveFolder(''); setBatchMoveOpen(true) }} disabled={batchBusy}>移动到文件夹…</button>
+            <button
+              type="button"
+              className="is-danger"
+              disabled={batchBusy}
+              onClick={() => onBatchDeleteDocs(selectedDocs)}
+            >批量删除</button>
+            <button type="button" className="is-ghost" onClick={() => setSelectedIds(new Set())}>取消选择</button>
+          </div>
+        )}
+
+        {draggingDocId && !flatMode && (
+          <div
+            className={`dsh-kn-home-root-drop${dropTargetFolder === '__root__' ? ' is-over' : ''}`}
+            onDragOver={e => { e.preventDefault(); setDropTargetFolder('__root__') }}
+            onDragLeave={() => setDropTargetFolder(cur => (cur === '__root__' ? undefined : cur))}
+            onDrop={e => handleDropToFolder(e, '')}
+          >拖放到此处移回根目录（拖到任意文件夹行可归入对应子目录）</div>
         )}
 
         <div className="dsh-kn-home-table-wrap">
-          <table className="dsh-kn-home-table">
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th style={{ width: 96 }}>大小</th>
-                <th style={{ width: 100 }}>来源</th>
-                <th style={{ width: 136 }}>修改时间</th>
-                <th style={{ width: 40 }} />
-              </tr>
-            </thead>
-            <tbody>
-              {loading && rows.length === 0 ? (
-                <tr><td colSpan={5} className="dsh-kn-home-empty">正在加载资料…</td></tr>
-              ) : rows.length === 0 ? (
-                <tr><td colSpan={5} className="dsh-kn-home-empty">{search.trim() ? '没有匹配的资料' : '暂无文件，右键空白处或点击「＋ 新建」上传/导入'}</td></tr>
-              ) : rows.map(row => {
-                if (row.kind === 'folder') {
+          {activeNav === 'team' && !teamSyncEnabled && rows.length === 0 ? (
+            <div className="dsh-kn-home-team-empty">
+              <p>团队资料尚未配置同步源（支持 Git / Gitee / 本地云盘目录）。</p>
+              <button type="button" className="dsh-kn-home-new-btn" onClick={() => onOpenConfig('team')}>去配置团队同步</button>
+            </div>
+          ) : (
+            <table className={`dsh-kn-home-table${selectedDocs.length > 0 ? ' is-selecting' : ''}`}>
+              <thead>
+                <tr>
+                  <th style={{ width: 32 }}>
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前列表文件"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAll}
+                    />
+                  </th>
+                  <th>名称</th>
+                  <th style={{ width: 96 }}>大小</th>
+                  <th style={{ width: 100 }}>来源</th>
+                  <th style={{ width: 136 }}>修改时间</th>
+                  <th style={{ width: 40 }} />
+                </tr>
+              </thead>
+              <tbody>
+                {loading && rows.length === 0 ? (
+                  <tr><td colSpan={6} className="dsh-kn-home-empty">正在加载资料…</td></tr>
+                ) : rows.length === 0 ? (
+                  <tr><td colSpan={6} className="dsh-kn-home-empty">{search.trim() ? '没有匹配的资料' : '暂无文件，右键空白处、点击「＋ 新建」或直接拖拽文件到这里上传'}</td></tr>
+                ) : rows.map(row => {
+                  if (row.kind === 'folder') {
+                    const isOver = dropTargetFolder === row.node.path
+                    return (
+                      <tr
+                        key={`folder:${row.node.path}`}
+                        className={`dsh-kn-home-row is-folder${row.expanded ? ' is-expanded' : ''}${isOver ? ' is-drop-target' : ''}`}
+                        onClick={() => toggleFolder(row.node.path)}
+                        onContextMenu={e => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          onFolderMenu(row.node.path, collectFolderDocs(row.node), e)
+                        }}
+                        onDragOver={e => {
+                          if (!draggingDocId) return
+                          e.preventDefault()
+                          setDropTargetFolder(row.node.path)
+                        }}
+                        onDragLeave={() => setDropTargetFolder(cur => (cur === row.node.path ? undefined : cur))}
+                        onDrop={e => handleDropToFolder(e, row.node.path)}
+                      >
+                        <td />
+                        <td>
+                          <div className="dsh-kn-home-name-cell" style={{ paddingLeft: row.depth * 22 }}>
+                            <span className="dsh-kn-home-caret" aria-hidden="true">{row.expanded ? '▾' : '▸'}</span>
+                            <span className="dsh-kn-home-folder-ic">📁</span>
+                            <span className="dsh-kn-home-name">{row.node.name}</span>
+                            <span className="dsh-kn-home-group-tag">{row.node.totalCount} 项</span>
+                          </div>
+                        </td>
+                        <td className="dsh-kn-home-meta">{row.node.totalBytes > 0 ? formatBytes(row.node.totalBytes) : '—'}</td>
+                        <td className="dsh-kn-home-meta">文件夹</td>
+                        <td className="dsh-kn-home-meta">{formatRelativeDate(row.node.updatedAt)}</td>
+                        <td className="dsh-kn-home-row-act" onClick={e => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="dsh-kn-home-more"
+                            aria-label="文件夹操作"
+                            title="更多操作"
+                            onClick={e => onFolderMenu(row.node.path, collectFolderDocs(row.node), e)}
+                          >⋯</button>
+                        </td>
+                      </tr>
+                    )
+                  }
+                  const doc = row.doc
+                  const badge = fileBadge(doc)
+                  const checked = selectedIds.has(doc.id)
                   return (
                     <tr
-                      key={`folder:${row.node.path}`}
-                      className={`dsh-kn-home-row is-folder${row.expanded ? ' is-expanded' : ''}`}
-                      onClick={() => toggleFolder(row.node.path)}
+                      key={doc.id}
+                      draggable={!flatMode}
+                      onDragStart={e => {
+                        setDraggingDocId(doc.id)
+                        e.dataTransfer.effectAllowed = 'move'
+                        e.dataTransfer.setData(DOC_DRAG_MIME, doc.id)
+                      }}
+                      onDragEnd={() => {
+                        setDraggingDocId(undefined)
+                        setDropTargetFolder(undefined)
+                      }}
+                      className={`dsh-kn-home-row${draggingDocId === doc.id ? ' is-dragging' : ''}${checked ? ' is-selected' : ''}`}
+                      onClick={() => onOpenDoc(doc)}
+                      onContextMenu={e => { e.preventDefault(); e.stopPropagation(); onRowMenu(doc, e) }}
                     >
+                      <td className="dsh-kn-home-check-cell" onClick={e => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`选择 ${doc.title}`}
+                          checked={checked}
+                          onChange={e => toggleSelectDoc(doc.id, (e.nativeEvent as MouseEvent).shiftKey === true)}
+                        />
+                      </td>
                       <td>
-                        <div className="dsh-kn-home-name-cell" style={{ paddingLeft: row.depth * 22 }}>
-                          <span className="dsh-kn-home-caret" aria-hidden="true">{row.expanded ? '▾' : '▸'}</span>
-                          <span className="dsh-kn-home-folder-ic">📁</span>
-                          <span className="dsh-kn-home-name">{row.node.name}</span>
-                          <span className="dsh-kn-home-group-tag">{row.node.totalCount} 项</span>
+                        <div className="dsh-kn-home-name-cell" style={{ paddingLeft: row.depth * 22 + (flatMode ? 0 : 18) }}>
+                          <span className="dsh-kn-home-badge" style={{ background: badge.bg, color: badge.color }}>{badge.label}</span>
+                          <span className="dsh-kn-home-name">{doc.title}</span>
+                          {flatMode && doc.group && <span className="dsh-kn-home-group-tag">{doc.group}</span>}
                         </div>
                       </td>
-                      <td className="dsh-kn-home-meta">{row.node.totalBytes > 0 ? formatBytes(row.node.totalBytes) : '—'}</td>
-                      <td className="dsh-kn-home-meta">文件夹</td>
-                      <td className="dsh-kn-home-meta">{formatRelativeDate(row.node.updatedAt)}</td>
-                      <td className="dsh-kn-home-row-act" />
+                      <td className="dsh-kn-home-meta">{typeof doc.sizeBytes === 'number' && doc.sizeBytes > 0 ? formatBytes(doc.sizeBytes) : '—'}</td>
+                      <td className="dsh-kn-home-meta">{ownerOrSourceLabel(doc)}</td>
+                      <td className="dsh-kn-home-meta">{formatRelativeDate(doc.updatedAt)}</td>
+                      <td className="dsh-kn-home-row-act" onClick={e => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="dsh-kn-home-more-btn"
+                          aria-label="更多操作"
+                          onClick={e => onRowMenu(doc, e)}
+                        >⋯</button>
+                      </td>
                     </tr>
                   )
-                }
-                const doc = row.doc
-                const badge = fileBadge(doc)
-                return (
-                  <tr
-                    key={doc.id}
-                    className="dsh-kn-home-row"
-                    onClick={() => onOpenDoc(doc)}
-                    onContextMenu={e => { e.preventDefault(); e.stopPropagation(); onRowMenu(doc, e) }}
-                  >
-                    <td>
-                      <div className="dsh-kn-home-name-cell" style={{ paddingLeft: row.depth * 22 + (flatMode ? 0 : 18) }}>
-                        <span className="dsh-kn-home-badge" style={{ background: badge.bg, color: badge.color }}>{badge.label}</span>
-                        <span className="dsh-kn-home-name">{doc.title}</span>
-                        {flatMode && doc.group && <span className="dsh-kn-home-group-tag">{doc.group}</span>}
-                      </div>
-                    </td>
-                    <td className="dsh-kn-home-meta">{typeof doc.sizeBytes === 'number' && doc.sizeBytes > 0 ? formatBytes(doc.sizeBytes) : '—'}</td>
-                    <td className="dsh-kn-home-meta">{ownerOrSourceLabel(doc)}</td>
-                    <td className="dsh-kn-home-meta">{formatRelativeDate(doc.updatedAt)}</td>
-                    <td className="dsh-kn-home-row-act" onClick={e => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        className="dsh-kn-home-more-btn"
-                        aria-label="更多操作"
-                        onClick={e => onRowMenu(doc, e)}
-                      >⋯</button>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+                })}
+              </tbody>
+            </table>
+          )}
           {rows.length > 0 && <div className="dsh-kn-home-end">已经到底了</div>}
         </div>
       </main>
 
-      {areaMenu && (
-        <div
-          className="dsh-knowledge-repo-menu-backdrop"
-          onMouseDown={() => setAreaMenu(undefined)}
-          onContextMenu={e => { e.preventDefault(); setAreaMenu(undefined) }}
-        >
-          <div
-            className="dsh-knowledge-repo-menu"
-            role="menu"
-            style={{ left: areaMenu.x, top: areaMenu.y }}
+      {batchMoveOpen && (
+        <div className="dsh-knowledge-repo-menu-backdrop" style={{ zIndex: 230 }} onMouseDown={() => { if (!batchBusy) setBatchMoveOpen(false) }}>
+          <form
+            className="dsh-knowledge-repo-dialog"
             onMouseDown={e => e.stopPropagation()}
+            onSubmit={async e => {
+              e.preventDefault()
+              setBatchBusy(true)
+              try {
+                await onBatchMoveDocs(selectedDocs, batchMoveFolder.trim())
+                setSelectedIds(new Set())
+                setBatchMoveOpen(false)
+              } finally {
+                setBatchBusy(false)
+              }
+            }}
           >
-            <button type="button" role="menuitem" onClick={() => { setAreaMenu(undefined); onUploadFiles() }}>↑ 上传文件（支持批量）…</button>
-            <button type="button" role="menuitem" onClick={() => { setAreaMenu(undefined); onNewMarkdown() }}>＋ 新建 Markdown 文档</button>
-            <button type="button" role="menuitem" onClick={() => { setAreaMenu(undefined); onImportLink() }}>🔗 导入链接（网页 / 在线文档）…</button>
-            <button type="button" role="menuitem" onClick={() => { setAreaMenu(undefined); onImportFolder() }}>📂 导入本地文件夹…</button>
-          </div>
+            <h4>批量移动 {selectedDocs.length} 个文件</h4>
+            <label>
+              <span>目标文件夹路径（支持多级如 <code>项目/方案</code>，留空移回根目录）</span>
+              <input type="text" value={batchMoveFolder} placeholder="例如：项目看板/设计稿" autoFocus onChange={e => setBatchMoveFolder(e.target.value)} />
+            </label>
+            <footer>
+              <button type="submit" disabled={batchBusy}>{batchBusy ? '移动中…' : '确定移动'}</button>
+              <button type="button" disabled={batchBusy} onClick={() => setBatchMoveOpen(false)}>取消</button>
+            </footer>
+          </form>
         </div>
       )}
     </div>

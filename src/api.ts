@@ -102,9 +102,9 @@ export interface KnowledgeApiOptions {
   webClip?: (input: { url: string; knowledgeBaseId?: string; knowledgeBaseName?: string; group?: string; appendTo?: string }) => Promise<unknown>
   tasks?: () => unknown
   rulesSettings?: {
-    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }
-    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }
-    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean }
+    read(): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean; enableExternalConnectors?: boolean }
+    write(patch: { rules?: string; autoIngest?: boolean; wikiSchema?: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean; enableExternalConnectors?: boolean }): { rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean; enableExternalConnectors?: boolean }
+    preview(): { policy: string; system: string; rules: string; autoIngest: boolean; wikiSchema: string; wikiProvider?: string; wikiModel?: string; wikiConcurrency?: number; autoBuildWiki?: boolean; featureRoutes?: Record<string, { provider: string; model: string }>; forgetting?: { enabled: boolean; halfLifeDays: number; forgetThreshold: number }; allowAgentSave?: boolean; showAiKnowledgeBase?: boolean; archiveFinalOnly?: boolean; onboardingCompleted?: boolean; enableExternalConnectors?: boolean }
   }
   task?: (id: string) => unknown
   officePreviewDir?: string
@@ -543,22 +543,31 @@ async function dispatch(
     const pdf = await renderOfficePdf(temp, { cacheDir: options.officePreviewDir })
     return sendOpaqueFile(res, `${note.name}.pdf`, 'application/pdf', await readFile(pdf), false)
   }
-  if (segments[0] === 'docs' && segments[2] === 'univer-export' && segments.length === 3 && method === 'POST' && options.univerExport !== undefined) {
+  if (segments[0] === 'docs' && segments[2] === 'univer-export' && segments.length === 3 && method === 'POST' && (options.univerExport !== undefined || options.univerOfficeExport !== undefined)) {
     requirePermission(actor.permissions, 'write')
     const id = segments[1] as string
-    if (provider.linkedSourcePath === undefined) throw httpError(415, 'this document has no local Office source')
-    const source = await provider.linkedSourcePath(id)
-    if (source === undefined) throw httpError(404, 'this document has no linked local source')
+    const resolvedSource = await resolveDocumentOfficeSource(provider, options.artifactsRoot, id)
+    if (resolvedSource === undefined) throw httpError(404, 'this document has no linked local source')
     const body = await readObject(req)
     if (typeof body.handleId === 'string' && body.handleId.length > 0 && options.univerOfficeExport !== undefined) {
       const exported = await options.univerOfficeExport({ handleId: body.handleId })
-      await atomicWriteFile(source, exported.bytes)
-      return sendJson(res, 200, { exported: true, output: source, name: exported.name })
+      if (resolvedSource.kind === 'artifact' && options.artifactsRoot !== undefined) {
+        const replaced = await replaceArtifactBytes({ root: options.artifactsRoot }, resolvedSource.artifactId, exported.bytes)
+        if (replaced.status !== 200) {
+          throw httpError(replaced.status, typeof (replaced.body as { error?: string }).error === 'string'
+            ? (replaced.body as { error: string }).error
+            : 'Office 文件写回失败')
+        }
+        return sendJson(res, 200, { exported: true, ...(replaced.body as Record<string, unknown>), name: exported.name })
+      }
+      await atomicWriteFile(resolvedSource.path, exported.bytes)
+      return sendJson(res, 200, { exported: true, output: resolvedSource.path, name: exported.name })
     }
+    if (options.univerExport === undefined) throw httpError(501, 'Univer Office 导出未启用')
     const file = requiredString(body.file, 'file')
     const worktreeId = requiredString(body.worktreeId, 'worktreeId')
     const unitId = requiredString(body.unitId, 'unitId')
-    return sendJson(res, 200, await options.univerExport({ documentId: id, source, file, worktreeId, unitId }))
+    return sendJson(res, 200, await options.univerExport({ documentId: id, source: resolvedSource.path, file, worktreeId, unitId }))
   }
   if (segments[0] === 'docs' && segments[2] === 'univer' && segments.length === 3 && method === 'DELETE') {
     requirePermission(actor.permissions, 'write')
@@ -566,13 +575,13 @@ async function dispatch(
     const body = await readObject(req)
     return sendJson(res, 200, await options.univerOfficeDiscard({ handleId: requiredString(body.handleId, 'handleId') }))
   }
-  if (segments[0] === 'docs' && segments[2] === 'univer' && segments.length === 3 && method === 'POST' && options.univerOpen !== undefined) {
+  if (segments[0] === 'docs' && segments[2] === 'univer' && segments.length === 3 && method === 'POST' && (options.univerOpen !== undefined || options.univerOfficeCopy !== undefined || options.univerOpenPath !== undefined)) {
     requirePermission(actor.permissions, 'write')
     const id = segments[1] as string
-    if (provider.linkedSourcePath === undefined) throw httpError(415, 'this document has no local Office source')
-    const source = await provider.linkedSourcePath(id)
-    if (source === undefined) throw httpError(404, 'this document has no linked local source')
-    const name = source.split(/[\\/]/u).pop() ?? id
+    const resolvedSource = await resolveDocumentOfficeSource(provider, options.artifactsRoot, id)
+    if (resolvedSource === undefined) throw httpError(404, 'this document has no linked local source')
+    const source = resolvedSource.path
+    const name = resolvedSource.name
     try {
       const request = await readObject(req)
       if (typeof request.sessionId === 'string' && options.authMode === 'same-origin' && options.univerOfficeCopy !== undefined) {
@@ -591,7 +600,13 @@ async function dispatch(
         }
         return sendJson(res, 200, await options.univerOfficeCopy({ sessionId: request.sessionId, name, bytes }))
       }
-      return sendJson(res, 200, await options.univerOpen({ documentId: id, name, source }))
+      if (options.univerOpen !== undefined) {
+        return sendJson(res, 200, await options.univerOpen({ documentId: id, name, source }))
+      }
+      if (options.univerOpenPath !== undefined) {
+        return sendJson(res, 200, await options.univerOpenPath({ name, source }))
+      }
+      throw httpError(400, '需要当前 DSH 会话')
     } catch (error) {
       throw httpError(422, error instanceof Error ? error.message : 'Univer 编辑启动失败')
     }
@@ -622,17 +637,13 @@ async function dispatch(
     requirePermission(actor.permissions, 'read')
     if (options.officePreviewDir === undefined) throw httpError(501, 'Office preview is not configured')
     const id = segments[1] as string
-    if (provider.linkedSourcePath === undefined) throw httpError(415, 'this document has no local Office source')
-    const source = await provider.linkedSourcePath(id)
-    if (source === undefined) throw httpError(404, 'this document has no linked local source')
-    let target = source
-    const exists = await readFile(source).then(() => true, () => false)
-    if (!exists) {
-      const archived = await archivedArtifactBytes(options.artifactsRoot, id)
-      if (archived === undefined) throw httpError(404, '源文件已不存在，归档副本也无法读取')
-      const extension = extname(archived.name) || '.bin'
+    const resolvedSource = await resolveDocumentOfficeSource(provider, options.artifactsRoot, id)
+    if (resolvedSource === undefined) throw httpError(404, '源文件已不存在，归档副本也无法读取')
+    let target = resolvedSource.path
+    if (resolvedSource.kind === 'artifact') {
+      const extension = extname(resolvedSource.name) || '.bin'
       target = join(tmpdir(), `dsh-knowledge-archive-${id}${extension}`)
-      await writeFile(target, archived.bytes)
+      await writeFile(target, await readFile(resolvedSource.path))
     }
     const pdf = await renderOfficePdf(target, { cacheDir: options.officePreviewDir })
     return sendOpaqueFile(res, `${id}.pdf`, 'application/pdf', await readFile(pdf), false)
@@ -1410,6 +1421,7 @@ async function dispatch(
         ...typeof body.showAiKnowledgeBase === 'boolean' ? { showAiKnowledgeBase: body.showAiKnowledgeBase } : {},
         ...typeof body.archiveFinalOnly === 'boolean' ? { archiveFinalOnly: body.archiveFinalOnly } : {},
         ...typeof body.onboardingCompleted === 'boolean' ? { onboardingCompleted: body.onboardingCompleted } : {},
+        ...typeof body.enableExternalConnectors === 'boolean' ? { enableExternalConnectors: body.enableExternalConnectors } : {},
         ...(body.featureRoutes !== null && typeof body.featureRoutes === 'object' ? { featureRoutes: body.featureRoutes as Record<string, { provider: string; model: string }> } : {}),
         ...(body.forgetting !== null && typeof body.forgetting === 'object' ? { forgetting: body.forgetting as { enabled?: boolean; halfLifeDays?: number; forgetThreshold?: number } } : {}),
       }))
@@ -1929,6 +1941,50 @@ export function assertKnowledgeBrowserRequest(req: IncomingMessage, client: 'man
   }
 }
 
+
+/** Archived artifact metadata and blob path for a knowledge document. */
+async function archivedArtifactRecord(
+  root: string | undefined,
+  entryId: string,
+): Promise<{ artifactId: string; blobPath: string; name: string } | undefined> {
+  if (root === undefined) return undefined
+  try {
+    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as {
+      artifacts?: Record<string, { id?: string; entryId?: string; blob?: string; display?: string; path?: string }>
+    }
+    const hit = Object.entries(index.artifacts ?? {}).find(([, item]) => item.entryId === entryId && typeof item.blob === 'string')
+    if (hit === undefined) return undefined
+    const [key, record] = hit
+    const artifactId = typeof record.id === 'string' && record.id.length > 0 ? record.id : key
+    const blobPath = join(root, record.blob!)
+    const exists = await readFile(blobPath).then(() => true, () => false)
+    if (!exists) return undefined
+    const name = (record.display ?? record.path ?? entryId).split(/[\\/]/u).pop() ?? entryId
+    return { artifactId, blobPath, name }
+  } catch {
+    return undefined
+  }
+}
+
+/** 优先解析外链本机源文件，不存在时回退到资料库归档的二进制原件（支持新建/上传的 Office 文件）。 */
+async function resolveDocumentOfficeSource(
+  provider: { linkedSourcePath?: (id: string) => Promise<string | undefined> },
+  artifactsRoot: string | undefined,
+  entryId: string,
+): Promise<{ kind: 'linked'; path: string; name: string } | { kind: 'artifact'; artifactId: string; path: string; name: string } | undefined> {
+  const linked = provider.linkedSourcePath === undefined ? undefined : await provider.linkedSourcePath(entryId)
+  if (linked !== undefined) {
+    const exists = await readFile(linked).then(() => true, () => false)
+    if (exists) {
+      return { kind: 'linked', path: linked, name: linked.split(/[\\/]/u).pop() ?? entryId }
+    }
+  }
+  const archived = await archivedArtifactRecord(artifactsRoot, entryId)
+  if (archived !== undefined) {
+    return { kind: 'artifact', artifactId: archived.artifactId, path: archived.blobPath, name: archived.name }
+  }
+  return undefined
+}
 
 /** Archived bytes for a document whose original path no longer exists. */
 async function archivedArtifactBytes(root: string | undefined, entryId: string): Promise<{ bytes: Buffer; name: string } | undefined> {
