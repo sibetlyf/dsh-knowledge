@@ -113,6 +113,8 @@ export interface ArtifactIngestContext {
   turn: number
   /** Optional per-batch target base name; created when missing. */
   knowledgeBaseName?: string
+  /** Optional explicit target folder/group path chosen by user (e.g. "产品/周报"). */
+  group?: string
   /** Session model route, used as a worklog generation fallback. */
   route?: { provider: string; model: string }
 }
@@ -909,7 +911,7 @@ export class ArtifactArchiver {
   }): KnowledgeDraft {
     const scope: KnowledgeScope = input.projectId === undefined ? { kind: 'global' } : { kind: 'project', id: input.projectId }
     const paper = input.paper
-    const title = paper === undefined ? artifactTitle(input.input.display) : paperTitle(paper.title)
+    const title = artifactTitle(input.input.display)
     const source = input.input.source
     const tags = [
       'artifact',
@@ -921,9 +923,9 @@ export class ArtifactArchiver {
     ]
     return {
       knowledgeBaseId: input.baseId,
-      group: paper === undefined
-        ? artifactGroup(input.input.extension, input.input.source)
-        : '论文',
+      group: input.context.group !== undefined && input.context.group.trim().length > 0
+        ? input.context.group.trim()
+        : artifactGroup(input.input.extension, input.input.source),
       title,
       body: artifactBody({
         title,

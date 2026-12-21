@@ -388,7 +388,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         storeContent: true,
         maxEntries: 20_000,
         autoMount: resolved.artifactArchiveAutoMount,
-        paperEnabled: true,
+        paperEnabled: false,
         paperBaseName: BASE_MY_MATERIALS,
         ...(attachments === undefined ? {} : {
           resolveUpload: async (upload) => {
@@ -1086,11 +1086,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             knowledgeBaseName: BASE_MY_MATERIALS,
           })
         }
-        // 2) 所有会话中生成/交付的文件与产出统一进入「会话文件」；Ciri 自己沉淀的大脑记忆与自进化技能由 CiriBridge 归档进「Ciri 知识库」
+        // 2) 所有会话中生成/交付的文件与产出统一默认进入「我的资料」（同时保留 sourceSessionId，可在「来自任务」中筛选）
         if (generatedCandidates.length > 0) {
           const summary = await archive.ingest(generatedCandidates, {
             ...baseContext,
-            knowledgeBaseName: BASE_SESSION_FILES,
+            knowledgeBaseName: BASE_MY_MATERIALS,
           })
           // 仅将 Agent 在会话中生成/修改的文档写入文件修改树
           if (managementProvider !== undefined) {
@@ -1505,7 +1505,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               })
             },
             docLinkScan: (knowledgeBaseId: string) => managementProvider.importNoteVaultSources(knowledgeBaseId),
-            uploadDocument: async (input: { name: string; bytes: Uint8Array; baseName?: string }) => {
+            uploadDocument: async (input: { name: string; bytes: Uint8Array; baseName?: string; group?: string }) => {
               const root = join(dirname(resolved.databasePath!), 'uploads')
               await mkdir(root, { recursive: true })
               const safe = input.name.replace(/[\\/:*?"<>|]/gu, '_')
@@ -1514,6 +1514,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               const jobId = randomBytes(12).toString('hex')
               uploadJobs.set(jobId, { status: 'queued', name: input.name, progress: 0 })
               const targetBaseName = input.baseName?.trim() || BASE_MY_MATERIALS
+              const targetGroup = input.group?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || undefined
               setImmediate(() => {
                 void (async () => {
                   const job = uploadJobs.get(jobId)
@@ -1521,12 +1522,17 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   job.status = 'processing'
                   try {
                     if (artifactArchiver !== undefined) {
-                      const summary = await artifactArchiver.ingest([{ path, displayName: input.name, source: 'upload' }], { sessionId: 'manual-upload', turn: Date.now(), knowledgeBaseName: targetBaseName })
+                      const summary = await artifactArchiver.ingest([{ path, displayName: input.name, source: 'upload' }], {
+                        sessionId: 'manual-upload',
+                        turn: Date.now(),
+                        knowledgeBaseName: targetBaseName,
+                        ...(targetGroup ? { group: targetGroup } : {}),
+                      })
                       const item = summary.items[0]
                       if (item === undefined || item.action === 'failed' || item.action === 'skipped') throw new Error(item?.reason ?? '归档失败')
-                      job.result = { ...(item.entryId === undefined ? {} : { entryId: item.entryId }), title: item.display, action: item.action }
+                      job.result = { ...(item.entryId === undefined ? {} : { entryId: item.entryId }), title: item.display, action: item.action, baseName: targetBaseName, ...(targetGroup ? { group: targetGroup } : {}) }
                     } else {
-                      job.result = await managementProvider.linkSource({ path, group: '会话附件' })
+                      job.result = await managementProvider.linkSource({ path, group: targetGroup || '会话附件' })
                     }
                     job.status = 'completed'
                   } catch (error) {

@@ -40,6 +40,7 @@ export interface UploadProgressView {
   succeeded: number
   failed: number
   current: string
+  targetLabel?: string
 }
 
 export interface KnowledgeHomeViewProps {
@@ -66,7 +67,7 @@ export interface KnowledgeHomeViewProps {
   onNewFolder: () => void
   customFolders: readonly string[]
   onUploadFiles: () => void
-  onDropFiles: (files: File[]) => void
+  onDropFiles: (files: File[], targetFolderPath?: string) => void
   onMoveDocToFolder: (doc: HomeDocItem, targetFolderPath: string) => void
   onBatchMoveDocs: (docs: HomeDocItem[], targetFolderPath: string) => Promise<void>
   onBatchDeleteDocs: (docs: HomeDocItem[]) => void
@@ -115,14 +116,35 @@ function formatRelativeDate(iso: string): string {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
 }
 
-function fileBadge(doc: HomeDocItem): { label: string; bg: string; color: string } {
-  const ref = (doc.sourcePath || doc.relPath || doc.title).toLowerCase()
-  if (ref.endsWith('.pdf')) return { label: 'P', bg: '#ef4444', color: '#fff' }
-  if (ref.endsWith('.html') || ref.endsWith('.htm')) return { label: 'H', bg: '#6366f1', color: '#fff' }
-  if (ref.endsWith('.ppt') || ref.endsWith('.pptx')) return { label: 'P', bg: '#f97316', color: '#fff' }
-  if (ref.endsWith('.xls') || ref.endsWith('.xlsx') || ref.endsWith('.csv')) return { label: 'X', bg: '#10b981', color: '#fff' }
-  if (ref.endsWith('.doc') || ref.endsWith('.docx')) return { label: 'W', bg: '#2563eb', color: '#fff' }
-  return { label: 'M', bg: '#0ea5e9', color: '#fff' }
+function extractFileExtension(raw: string | undefined): string {
+  if (!raw) return ''
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed) return ''
+  const leaf = trimmed.split(/[\\/]/u).pop() ?? ''
+  // 若是归档生成的 Markdown 包装路径（如 report.pdf.md / test.pptx.md），先剥离末尾 .md 取真实扩展名
+  const unwrapped = leaf.endsWith('.md') && /\.[a-z0-9]{2,6}\.md$/u.test(leaf)
+    ? leaf.slice(0, -3)
+    : leaf
+  const dot = unwrapped.lastIndexOf('.')
+  if (dot <= 0 || dot === unwrapped.length - 1) return ''
+  return unwrapped.slice(dot + 1)
+}
+
+function fileBadge(doc: HomeDocItem): { label: string; bg: string; color: string; typeName: string } {
+  const ext = extractFileExtension(doc.sourcePath)
+    || extractFileExtension(doc.title)
+    || extractFileExtension(doc.relPath)
+  if (ext === 'pdf') return { label: 'PDF', bg: '#ef4444', color: '#fff', typeName: 'PDF 文档' }
+  if (ext === 'html' || ext === 'htm') return { label: 'H', bg: '#6366f1', color: '#fff', typeName: 'HTML 网页' }
+  if (ext === 'ppt' || ext === 'pptx') return { label: 'P', bg: '#f97316', color: '#fff', typeName: 'PPT 演示文稿' }
+  if (ext === 'xls' || ext === 'xlsx' || ext === 'csv' || ext === 'tsv') return { label: 'X', bg: '#10b981', color: '#fff', typeName: 'Excel 表格' }
+  if (ext === 'doc' || ext === 'docx') return { label: 'W', bg: '#2563eb', color: '#fff', typeName: 'Word 文档' }
+  if (ext === 'txt' || ext === 'log') return { label: 'T', bg: '#64748b', color: '#fff', typeName: '纯文本' }
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return { label: '图', bg: '#06b6d4', color: '#fff', typeName: '图片' }
+  if (['json', 'yaml', 'yml', 'xml', 'js', 'ts', 'tsx', 'jsx', 'py', 'go', 'rs', 'java', 'c', 'cpp', 'sh', 'sql', 'css'].includes(ext)) return { label: '{}', bg: '#4f46e5', color: '#fff', typeName: `${ext.toUpperCase()} 代码/配置` }
+  if (['zip', 'tar', 'gz', '7z', 'rar'].includes(ext)) return { label: 'ZIP', bg: '#78716c', color: '#fff', typeName: '压缩包' }
+  if (ext && ext !== 'md' && ext !== 'markdown') return { label: ext.slice(0, 3).toUpperCase(), bg: '#475569', color: '#fff', typeName: `${ext.toUpperCase()} 文件` }
+  return { label: 'M', bg: '#0ea5e9', color: '#fff', typeName: 'Markdown 文档' }
 }
 
 function ownerOrSourceLabel(doc: HomeDocItem): string {
@@ -374,13 +396,22 @@ export function KnowledgeHomeView({
 
   const handleDropToFolder = (e: React.DragEvent, targetFolderPath: string) => {
     const docId = e.dataTransfer.getData(DOC_DRAG_MIME) || draggingDocId
-    if (!docId) return
-    e.preventDefault()
-    e.stopPropagation()
-    setDraggingDocId(undefined)
-    setDropTargetFolder(undefined)
-    const doc = docsById.get(docId)
-    if (doc) onMoveDocToFolder(doc, targetFolderPath)
+    if (docId) {
+      e.preventDefault()
+      e.stopPropagation()
+      setDraggingDocId(undefined)
+      setDropTargetFolder(undefined)
+      const doc = docsById.get(docId)
+      if (doc) onMoveDocToFolder(doc, targetFolderPath)
+      return
+    }
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      e.preventDefault()
+      e.stopPropagation()
+      setDragOverFiles(false)
+      setDropTargetFolder(undefined)
+      onDropFiles(Array.from(e.dataTransfer.files), targetFolderPath)
+    }
   }
 
   return (
@@ -560,7 +591,9 @@ export function KnowledgeHomeView({
 
         {uploadProgress && (
           <div className="dsh-kn-home-upload-bar" role="status">
-            <span>正在上传 {uploadProgress.done}/{uploadProgress.total}：{uploadProgress.current || '处理中…'}</span>
+            <span>
+              正在上传到 <strong>{uploadProgress.targetLabel || '我的资料'}</strong>（{uploadProgress.done}/{uploadProgress.total}）：{uploadProgress.current || '处理中…'}
+            </span>
             <div className="dsh-kn-home-upload-track">
               <div style={{ width: `${Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)}%` }} />
             </div>
@@ -638,8 +671,9 @@ export function KnowledgeHomeView({
                           onFolderMenu(row.node.path, collectFolderDocs(row.node), e)
                         }}
                         onDragOver={e => {
-                          if (!draggingDocId) return
+                          if (!draggingDocId && !e.dataTransfer?.types?.includes('Files')) return
                           e.preventDefault()
+                          e.stopPropagation()
                           setDropTargetFolder(row.node.path)
                         }}
                         onDragLeave={() => setDropTargetFolder(cur => (cur === row.node.path ? undefined : cur))}

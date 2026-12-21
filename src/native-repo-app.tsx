@@ -1434,10 +1434,12 @@ export function KnowledgeNativeRepo({
     try {
       if (newFileKind === 'docx' || newFileKind === 'xlsx' || newFileKind === 'pptx') {
         const { fileName, bytes, mime } = buildOfficeTemplateFile(newFileKind, title)
-        const file = new File([bytes.buffer as ArrayBuffer], fileName, { type: mime })
+        const file = new File([new Uint8Array(bytes)], fileName, { type: mime })
+        const targetFolder = newFileFolder.trim()
         setCreating(false)
         setNewTitle('')
-        await uploadFiles([file], targetBase.name)
+        setNewFileFolder('')
+        await uploadFiles([file], targetBase.name, targetFolder || undefined)
         return
       }
       const { fileTitle, body } = buildTextTemplate(newFileKind, title)
@@ -2252,10 +2254,15 @@ export function KnowledgeNativeRepo({
     }
   }, [apiBase, createTargetBase, creatingBusy, newTitle, reloadListThen])
 
-  const [uploadBatch, setUploadBatch] = useState<{ total: number; done: number; succeeded: number; failed: number; current: string } | undefined>()
+  const [uploadBatch, setUploadBatch] = useState<{ total: number; done: number; succeeded: number; failed: number; current: string; targetLabel?: string } | undefined>()
   const [dragOverUpload, setDragOverUpload] = useState(false)
+  const uploadTargetFolderRef = useRef<string>('')
+  const triggerUploadPicker = (folderPath = ''): void => {
+    uploadTargetFolderRef.current = folderPath.trim()
+    uploadInput.current?.click()
+  }
 
-  const uploadFiles = useCallback(async (files: FileList | readonly File[] | null, explicitBaseName?: string): Promise<void> => {
+  const uploadFiles = useCallback(async (files: FileList | readonly File[] | null, explicitBaseName?: string, explicitGroup?: string): Promise<void> => {
     const list = files === null ? [] : Array.from(files)
     if (list.length === 0 || apiBase === undefined || uploading) return
     setUploading(true)
@@ -2264,12 +2271,17 @@ export function KnowledgeNativeRepo({
     const activeBaseName = explicitBaseName
       ?? bases.find(b => b.id === openBaseId)?.name
       ?? bases.find(b => b.id === selection?.knowledgeBaseId)?.name
+      ?? '我的上传'
+    const targetGroup = (explicitGroup ?? uploadTargetFolderRef.current ?? '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    uploadTargetFolderRef.current = ''
+    const displayBaseLabel = activeBaseName === '我的上传' ? '我的资料' : activeBaseName
+    const targetLabel = targetGroup ? `${displayBaseLabel} / ${targetGroup}` : displayBaseLabel
     const total = list.length
     let done = 0
     let succeeded = 0
     let failed = 0
     const errors: string[] = []
-    setUploadBatch({ total, done: 0, succeeded: 0, failed: 0, current: list[0]?.name ?? '' })
+    setUploadBatch({ total, done: 0, succeeded: 0, failed: 0, current: list[0]?.name ?? '', targetLabel })
     let cursor = 0
     const concurrency = Math.min(3, total)
 
@@ -2280,13 +2292,14 @@ export function KnowledgeNativeRepo({
         const file = list[index]
         if (file === undefined) return
         setUploadingName(`(${Math.min(done + 1, total)}/${total}) ${file.name}`)
-        setUploadBatch({ total, done, succeeded, failed, current: file.name })
+        setUploadBatch({ total, done, succeeded, failed, current: file.name, targetLabel })
         try {
           if (!isAllowedRepoFile(file.name)) {
             throw new Error(`不支持的文件类型：${file.name}`)
           }
           const baseParam = activeBaseName ? `&baseName=${encodeURIComponent(activeBaseName)}` : ''
-          const response = await fetch(`${apiBase}/documents/upload?name=${encodeURIComponent(file.name)}${baseParam}`, {
+          const groupParam = targetGroup ? `&group=${encodeURIComponent(targetGroup)}` : ''
+          const response = await fetch(`${apiBase}/documents/upload?name=${encodeURIComponent(file.name)}${baseParam}${groupParam}`, {
             method: 'POST',
             credentials: 'include',
             headers: { ...CLIENT_HEADERS, 'content-type': 'application/octet-stream' },
@@ -2309,20 +2322,23 @@ export function KnowledgeNativeRepo({
           errors.push(`${file.name}：${errorMessage(failure)}`)
         } finally {
           done++
-          setUploadBatch({ total, done, succeeded, failed, current: file.name })
+          setUploadBatch({ total, done, succeeded, failed, current: file.name, targetLabel })
         }
       }
     }
 
     try {
       await Promise.all(Array.from({ length: concurrency }, () => worker()))
+      if (targetGroup && succeeded > 0) {
+        setCustomFolders(prev => (prev.includes(targetGroup) ? prev : [...prev, targetGroup]))
+      }
       refresh()
       setIndexState('ready')
       setIndexError('')
       if (failed === 0) {
-        showToast(total === 1 ? `已上传并解析「${list[0]?.name}」` : `批量上传解析完成：共 ${succeeded} 个文件`)
+        showToast(total === 1 ? `已上传「${list[0]?.name}」到「${targetLabel}」` : `已上传 ${succeeded} 个文件到「${targetLabel}」`)
       } else {
-        showToast(`批量上传完成：成功 ${succeeded} 个，失败 ${failed} 个（${errors[0] ?? ''}）`, succeeded > 0 ? 'info' : 'error')
+        showToast(`上传到「${targetLabel}」完成：成功 ${succeeded} 个，失败 ${failed} 个（${errors[0] ?? ''}）`, succeeded > 0 ? 'info' : 'error')
       }
     } finally {
       setUploading(false)
@@ -2401,15 +2417,16 @@ export function KnowledgeNativeRepo({
 
   const filesOnlyMode = !wikiView && !configView && selection === undefined
   const docWindowMode = !filesOnlyMode && !wikiView && !configView && selection !== undefined
+  const effectiveSidebarCollapsed = wikiView ? false : sidebarCollapsed
   const effectiveSourceSessionId = activeDocSourceSessionId ?? selection?.sourceSessionId
 
   return (
     <div
-      className={`dsh-knowledge-repo${sidebarCollapsed && !filesOnlyMode ? ' is-sidebar-collapsed' : ''}${docWindowMode ? ' is-doc-window' : ''}`}
+      className={`dsh-knowledge-repo${effectiveSidebarCollapsed && !filesOnlyMode ? ' is-sidebar-collapsed' : ''}${docWindowMode ? ' is-doc-window' : ''}`}
       data-native-repo="true"
       data-files-only={filesOnlyMode ? 'true' : 'false'}
       data-doc-window={docWindowMode ? 'true' : 'false'}
-      data-collapse-left={filesOnlyMode ? 'false' : (sidebarCollapsed ? 'true' : 'false')}
+      data-collapse-left={filesOnlyMode ? 'false' : (effectiveSidebarCollapsed ? 'true' : 'false')}
       data-collapse-center={filesOnlyMode ? 'true' : (centerCollapsed ? 'true' : 'false')}
       data-collapse-right={filesOnlyMode ? 'true' : (sessionCollapsed ? 'true' : 'false')}
       style={{
@@ -2449,7 +2466,7 @@ export function KnowledgeNativeRepo({
             onRowMenu={(doc, event) => openRowMenu(doc, event)}
             onFolderMenu={(folderPath, docs, event) => setRowMenu({ kind: 'folder', folderPath, docs, x: event.clientX, y: event.clientY })}
             onAreaMenu={event => setRowMenu({ kind: 'home', x: event.clientX, y: event.clientY })}
-            onOpenWiki={() => { setWikiView(true); setConfigView(false) }}
+            onOpenWiki={() => { setWikiView(true); setConfigView(false); setSidebarCollapsed(false) }}
             onOpenConfig={tab => { setConfigInitialTab(tab ?? 'general'); setConfigView(true); setWikiView(false) }}
             onNewFile={kind => {
               const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
@@ -2465,12 +2482,12 @@ export function KnowledgeNativeRepo({
             onUploadFiles={() => {
               const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
               if (targetBase) setCreateBaseId(targetBase.id)
-              uploadInput.current?.click()
+              triggerUploadPicker('')
             }}
-            onDropFiles={files => {
+            onDropFiles={(files, targetFolderPath) => {
               const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
               if (targetBase) setCreateBaseId(targetBase.id)
-              void uploadFiles(files, '我的上传')
+              void uploadFiles(files, '我的上传', targetFolderPath)
             }}
             onMoveDocToFolder={(doc, targetFolderPath) => { void moveDocToFolder(doc, targetFolderPath) }}
             onBatchMoveDocs={batchMoveDocsToFolder}
@@ -2551,7 +2568,7 @@ export function KnowledgeNativeRepo({
           )}
         </div>
       ) : (
-      <aside className={`dsh-knowledge-repo-files${sidebarCollapsed ? ' is-collapsed' : ''}`} aria-label="知识文件">
+      <aside className={`dsh-knowledge-repo-files${effectiveSidebarCollapsed ? ' is-collapsed' : ''}`} aria-label="知识文件">
         <header className="dsh-knowledge-repo-files-head">
           <strong className="dsh-knowledge-repo-files-title">资料库</strong>
           <button
@@ -2579,7 +2596,7 @@ export function KnowledgeNativeRepo({
         </header>
         <nav className="dsh-knowledge-repo-nav" aria-label="资料库导航">
           <button type="button" className={navScope === 'all' && !wikiView && !configView ? 'is-active' : ''} onClick={() => { setNavScope('all'); setWikiView(false); setConfigView(false); setCreating(false); setFolderForm(false); setCreateError('') }}><Icon.database /> 资料库</button>
-          <button type="button" className={wikiView ? 'is-active' : ''} onClick={() => { setWikiView(value => !value); setConfigView(false); setCreating(false); setFolderForm(false) }}><Icon.sparkles /> Wiki 与图谱</button>
+          <button type="button" className={wikiView ? 'is-active' : ''} onClick={() => { setWikiView(value => { const next = !value; if (next) setSidebarCollapsed(false); return next }); setConfigView(false); setCreating(false); setFolderForm(false) }}><Icon.sparkles /> Wiki 与图谱</button>
           <button type="button" className={configView ? 'is-active' : ''} onClick={() => { const next = !configView; setConfigView(next); setWikiView(false); setOcrNotice(''); if (next && ocrForm === undefined) void loadOcr() }}><Icon.settings /> 配置</button>
         </nav>
         {creating && (
@@ -2908,7 +2925,7 @@ export function KnowledgeNativeRepo({
                 if (Array.isArray(entryFolders)) setWikiEntryFolders(entryFolders)
               }}
               reloadToken={wikiReloadToken}
-              onClose={() => setWikiView(false)}
+              onClose={() => { setWikiView(false); setSelection(undefined) }}
             />
           : configView
           ? <RepoConfigPage
@@ -3013,7 +3030,11 @@ export function KnowledgeNativeRepo({
                   setDeleteConfirm({ rows: [row], step: 1, busy: false })
                 }}>删除…</button>
                 <hr style={{ margin: '4px 0', border: 0, borderTop: '1px solid var(--knowledge-border, #e5e7eb)' }} />
-                <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
+                <button type="button" role="menuitem" onClick={() => {
+                  const targetGroup = rowMenu.row.group
+                  setRowMenu(undefined)
+                  triggerUploadPicker(targetGroup && !['上传文件', '会话产出', '外链文档', '默认', '未分组'].includes(targetGroup) ? targetGroup : '')
+                }}>↑ 上传文件（支持批量）…</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFileKind('md'); setNewFileFolder(''); setCreating(true); setCreateError(''); setNewTitle('') }}>＋ 新建文件（MD / Word / Excel / PPT / HTML）…</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFolderDraft({ name: '' }) }}>📁 新建文件夹…</button>
                 <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setClipSetupGuide(undefined); setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的上传')?.id ?? '', group: '网页抓取' }) }}>🔗 导入链接…</button>
@@ -3034,7 +3055,11 @@ export function KnowledgeNativeRepo({
                     setCreateError('')
                     setNewTitle('')
                   }}>＋ 在此新建文件（MD / Word / Excel / PPT / HTML）…</button>
-                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    const folderPath = rowMenu.folderPath
+                    setRowMenu(undefined)
+                    triggerUploadPicker(folderPath)
+                  }}>↑ 上传文件到此文件夹（支持批量）…</button>
                   <hr style={{ margin: '4px 0', border: 0, borderTop: '1px solid var(--knowledge-border, #e5e7eb)' }} />
                   <button type="button" role="menuitem" style={{ color: '#dc2626' }} onClick={() => {
                     const { folderPath, docs } = rowMenu
@@ -3044,7 +3069,7 @@ export function KnowledgeNativeRepo({
                 </>
               : rowMenu.kind === 'home'
                 ? <>
-                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); triggerUploadPicker('') }}>↑ 上传文件（支持批量）…</button>
                   <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFileKind('md'); setNewFileFolder(''); setCreating(true); setCreateError(''); setNewTitle('') }}>＋ 新建文件（MD / Word / Excel / PPT / HTML）…</button>
                   <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setNewFolderDraft({ name: '' }) }}>📁 新建文件夹…</button>
                   <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); setClipSetupGuide(undefined); setClipDraft({ url: '', mode: 'new', baseId: bases.find(entry => entry.name === '我的上传')?.id ?? '', group: '网页抓取' }) }}>🔗 导入链接…</button>
@@ -3060,7 +3085,7 @@ export function KnowledgeNativeRepo({
                   <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => { void revealSelection() }}>在资源管理器中打开</button>
                   <button type="button" role="menuitem" disabled={selection === undefined} onClick={() => { void copyTitle() }}>复制标题</button>
                   <hr style={{ margin: '4px 0', border: 0, borderTop: '1px solid var(--knowledge-border, #e5e7eb)' }} />
-                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); uploadInput.current?.click() }}>↑ 上传文件（支持批量）…</button>
+                  <button type="button" role="menuitem" onClick={() => { setRowMenu(undefined); triggerUploadPicker('') }}>↑ 上传文件（支持批量）…</button>
                   <button type="button" role="menuitem" onClick={() => {
                     setRowMenu(undefined)
                     setClipSetupGuide(undefined)

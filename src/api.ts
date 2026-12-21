@@ -94,7 +94,7 @@ export interface KnowledgeApiOptions {
   /** 零拷贝外链文件登记（仅本地 Provider 支持）。 */
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
-  uploadDocument?: (input: { name: string; bytes: Uint8Array; baseName?: string }) => Promise<unknown>
+  uploadDocument?: (input: { name: string; bytes: Uint8Array; baseName?: string; group?: string }) => Promise<unknown>
   uploadJobStatus?: (jobId: string) => unknown
   archiveStatus?: () => unknown
   revealPath?: (input: { path: string }) => Promise<unknown>
@@ -693,7 +693,8 @@ async function dispatch(
     const bytes = await readBinary(req, 64 * 1024 * 1024)
     if (bytes.byteLength === 0) throw httpError(400, 'empty file')
     const baseName = url.searchParams.get('baseName')?.trim() || undefined
-    return sendJson(res, 201, await options.uploadDocument({ name, bytes, ...(baseName ? { baseName } : {}) }))
+    const group = url.searchParams.get('group')?.trim() || undefined
+    return sendJson(res, 201, await options.uploadDocument({ name, bytes, ...(baseName ? { baseName } : {}), ...(group ? { group } : {}) }))
   }
   if (segments[0] === 'documents' && segments[1] === 'upload' && segments.length === 3 && segments[2] !== undefined && method === 'GET') {
     requirePermission(actor.permissions, 'read')
@@ -1089,13 +1090,17 @@ async function dispatch(
     const knowledgeBaseIds = sessionId
       ? (await provider.resolveMounts(sessionId, url.searchParams.get('projectId') ?? undefined)).map(mount => mount.knowledgeBaseId)
       : requestedBaseIds.length > 0 ? requestedBaseIds : undefined
-    return sendJson(res, 200, await provider.listDocumentIndex({
+    const page = await provider.listDocumentIndex({
       ...knowledgeBaseIds === undefined ? {} : { knowledgeBaseIds },
       activeKnowledgeBasesOnly: url.searchParams.get('active') === '1',
       ...query === undefined ? {} : { query },
       ...cursor === undefined ? {} : { cursor },
       limit: integerParam(url, 'limit', 60, 1, 100),
-    }))
+    })
+    return sendJson(res, 200, {
+      ...page,
+      items: await enrichDocumentsWithArchiveSource(options.artifactsRoot, page.items),
+    })
   }
 
   if (segments[0] === 'knowledge-shares' && options.knowledgeShares !== undefined) {
@@ -1351,18 +1356,24 @@ async function dispatch(
           total = page.total
           cursor = page.nextCursor
         } while (cursor !== undefined && items.length < limit)
-        return sendJson(res, 200, { items: items.slice(0, limit), total, truncated: items.length < total })
+        return sendJson(res, 200, {
+          items: await enrichDocumentsWithArchiveSource(options.artifactsRoot, items.slice(0, limit)),
+          total,
+          truncated: items.length < total,
+        })
       }
-      return sendJson(res, 200, await provider.listDocuments(
+      const listed = await provider.listDocuments(
         knowledgeBaseId,
         query,
-      ))
+      )
+      return sendJson(res, 200, await enrichDocumentsWithArchiveSource(options.artifactsRoot, listed))
     }
     if (method === 'GET' && segments[1] !== undefined && segments.length === 2) {
       requirePermission(actor.permissions, 'read')
       const document = await provider.getDocument(segments[1])
       if (document === undefined) throw httpError(404, `knowledge document "${segments[1]}" was not found`)
-      return sendJson(res, 200, document)
+      const enriched = await enrichDocumentsWithArchiveSource(options.artifactsRoot, [document])
+      return sendJson(res, 200, enriched[0] ?? document)
     }
     if (method === 'POST' && segments[1] !== undefined && segments[2] === 'finalize' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')
@@ -1941,6 +1952,55 @@ export function assertKnowledgeBrowserRequest(req: IncomingMessage, client: 'man
   }
 }
 
+
+/** 为归档文档补全原始归档文件名与真实二进制大小，确保前端按真实文件类型与大小展示。 */
+async function enrichDocumentsWithArchiveSource<T extends { id: string; sourcePath?: string; sizeBytes?: number }>(
+  root: string | undefined,
+  items: readonly T[],
+): Promise<T[]> {
+  if (root === undefined || items.length === 0) {
+    return [...items]
+  }
+  try {
+    const index = JSON.parse(await readFile(join(root, 'index.json'), 'utf8')) as {
+      artifacts?: Record<string, { entryId?: string; blob?: string; display?: string; path?: string; size?: number }>
+    }
+    const hasBinaryExt = (value: string | undefined): boolean =>
+      typeof value === 'string' && /\.(pdf|docx?|xlsx?|pptx?|csv|tsv|png|jpe?g|webp|gif|bmp|svg|zip|tar|gz)$/iu.test(value.trim())
+    const byEntryId = new Map<string, { sourcePath?: string; sizeBytes?: number }>()
+    for (const record of Object.values(index.artifacts ?? {})) {
+      if (typeof record.entryId !== 'string' || record.entryId.length === 0) continue
+      const candidate = (
+        hasBinaryExt(record.path) ? record.path!
+          : hasBinaryExt(record.blob) ? record.blob!
+            : (record.display ?? record.path ?? record.blob ?? '')
+      ).trim()
+      const size = typeof record.size === 'number' && Number.isFinite(record.size) && record.size > 0 ? record.size : undefined
+      if (candidate.length > 0 || size !== undefined) {
+        byEntryId.set(record.entryId, {
+          ...(candidate.length > 0 ? { sourcePath: candidate } : {}),
+          ...(size !== undefined ? { sizeBytes: size } : {}),
+        })
+      }
+    }
+    if (byEntryId.size === 0) return [...items]
+    return items.map(item => {
+      const resolved = byEntryId.get(item.id)
+      if (resolved === undefined) return item
+      const nextSourcePath = typeof item.sourcePath === 'string' && item.sourcePath.length > 0
+        ? item.sourcePath
+        : resolved.sourcePath
+      const nextSizeBytes = resolved.sizeBytes ?? item.sizeBytes
+      return {
+        ...item,
+        ...(nextSourcePath !== undefined ? { sourcePath: nextSourcePath } : {}),
+        ...(nextSizeBytes !== undefined ? { sizeBytes: nextSizeBytes } : {}),
+      }
+    })
+  } catch {
+    return [...items]
+  }
+}
 
 /** Archived artifact metadata and blob path for a knowledge document. */
 async function archivedArtifactRecord(

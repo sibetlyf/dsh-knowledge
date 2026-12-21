@@ -907,6 +907,16 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--bg, #fff)', color: 'var(--text, #0f172a)' }}>
       {/* 顶部栏 */}
       <header style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderBottom: '1px solid var(--border, #e2e8f0)', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          onClick={props.onClose}
+          title="返回资料库文件列表"
+          style={{
+            height: 28, padding: '0 10px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer',
+            border: '1px solid var(--border, #cbd5e1)', background: 'var(--surface-muted, #f8fafc)', color: 'inherit',
+            display: 'inline-flex', alignItems: 'center', gap: 4,
+          }}
+        >← 返回资料库</button>
         <strong style={{ fontSize: 14 }}>Wiki 与知识图谱</strong>
         <span style={{ fontSize: 12, opacity: 0.7 }}>{graph.nodes.length} 页 · {graph.edges.length} 边 · {(graph.communities ?? []).length} 社区 · {graph.orphans.length} 孤立</span>
         <div style={{ display: 'flex', gap: 4, marginLeft: 8 }}>
@@ -944,7 +954,6 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
           </select>
           <button type="button" onClick={() => { void triggerBuild() }} style={{ height: 28, padding: '0 10px', borderRadius: 6, border: 0, background: '#4f46e5', color: '#fff', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>+ 编译 Wiki 入队</button>
           <button type="button" onClick={() => { void loadAll() }} style={{ height: 28, padding: '0 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>刷新</button>
-          <button type="button" onClick={props.onClose} style={{ height: 28, padding: '0 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>返回文档</button>
         </div>
       </header>
 

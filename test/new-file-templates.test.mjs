@@ -195,6 +195,11 @@ test('buildObsidianWikiGraph 返回资料库自定义文件夹并与 Wiki 页 fo
       promptHash: 'test',
     })
 
+    const docs = await provider.listDocuments(kb.id)
+    const docRow = docs.find(d => d.id === entry.id)
+    assert.ok(docRow)
+    assert.ok(typeof docRow.sizeBytes === 'number' && docRow.sizeBytes > 0)
+
     const graph = await provider.buildObsidianWikiGraph(kb.id)
     assert.ok(Array.isArray(graph.entryFolders))
     const expectedFolder = `${kb.name}/产品设计/Q1规划`

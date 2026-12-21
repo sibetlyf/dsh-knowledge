@@ -413,7 +413,14 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const like = `%${text.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
       args.push(like, like, like)
     }
-    const sql = `SELECT * FROM knowledge_documents${where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`} ORDER BY knowledge_base_id, CASE WHEN rel_path='README.md' THEN 0 ELSE 1 END, rel_path`
+    const sql = `SELECT
+      knowledge_documents.*,
+      (SELECT source_path FROM knowledge_document_sources WHERE entry_id=knowledge_documents.id LIMIT 1) AS source_path,
+      COALESCE(
+        (SELECT source_size FROM knowledge_document_sources WHERE entry_id=knowledge_documents.id AND source_size > 0 LIMIT 1),
+        LENGTH(CAST(content AS BLOB))
+      ) AS size_bytes
+    FROM knowledge_documents${where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`} ORDER BY knowledge_base_id, CASE WHEN rel_path='README.md' THEN 0 ELSE 1 END, rel_path`
     return (this.db.prepare(sql).all(...args) as SqlRow[]).map(rowToDocument)
   }
 

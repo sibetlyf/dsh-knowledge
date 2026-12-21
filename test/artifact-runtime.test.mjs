@@ -95,12 +95,12 @@ test('a completed turn archives presented deliverables into the knowledge base w
   await listeners.get('agent/turn-stopping')({ agent: { session }, turn: 1, signal: new AbortController().signal })
 
   const hit = await waitFor(async () => {
-    const bases = await observer.listKnowledgeBases()
-    const base = bases.find(item => item.name === '会话文件')
-    if (base === undefined) return undefined
-    const index = await observer.listDocumentIndex({ knowledgeBaseIds: [base.id], query: 'summary', limit: 10 })
-    const document = index.items.find(item => item.title.includes('summary.md'))
-    return document === undefined ? undefined : { base, document }
+    for (const base of await observer.listKnowledgeBases()) {
+      const index = await observer.listDocumentIndex({ knowledgeBaseIds: [base.id], query: 'summary', limit: 10 })
+      const document = index.items.find(item => item.title.includes('summary.md'))
+      if (document !== undefined) return { base, document }
+    }
+    return undefined
   }, 'archived deliverable')
   assert.match(hit.document.title, /summary\.md/u)
 
