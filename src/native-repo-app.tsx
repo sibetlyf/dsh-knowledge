@@ -751,11 +751,16 @@ export function isEditableTextDocument(sourcePath: string | undefined): boolean 
  * content hash with no extension) instead of the original file. The display
  * name always keeps it, so it decides the format when the path cannot.
  */
-export function isTextSelection(selection: { sourcePath?: string | undefined; title?: string | undefined }): boolean {
-  const extension = sourceExtension(selection.sourcePath)
-  if (extension.length > 0) return TEXT_EXTENSIONS.has(extension)
-  const titleExtension = sourceExtension(selection.title)
-  return titleExtension.length === 0 || TEXT_EXTENSIONS.has(titleExtension)
+export function isTextSelection(selection: { sourcePath?: string | undefined; relPath?: string | undefined; title?: string | undefined }): boolean {
+  // 网页抓取的条目可能 sourcePath 指向外部 URL/临时路径，但 relPath/title 是 .md；
+  // 只要任一名字带可编辑文本扩展名，就按文本编辑器打开，而不是走二进制原件预览。
+  for (const candidate of [selection.sourcePath, selection.relPath, selection.title]) {
+    const extension = sourceExtension(candidate)
+    if (extension.length > 0 && TEXT_EXTENSIONS.has(extension)) return true
+  }
+  const extensions = [selection.sourcePath, selection.relPath, selection.title].map(sourceExtension).filter(extension => extension.length > 0)
+  if (extensions.length === 0) return true
+  return false
 }
 
 
@@ -5153,6 +5158,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       : `${apiBase}/${selection.artifactUrl}`
 
   const [previewUrl, setPreviewUrl] = useState<string>()
+  const [previewMarkdown, setPreviewMarkdown] = useState<string>()
   const [previewError, setPreviewError] = useState('')
   const previewMetaRef = useRef({ relPath: selection.relPath, title: selection.title })
   previewMetaRef.current = { relPath: selection.relPath, title: selection.title }
@@ -5161,6 +5167,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     const controller = new AbortController()
     let objectUrl: string | undefined
     setPreviewUrl(undefined)
+    setPreviewMarkdown(undefined)
     setPreviewError('')
     const candidateUrls = [fileUrl]
     if (apiBase !== undefined && selection.artifactUrl !== undefined && !selection.id.startsWith('artifact:')) {
@@ -5190,6 +5197,10 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       const isPdf = hasPdfMagic || /\.pdf$/i.test(previewMetaRef.current.relPath || previewMetaRef.current.title) || contentType.includes('pdf')
       if (isPdf && !hasPdfMagic) {
         throw new Error('返回的不是有效 PDF 文件内容，请刷新或切换「OCR / 解析文本」查看')
+      }
+      if (!isPdf && /markdown/i.test(contentType)) {
+        setPreviewMarkdown(new TextDecoder().decode(buf))
+        return
       }
       const blob = new Blob([buf], { type: isPdf ? 'application/pdf' : (contentType || 'application/octet-stream') })
       objectUrl = URL.createObjectURL(blob)
@@ -5373,7 +5384,9 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
               </p>
             </>
             : <iframe className="dsh-knowledge-repo-file-frame" src={univerUrl} title={`${title} · Univer`} />
-          : previewError.length > 0
+          : previewMarkdown !== undefined
+            ? <div className="dsh-knowledge-repo-markdown dsh-knowledge-repo-readonly" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '14px 20px' }} dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(previewMarkdown) }} />
+            : previewError.length > 0
             ? <p className="dsh-knowledge-repo-error" role="alert">{previewError}（可点击上方「OCR / 解析文本」查看已提取内容）</p>
             : previewUrl === undefined
               ? <p className="dsh-knowledge-repo-hint" role="status">正在准备文件预览…</p>
