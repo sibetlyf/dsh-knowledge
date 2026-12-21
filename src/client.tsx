@@ -35,6 +35,7 @@ import { settingsSurfaceCss } from './settings-surface.js'
 import { registerMainPanel } from './main-panel-compat.js'
 import { installCitationLinks } from './citation-links.js'
 import { SessionRetrievalSection } from './session-retrieval-view.js'
+import { RetrievalTurnCards } from './retrieval-turn-cards.js'
 import type { RetrievalReference } from './knowledge-retrieval.js'
 import activityCss from './knowledge-activity.css'
 import { createKnowledgeActivityController, type KnowledgeActivityController } from './knowledge-activity-controller.js'
@@ -92,6 +93,24 @@ export function apply(ctx: ClientContext): void {
       (documentId, knowledgeBaseId) => workspace.openDocument({ view: 'entries', knowledgeBaseId, documentId }),
     )), 'dsh-knowledge: @ knowledge documents')
   })
+  // 主会话：每个完成回答的回合末尾，若该回合成功检索到资料，展示「关系结构」与「引用」两张卡片。
+  ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+    name: 'conversation.chat.turnTail',
+    id: `${PLUGIN_ID}/retrieval-cards`,
+    inject: (sessionId: string) => ({ sessionId }),
+  }, (props: PropsRuntime<'conversation.chat.turnTail'> & { sessionId: string }) => (
+    <RetrievalTurnCards
+      sessionId={props.sessionId}
+      turn={props.turn.turn}
+      onOpenReference={reference => {
+        if (reference.kind === 'document' && reference.knowledgeBaseId !== undefined) {
+          workspace.openDocument({ view: 'entries', knowledgeBaseId: reference.knowledgeBaseId, documentId: reference.readId })
+        } else {
+          workspace.open()
+        }
+      }}
+    />
+  )))
   // DSH 0.3.0 原生左侧导航入口（sidebar.panellist）+ 持久化主面板（main keyed slot，含原生嵌入式会话子槽）
   const layoutApi = ctx.layout as unknown as { selectPanel?: (id: string | null) => void }
   if (typeof layoutApi.selectPanel === 'function') {

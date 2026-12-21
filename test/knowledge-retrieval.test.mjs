@@ -151,7 +151,12 @@ test('kb_search fuses wiki + raw sources with RRF, blends graph and records a si
   const exec = {
     callId: 'call-1',
     signal: new AbortController().signal,
-    agent: { session: { id: 'sess-1', header: { cwd: 'G:/work' }, snapshotEvents: () => [] } },
+    agent: {
+      session: {
+        id: 'sess-1', header: { cwd: 'G:/work' },
+        snapshotEvents: () => [{ type: 'user/message', seq: 1, data: { turn: 3, message: { content: [{ type: 'text', text: 'Transformer 架构' }] } } }],
+      },
+    },
   }
   const output = await byName.get('kb_search').execute({ query: 'Transformer 架构', limit: 5 }, exec)
   assert.match(output, /检索结果（模式 hybrid/)
@@ -165,6 +170,10 @@ test('kb_search fuses wiki + raw sources with RRF, blends graph and records a si
   assert.equal(snap.snapshot.tool, 'kb_search')
   assert.equal(snap.snapshot.callId, 'call-1')
   assert.equal(snap.snapshot.mode, 'hybrid')
+  assert.equal(snap.snapshot.turn, 3)
+  assert.ok(snap.snapshot.relations.nodes.some(node => node.title === 'Transformer 架构' && node.kind === 'reference'))
+  assert.ok(snap.snapshot.relations.nodes.some(node => node.title === 'Attention 注意力'))
+  assert.ok(snap.snapshot.relations.edges.some(edge => edge.relation === 'wikilink' || edge.relation === 'related'))
   assert.ok(snap.snapshot.counts.graphHits >= 1)
   assert.ok(snap.snapshot.references.some(ref => ref.title === 'Attention 注意力' && ref.graphRelations?.includes('Transformer 架构')))
 
@@ -175,20 +184,21 @@ test('kb_search fuses wiki + raw sources with RRF, blends graph and records a si
   assert.equal(recorded.length, before)
 })
 
-test('TrinityStore stores and returns retrieval snapshots; activity endpoint exposes the latest', async (t) => {
+test('TrinityStore stores retrieval snapshots per turn; activity endpoint exposes latest or an explicit turn', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-kn-retrieval-'))
   const provider = new LocalKnowledgeProvider(join(dir, 'knowledge.sqlite'))
   t.after(async () => { await provider.close(); await rm(dir, { recursive: true, force: true }) })
   const snapshot = {
-    callId: 'call-store-1', tool: 'kb_search', query: 'Transformer', createdAt: new Date().toISOString(),
+    callId: 'call-store-1', tool: 'kb_search', query: 'Transformer', createdAt: new Date().toISOString(), turn: 1,
     mode: 'hybrid', counts: { tokenHits: 2, sourceHits: 1, graphHits: 1, returned: 2 },
     references: [{ id: 'wiki:kb:transformer', readId: 'wiki:transformer', kind: 'wiki', title: 'Transformer 架构', source: 'Graph', channels: ['wiki', 'graph'], snippet: '...', score: 0.03, graphRelations: ['Transformer 架构'] }],
   }
   provider.trinity.recordRetrievalSnapshot('sess-store', snapshot)
+  provider.trinity.recordRetrievalSnapshot('sess-store', { ...snapshot, callId: 'call-store-2', turn: 2, query: 'second' })
   const listed = provider.trinity.listRetrievalSnapshots('sess-store', 5)
-  assert.equal(listed.length, 1)
-  assert.equal(listed[0].callId, 'call-store-1')
-  assert.equal(listed[0].references[0].title, 'Transformer 架构')
+  assert.equal(listed.length, 2)
+  assert.equal(listed[0].callId, 'call-store-2')
+  assert.equal(listed[1].references[0].title, 'Transformer 架构')
   // also available through the conversation-sidebar activity API
   let handler
   registerKnowledgeActivityControl({
@@ -202,7 +212,9 @@ test('TrinityStore stores and returns retrieval snapshots; activity endpoint exp
   const response = await fetch(`${origin}${KNOWLEDGE_ACTIVITY_PATH}/retrieval?sessionId=sess-store`, { headers: { 'x-dsh-knowledge-client': 'conversation-web', origin } })
   assert.equal(response.status, 200)
   const body = await response.json()
-  assert.equal(body.snapshot.callId, 'call-store-1')
+  assert.equal(body.snapshot.callId, 'call-store-2')
+  const turn1 = await (await fetch(`${origin}${KNOWLEDGE_ACTIVITY_PATH}/retrieval?sessionId=sess-store&turn=1`, { headers: { 'x-dsh-knowledge-client': 'conversation-web', origin } })).json()
+  assert.equal(turn1.snapshot.callId, 'call-store-1')
   const missing = await fetch(`${origin}${KNOWLEDGE_ACTIVITY_PATH}/retrieval?sessionId=sess-none`, { headers: { 'x-dsh-knowledge-client': 'conversation-web', origin } })
   assert.equal((await missing.json()).snapshot, null)
 })

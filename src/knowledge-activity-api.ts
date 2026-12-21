@@ -150,8 +150,10 @@ export interface SessionRetrievalPayload {
 export async function loadSessionRetrieval(
   sessionId: string,
   signal?: AbortSignal,
+  turn?: number,
 ): Promise<SessionRetrievalPayload> {
   const params = new URLSearchParams({ sessionId })
+  if (turn !== undefined) params.set('turn', String(turn))
   const value = await request(`retrieval?${params}`, signal)
   if (!isRecord(value) || typeof value.sessionId !== 'string') {
     throw new Error('会话检索引用接口返回了无效数据。')

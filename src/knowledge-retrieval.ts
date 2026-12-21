@@ -63,14 +63,37 @@ export interface RetrievalCounts {
   returned: number
 }
 
+export interface RetrievalRelationNode {
+  id: string
+  title: string
+  kind: 'reference' | 'context'
+  /** 对应 references[].id；context 邻接页没有引用条目 */
+  referenceId?: string
+}
+
+export interface RetrievalRelationEdge {
+  source: string
+  target: string
+  relation: 'wikilink' | 'related'
+}
+
+export interface RetrievalRelationStructure {
+  nodes: RetrievalRelationNode[]
+  edges: RetrievalRelationEdge[]
+}
+
 export interface RetrievalSnapshot {
   callId: string
   tool: 'kb_search' | 'kb_source_search' | 'kb_graph_search'
   query: string
   createdAt: string
+  /** 本次检索所在的 DSH 回合号（1 起）；供主会话在对应回答后展示卡片 */
+  turn?: number
   mode: 'keyword' | 'hybrid'
   counts: RetrievalCounts
   references: RetrievalReference[]
+  /** 成功检索得到的知识关系结构（引用页 + 一跳上下文 + 链接方向） */
+  relations?: RetrievalRelationStructure
 }
 
 export interface KeywordFields {
@@ -561,6 +584,76 @@ export function referenceSourceLabel(ref: RetrievalReference): string {
   if (ref.channels.includes('graph')) labels.push('图谱')
   if (labels.length === 0) return ref.source
   return labels.join('+')
+}
+
+/**
+ * 生成主会话「关系结构」卡片的数据：引用节点全部保留，并补充：
+ *  - 引用页之间直接的 [[wikilink]] 边；frontmatter related 已在图谱邻接里；
+ *  - graphRelations 反映的 种子 → 邻居 关联边；
+ *  - 引用页的一跳上下文节点（仅用于解释结构，不计入引用列表）。
+ * 节点默认上限 18，按“引用优先、上下文随后”的顺序截断。
+ */
+export function buildRelationStructure(
+  pages: readonly WikiPageRecord[],
+  references: readonly RetrievalReference[],
+  maxNodes = 18,
+): RetrievalRelationStructure {
+  const graph = buildWikiGraph(pages)
+  const nodes = new Map<string, RetrievalRelationNode>()
+  const edges = new Map<string, RetrievalRelationEdge>()
+  const refIdByTitle = new Map<string, string>()
+  const titleToPageId = new Map<string, string>()
+  for (const [id, page] of graph.pages) {
+    titleToPageId.set(page.title, id)
+    titleToPageId.set(normalizeGraphAlias(page.title), id)
+  }
+  for (const ref of references) {
+    nodes.set(ref.id, { id: ref.id, title: ref.title, kind: 'reference', referenceId: ref.id })
+    refIdByTitle.set(ref.title, ref.id)
+  }
+  const addEdge = (source: string, target: string, relation: RetrievalRelationEdge['relation']): void => {
+    if (source === target || !nodes.has(source) || !nodes.has(target)) return
+    const key = `${source}\u0000${target}\u0000${relation}`
+    if (!edges.has(key)) edges.set(key, { source, target, relation })
+  }
+  // 图谱扩展：邻居 → 种子（graphRelations 存的是种子标题）
+  for (const ref of references) {
+    for (const title of ref.graphRelations ?? []) {
+      let sourceId = refIdByTitle.get(title)
+      if (sourceId === undefined) {
+        const pageId = titleToPageId.get(title) ?? titleToPageId.get(normalizeGraphAlias(title))
+        if (pageId === undefined) continue
+        const page = graph.pages.get(pageId)
+        if (page === undefined) continue
+        sourceId = pageId
+        if (!nodes.has(sourceId)) {
+          if (nodes.size >= maxNodes) continue
+          nodes.set(sourceId, { id: sourceId, title: page.title, kind: 'context' })
+        }
+      }
+      addEdge(sourceId, ref.id, 'related')
+    }
+  }
+  // 引用页之间的直接链接（A 的正文链接到 B → A → B）
+  for (const ref of references) {
+    if (ref.kind !== 'wiki' || !graph.pages.has(ref.id)) continue
+    for (const neighborId of graph.adjacency.get(ref.id) ?? []) {
+      if (nodes.has(neighborId)) addEdge(ref.id, neighborId, 'wikilink')
+    }
+  }
+  // 引用页的一跳上下文节点（只解释结构，不是引用）
+  const titleOf = (id: string): string => graph.pages.get(id)?.title ?? id
+  for (const ref of references) {
+    if (ref.kind !== 'wiki' || !graph.pages.has(ref.id)) continue
+    const neighbors = [...(graph.adjacency.get(ref.id) ?? [])].sort((a, b) => titleOf(a).localeCompare(titleOf(b), 'zh-CN'))
+    for (const neighborId of neighbors) {
+      if (nodes.has(neighborId) || !graph.pages.has(neighborId)) continue
+      if (nodes.size >= maxNodes) break
+      nodes.set(neighborId, { id: neighborId, title: titleOf(neighborId), kind: 'context' })
+      addEdge(ref.id, neighborId, 'related')
+    }
+  }
+  return { nodes: [...nodes.values()], edges: [...edges.values()] }
 }
 
 /** 给工具文本输出用的统一引用编号列表。 */

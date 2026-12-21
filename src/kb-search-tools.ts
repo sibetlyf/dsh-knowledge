@@ -4,12 +4,14 @@ import type { KnowledgeProvider } from './provider.js'
 import type { RuntimeContextLike, ToolDefinitionLike, ToolRunContextLike } from './runtime.js'
 import {
   blendGraphNeighbors,
+  buildRelationStructure,
   formatReferences,
   rrfFuse,
   searchSourceKeyword,
   searchWikiKeyword,
   type RetrievalCounts,
   type RetrievalReference,
+  type RetrievalRelationStructure,
   type RetrievalSnapshot,
 } from './knowledge-retrieval.js'
 
@@ -34,6 +36,21 @@ function sessionIdOf(exec: ToolRunContextLike): string | undefined {
 function projectIdOf(exec: ToolRunContextLike): string | undefined {
   const cwd = exec.agent?.session?.header?.cwd
   return typeof cwd === 'string' && cwd.trim().length > 0 ? cwd : undefined
+}
+
+/** 工具执行时没有直接给出 turn；从当前会话已有事件里取最大的 turn 号。 */
+function currentTurnOf(exec: ToolRunContextLike): number | undefined {
+  try {
+    const events = exec.agent?.session?.snapshotEvents?.() ?? []
+    let max = 0
+    for (const event of events) {
+      const turn = Number((event as { data?: { turn?: unknown } } | undefined)?.data?.turn)
+      if (Number.isFinite(turn) && turn > max) max = turn
+    }
+    return max > 0 ? max : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function recordSnapshot(provider: KnowledgeProvider, exec: ToolRunContextLike, snapshot: RetrievalSnapshot): void {
@@ -90,15 +107,21 @@ async function sourceEntriesFor(ctx: SearchContext): Promise<Array<{ id: string;
   }
 }
 
-function newSnapshot(tool: RetrievalSnapshot['tool'], exec: ToolRunContextLike, query: string, mode: RetrievalSnapshot['mode'], counts: RetrievalCounts, references: RetrievalReference[]): RetrievalSnapshot {
+function newSnapshot(
+  tool: RetrievalSnapshot['tool'], exec: ToolRunContextLike, query: string, mode: RetrievalSnapshot['mode'],
+  counts: RetrievalCounts, references: RetrievalReference[], relations?: RetrievalRelationStructure,
+): RetrievalSnapshot {
+  const turn = currentTurnOf(exec)
   return {
     callId: typeof exec.callId === 'string' && exec.callId.length > 0 ? exec.callId : randomUUID(),
     tool,
     query,
     createdAt: new Date().toISOString(),
+    ...(turn === undefined ? {} : { turn }),
     mode,
     counts,
     references,
+    ...(relations === undefined ? {} : { relations }),
   }
 }
 
@@ -176,7 +199,8 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         graphHits: blended.graphHits,
         returned: references.length,
       }
-      const snapshot = newSnapshot('kb_search', exec, query, mode, counts, references)
+      const relations = references.length > 0 ? buildRelationStructure(pages, references) : undefined
+      const snapshot = newSnapshot('kb_search', exec, query, mode, counts, references, relations)
       recordSnapshot(provider, exec, snapshot)
       return formatReferences(references, { mode, counts })
     },

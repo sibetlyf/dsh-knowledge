@@ -10,8 +10,9 @@ test('browser bundle supports legacy conversation and new keyed main workspaces'
   assert.match(source, /managementPath/)
   assert.match(source, /\\u8FD9\\u53F0 DSH \\u672A\\u542F\\u7528/)
   assert.match(source, /\\u91CD\\u8BD5/)
-  // 回写状态不再渲染到主对话，但「管理回写」入口仍在资料库里。
-  assert.doesNotMatch(source, /conversation\.chat\.turnTail/)
+  // 主对话回合末只挂检索结果卡片（关系结构 + 引用）；「管理回写」入口仍在资料库里，回写状态不在主对话。
+  assert.match(source, /conversation\.chat\.turnTail/)
+  assert.match(source, /data-knowledge-retrieval-cards/)
   assert.match(source, /writeback/)
   assert.match(source, /openDocument/)
   assert.match(source, /knowledgeBaseId/)

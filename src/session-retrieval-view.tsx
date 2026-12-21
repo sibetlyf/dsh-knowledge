@@ -47,7 +47,7 @@ function truncateLabel(value: string, max = 11): string {
   return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('')}…`
 }
 
-function RetrievalReferenceGraph({
+export function RetrievalReferenceGraph({
   references,
   onOpenReference,
 }: {

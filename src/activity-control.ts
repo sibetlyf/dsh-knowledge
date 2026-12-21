@@ -61,7 +61,12 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, provider: Kno
   // 最近一次成功检索的引用与关系快照（供 DSH 原生会话侧边栏展示）
   if (segments[0] === 'retrieval' && segments.length === 1) {
     if (!provider.trinity) return sendJson(res, 200, { sessionId, supported: false, snapshot: null })
-    const [snapshot] = provider.trinity.listRetrievalSnapshots(sessionId, 1)
+    const snapshots = provider.trinity.listRetrievalSnapshots(sessionId, 20)
+    const turnRaw = url.searchParams.get('turn')
+    const wantedTurn = turnRaw !== null && /^\d+$/u.test(turnRaw) ? Number(turnRaw) : undefined
+    const snapshot = wantedTurn === undefined
+      ? snapshots[0]
+      : snapshots.find(item => item.turn === wantedTurn)
     return sendJson(res, 200, { sessionId, supported: true, snapshot: snapshot ?? null })
   }
 
