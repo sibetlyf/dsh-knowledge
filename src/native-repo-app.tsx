@@ -4809,6 +4809,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       setUniverUrl(undefined)
       setOfficeHandle(undefined)
       setOfficeNotice('已保存为新版本')
+      setReloadToken(value => value + 1)
     } catch (failure) {
       setUniverError(errorMessage(failure))
     } finally {

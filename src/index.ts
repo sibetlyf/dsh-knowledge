@@ -1478,6 +1478,10 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             forgetOfficeCopy(input.handleId)
             return { bytes, name: copy.name }
           } }),
+          saveOfficeArtifact: async (input: { artifactId: string; bytes: Uint8Array; name: string }) => {
+            if (artifactArchiver === undefined) return { status: 503, body: { error: '制品归档未启用，无法写回保存的 Office 文件' } }
+            return await artifactArchiver.replaceArtifactBytes(input.artifactId, input.bytes)
+          },
           ...(managementProvider === undefined ? {} : { univerOpen: async (input: { documentId: string; name: string; source: string }) => {
             const service = resolveUniver()
             if (service === undefined) throw new Error('dsh-univer-office 未加载')

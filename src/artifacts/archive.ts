@@ -323,6 +323,67 @@ export class ArtifactArchiver {
     await this.flush()
   }
 
+  /**
+   * Replace an archived artifact's bytes (for example after Office editing) and
+   * refresh its knowledge document in place. The bytes must go through the
+   * archiver: it owns the manifest records, so a later manifest flush must not
+   * overwrite the saved blob with a stale record.
+   */
+  async replaceArtifactBytes(artifactId: string, bytes: Uint8Array): Promise<{ status: number; body: Record<string, unknown> }> {
+    await this.load()
+    await this.tail.catch(() => undefined)
+    const found = [...this.records.entries()].find(([key, record]) => record.id === artifactId || key === artifactId)
+    if (found === undefined) return { status: 404, body: { error: `artifact ${artifactId} was not found` } }
+    const [key, previous] = found
+    const buffer = Buffer.from(bytes)
+    const sha256 = createHash('sha256').update(buffer).digest('hex')
+    const blob = this.blobPath(sha256, previous.extension)
+    await this.writeBlob(blob, buffer)
+    const content = extractArtifactContent(previous.extension, buffer, this.options.maxContentChars)
+    const current = await this.options.provider.get(previous.entryId)
+    const context: ArtifactIngestContext = {
+      sessionId: previous.sessionId ?? 'office-edit',
+      turn: previous.turn ?? Date.now(),
+      ...(typeof current?.group === 'string' && current.group.trim().length > 0 ? { group: current.group } : {}),
+    }
+    const draft = this.buildDraft({
+      baseId: previous.knowledgeBaseId,
+      input: {
+        key,
+        path: previous.path,
+        display: previous.display,
+        bytes: buffer,
+        extension: previous.extension,
+        source: previous.source,
+        mediaType: previous.mediaType,
+        ...(previous.description === undefined ? {} : { description: previous.description }),
+      },
+      sha256,
+      blob,
+      content,
+      context,
+      projectId: undefined,
+    })
+    const entry = current !== undefined && current.status === 'active' && current.documentState === 'open'
+      ? await this.options.provider.update(current.id, draft, undefined, current.version)
+      : await this.createOrRecover(draft)
+    const record: ArtifactRecord = {
+      ...previous,
+      sha256,
+      size: buffer.length,
+      contentKind: content.kind,
+      updatedAt: this.now().toISOString(),
+      version: (previous.version ?? 1) + 1,
+      blob,
+      entryId: entry.id,
+      textChars: content.text.length,
+    }
+    this.records.set(key, record)
+    this.dirty = true
+    await this.persist()
+    return { status: 200, body: { id: artifactId, version: record.version, sha256, size: record.size, entryId: entry.id, knowledgeVersion: entry.version } }
+  }
+
   private async run(candidates: readonly ArtifactCandidate[], context: ArtifactIngestContext): Promise<ArtifactIngestSummary> {
     const summary: ArtifactIngestSummary = { ...EMPTY_SUMMARY, items: [] }
     if (this.closed) return summary

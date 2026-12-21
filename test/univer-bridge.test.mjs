@@ -50,9 +50,9 @@ test('Office copy imports to trunk and opens the session-scoped editable Unit', 
     ensureGateway: async () => ({ ok: true, gateway: `http://127.0.0.1:${gateway.address().port}` }),
     newFile: async ({ file }) => writeFile(file, ''),
     fileState: async () => ({ viewerUrl: '/univer-viewer/?file=authorized-key' }),
-  }, { workspace, sessionId: 'session-1', name: 'sample.pptx', bytes: new Uint8Array([1, 2]) })
+  }, { workspace, sessionId: 'session-1', name: 'sample.pptx', bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]) })
   assert.deepEqual(requests, [
-    '/uf/authorized-key/universer-api/stream/file/upload?source=1&flate=false&size=2',
+    '/uf/authorized-key/universer-api/stream/file/upload?source=1&flate=false&size=4',
     '/uf/authorized-key/universer-api/exchange/3/import',
     '/uf/authorized-key/universer-api/exchange/task/task-1',
   ])

@@ -116,6 +116,8 @@ export interface KnowledgeApiOptions {
   univerOpenPath?: (input: { name: string; source: string }) => Promise<unknown>
   univerOfficeCopy?: (input: { sessionId: string; name: string; bytes: Uint8Array }) => Promise<{ url: string; handleId: string }>
   univerOfficeExport?: (input: { handleId: string }) => Promise<{ bytes: Uint8Array; name: string }>
+  /** Save edited Office bytes through the archive owner (blob + knowledge entry text/version in sync). */
+  saveOfficeArtifact?: (input: { artifactId: string; bytes: Uint8Array; name: string }) => Promise<{ status: number; body: Record<string, unknown> }>
   univerOfficeDiscard?: (input: { handleId: string }) => Promise<{ discarded: boolean }>
   univerExport?: (input: { documentId: string; source: string; file: string; worktreeId: string; unitId: string }) => Promise<unknown>
   gitSync?: {
@@ -476,7 +478,9 @@ async function dispatch(
       if (options.univerOfficeExport === undefined) throw httpError(501, 'Univer Office 导出未启用')
       const body = await readObject(req)
       const exported = await options.univerOfficeExport({ handleId: requiredString(body.handleId, 'handleId') })
-      const replaced = await replaceArtifactBytes({ root: artifactsRoot }, segments[1] as string, exported.bytes)
+      const replaced = options.saveOfficeArtifact !== undefined
+        ? await options.saveOfficeArtifact({ artifactId: segments[1] as string, bytes: exported.bytes, name: exported.name })
+        : await replaceArtifactBytes({ root: artifactsRoot }, segments[1] as string, exported.bytes)
       if (replaced.status !== 200) {
         throw httpError(replaced.status, typeof (replaced.body as { error?: string }).error === 'string'
           ? (replaced.body as { error: string }).error
@@ -551,8 +555,12 @@ async function dispatch(
     const body = await readObject(req)
     if (typeof body.handleId === 'string' && body.handleId.length > 0 && options.univerOfficeExport !== undefined) {
       const exported = await options.univerOfficeExport({ handleId: body.handleId })
-      if (resolvedSource.kind === 'artifact' && options.artifactsRoot !== undefined) {
-        const replaced = await replaceArtifactBytes({ root: options.artifactsRoot }, resolvedSource.artifactId, exported.bytes)
+      if (resolvedSource.kind === 'artifact') {
+        const replaced = options.saveOfficeArtifact !== undefined
+          ? await options.saveOfficeArtifact({ artifactId: resolvedSource.artifactId, bytes: exported.bytes, name: exported.name })
+          : options.artifactsRoot === undefined
+            ? { status: 503, body: { error: 'artifacts root is not configured' } }
+            : await replaceArtifactBytes({ root: options.artifactsRoot }, resolvedSource.artifactId, exported.bytes)
         if (replaced.status !== 200) {
           throw httpError(replaced.status, typeof (replaced.body as { error?: string }).error === 'string'
             ? (replaced.body as { error: string }).error
