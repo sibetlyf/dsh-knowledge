@@ -11,6 +11,7 @@ import { BlockNoteView } from '@blocknote/mantine'
 import { useCreateBlockNote } from '@blocknote/react'
 import mantineCss from '@blocknote/mantine/style.css'
 import { createElement } from 'react'
+import { fallbackPlainTaskLists, prepareMarkdownForBlockNote } from './blocknote-markdown.js'
 
 export interface BlockNoteLocalOptions {
   host: HTMLElement
@@ -51,6 +52,17 @@ function ensureStyles(): void {
   document.head.append(style)
 }
 
+async function parseMarkdownBlocks<T>(editor: { tryParseMarkdownToBlocks(markdown: string): Promise<T> }, markdown: string): Promise<T> {
+  const prepared = prepareMarkdownForBlockNote(markdown)
+  try {
+    return await editor.tryParseMarkdownToBlocks(prepared)
+  } catch (error) {
+    // 兜底：如果仍有无法解析的任务列表结构，去掉复选框标记按普通列表导入，
+    // 避免整个编辑器空白或报错。
+    try { return await editor.tryParseMarkdownToBlocks(fallbackPlainTaskLists(prepared)) } catch { throw error }
+  }
+}
+
 /** Mount the bundled BlockNote editor; resolves after the first parse. */
 export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promise<BlockNoteLocalHandle> {
   ensureStyles()
@@ -66,7 +78,7 @@ export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promi
       void (async () => {
         try {
           if (options.markdown.trim().length > 0) {
-            const blocks = await editor.tryParseMarkdownToBlocks(options.markdown)
+            const blocks = await parseMarkdownBlocks(editor, options.markdown)
             if (cancelled) return
             editor.replaceBlocks(editor.document, blocks)
           }
@@ -92,7 +104,7 @@ export async function mountBlockNoteLocal(options: BlockNoteLocalOptions): Promi
       return () => { cancelled = true; off?.() }
     }, [editor])
     pendingLoad = async (markdown: string) => {
-      const blocks = markdown.trim().length === 0 ? [] : await editor.tryParseMarkdownToBlocks(markdown)
+      const blocks = markdown.trim().length === 0 ? [] : await parseMarkdownBlocks(editor, markdown)
       editor.replaceBlocks(editor.document, blocks)
       latest = markdown
     }

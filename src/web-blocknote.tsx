@@ -15,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { useCreateBlockNote } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/mantine'
 import type { BlockNoteEditor } from '@blocknote/core'
+import { fallbackPlainTaskLists, prepareMarkdownForBlockNote } from './blocknote-markdown.js'
 
 /** BlockNote 的泛型 schema 很难在跨包边界精确书写；这一层只做透传，用宽松别名。 */
 type AnyBlockNoteEditor = BlockNoteEditor<any, any, any>
@@ -60,7 +61,15 @@ function Surface({ initialMarkdown, readOnly, theme, onChange, onSave, onReady }
       }
       try {
         const parse = (editor as unknown as { tryParseMarkdownToBlocks?: (markdown: string) => Promise<unknown[]> }).tryParseMarkdownToBlocks
-        const blocks = typeof parse === 'function' ? await parse.call(editor, initialMarkdown) : undefined
+        let blocks: unknown[] | undefined
+        if (typeof parse === 'function') {
+          const prepared = prepareMarkdownForBlockNote(initialMarkdown)
+          try {
+            blocks = await parse.call(editor, prepared)
+          } catch (error) {
+            try { blocks = await parse.call(editor, fallbackPlainTaskLists(prepared)) } catch { throw error }
+          }
+        }
         if (!cancelled && Array.isArray(blocks) && blocks.length > 0) {
           editor.replaceBlocks(editor.document, blocks as never[])
         }

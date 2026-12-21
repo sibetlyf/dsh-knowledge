@@ -6,6 +6,8 @@
  * client bundle (bundling both produced a duplicate dispatcher). The CDN pins
  * React once for every BlockNote package so hooks stay on one copy.
  */
+import { fallbackPlainTaskLists, prepareMarkdownForBlockNote } from './blocknote-markdown.js'
+
 export interface BlockNoteCdnOptions {
   host: HTMLElement
   markdown: string
@@ -112,6 +114,14 @@ export async function mountBlockNoteCdn(options: BlockNoteCdnOptions): Promise<B
   let latest: string | undefined
   let serializing = false
   let pendingLoad: ((markdown: string) => Promise<void>) | undefined
+  async function parseMarkdown(editor: BlockNoteEditorLike, markdown: string): Promise<unknown[]> {
+    const prepared = prepareMarkdownForBlockNote(markdown)
+    try {
+      return await editor.tryParseMarkdownToBlocks(prepared)
+    } catch (error) {
+      try { return await editor.tryParseMarkdownToBlocks(fallbackPlainTaskLists(prepared)) } catch { throw error }
+    }
+  }
 
   function Island(): React.ReactElement {
     const editor = modules.useCreateBlockNote()
@@ -120,7 +130,7 @@ export async function mountBlockNoteCdn(options: BlockNoteCdnOptions): Promise<B
       void (async () => {
         try {
           if (options.markdown.trim().length > 0) {
-            const blocks = await editor.tryParseMarkdownToBlocks(options.markdown)
+            const blocks = await parseMarkdown(editor, options.markdown)
             if (cancelled) return
             editor.replaceBlocks(editor.document, blocks)
           }
@@ -143,6 +153,11 @@ export async function mountBlockNoteCdn(options: BlockNoteCdnOptions): Promise<B
           })
           .catch(() => { serializing = false })
       })
+      pendingLoad = async (markdown: string) => {
+        const blocks = markdown.trim().length === 0 ? [] : await parseMarkdown(editor, markdown)
+        editor.replaceBlocks(editor.document, blocks)
+        latest = markdown
+      }
       return () => { cancelled = true; off() }
     }, [editor])
     return h(modules.BlockNoteView as unknown as React.FunctionComponent<Record<string, unknown>>, {
