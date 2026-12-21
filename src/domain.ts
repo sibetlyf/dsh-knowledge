@@ -104,6 +104,11 @@ export interface KnowledgeDocument {
   sourceOrigin?: string
   /** 来源会话轮次（可选）。 */
   sourceTurn?: number
+  /** 外部文档连接器来源平台（如 tencent-docs / feishu / notion / wps）。 */
+  remoteProvider?: string
+  remoteProviderLabel?: string
+  /** 文件或正文占用字节数。 */
+  sizeBytes?: number
   createdAt: string
   updatedAt: string
 }

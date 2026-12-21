@@ -86,19 +86,53 @@ export function apply(ctx: ClientContext): void {
       noteId => workspace.openDocument({ view: 'notes', noteId }),
     )), 'dsh-knowledge: @ note documents')
   })
-  // Native DSH sidebar tab when dsh-better-sidebar is installed. Optional on purpose.
-  ctx.inject(['betterSidebar'], scoped => {
-    const sidebar = (scoped as unknown as { betterSidebar?: { registerTab?: (descriptor: unknown) => () => void } }).betterSidebar
-    if (sidebar?.registerTab === undefined) return
-    scoped.effect(() => sidebar.registerTab!({
-      id: `${PLUGIN_ID}:knowledge`,
-      title: () => '资料库',
-      order: 40,
-      component: (props: { scope?: { sessionId?: string } }) => (
-        <KnowledgeSidebarTab sessionId={props.scope?.sessionId} />
-      ),
-    }), 'dsh-knowledge: native sidebar tab')
-  })
+  // DSH 0.3.0 原生左侧导航入口（sidebar.panellist）+ 持久化主面板（main keyed slot，含原生嵌入式会话子槽）
+  const layoutApi = ctx.layout as unknown as { selectPanel?: (id: string | null) => void }
+  if (typeof layoutApi.selectPanel === 'function') {
+    const slotsAny = ctx.slots as unknown as {
+      inject(name: string, fn: () => () => void): void
+      register(options: Record<string, unknown>, component: (props: Record<string, unknown>) => JSX.Element): () => void
+    }
+    ctx.effect(
+      () => slotsAny.register({
+        name: 'main',
+        key: PLUGIN_ID,
+        children: { 'knowledge.embedded.conversation': { kind: 'single', scope: 'session' } },
+      }, props => (
+        <KnowledgeWorkspace {...(props as ConversationSlotProps)} client={ctx} workspace={workspace} />
+      )),
+      'dsh-knowledge: main panel',
+    )
+    slotsAny.inject('knowledge.embedded.conversation', () => slotsAny.register({
+      name: 'knowledge.embedded.conversation',
+    }, EmbeddedConversationContent))
+    ctx.slots.inject('sidebar.panellist', () => slotsAny.register({
+      name: 'sidebar.panellist',
+      id: PLUGIN_ID,
+      order: 20,
+      label: () => '资料库',
+    }, () => <IconDataOutline16 aria-hidden="true" />))
+  } else {
+    // 兼容旧版 DSH（无 sidebar.panellist 时回退到 footer action）
+    ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+      name: 'sidebar.footer.action',
+      id: 'knowledge',
+      order: 21,
+    }, props => <KnowledgeLauncher {...props} workspace={workspace} activity={activity!} docked={supportsDockedPanels(ctx)} />))
+  }
+
+  // DSH 0.3.0 原生右侧会话侧边栏分栏（conversation.session.panel.section）
+  const sessionPanelSlots = ctx.slots as unknown as {
+    inject(name: string, fn: () => () => void): void
+    register(options: Record<string, unknown>, component: (props: Record<string, unknown>) => JSX.Element | null): () => void
+  }
+  sessionPanelSlots.inject('conversation.session.panel.section', () => sessionPanelSlots.register({
+    name: 'conversation.session.panel.section',
+    id: 'knowledge-session-docs',
+    order: 150,
+    label: () => '资料库',
+  }, props => <NativeSessionPanelKnowledgeSection props={props} workspace={workspace} />))
+
   activity = createKnowledgeActivityController(ctx, {
     beforeOpen: () => { workspace.close(); if (!docked) activatePluginWorkspace(PLUGIN_ID) },
     openWorkspace: target => { if (target === undefined) workspace.open(); else workspace.openDocument(target) },
@@ -106,11 +140,6 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => installSelectionMemory(), 'dsh-knowledge: selection memory')
   ctx.effect(() => observePluginWorkspace(PLUGIN_ID, () => { workspace.close(); if (!docked) activity?.close(undefined, true) }), 'dsh-knowledge: exclusive workspace')
   ctx.effect(() => () => { workspace.close(); activity?.dispose() }, 'dsh-knowledge: workspace lifecycle')
-  ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-    name: 'sidebar.footer.action',
-    id: 'knowledge',
-    order: 21, // Immediately after the appearance entry (order 20).
-  }, props => <KnowledgeLauncher {...props} workspace={workspace} activity={activity!} docked={supportsDockedPanels(ctx)} />))
 
   // DSH 0.1.7 retired `settings.plugin.item`; `settings.plugins.tab` exists on
   // both host generations and hosts the same connection card as one tab.
@@ -140,8 +169,15 @@ function createKnowledgeWorkspaceController(client: ClientContext, beforeOpen: (
   const listeners = new Set<() => void>()
   let disposeWorkspace: (() => void) | undefined
   let target: KnowledgeDocumentTarget | undefined
+  const layoutApi = client.layout as unknown as { selectPanel?: (id: string | null) => void; activePanel?: () => string | null }
+  const nativePanelMode = typeof layoutApi.selectPanel === 'function'
   const notify = (): void => { for (const listener of listeners) listener() }
   const close = (): void => {
+    if (nativePanelMode) {
+      try { layoutApi.selectPanel?.(null) } catch { /* ignore */ }
+      notify()
+      return
+    }
     if (disposeWorkspace === undefined) return
     const dispose = disposeWorkspace
     disposeWorkspace = undefined
@@ -150,6 +186,11 @@ function createKnowledgeWorkspaceController(client: ClientContext, beforeOpen: (
   }
   let controller: KnowledgeWorkspaceController
   const open = (): void => {
+    if (nativePanelMode) {
+      beforeOpen()
+      try { layoutApi.selectPanel?.(PLUGIN_ID) } catch { /* ignore */ }
+      return
+    }
     if (disposeWorkspace !== undefined) return
     beforeOpen()
     activatePluginWorkspace(PLUGIN_ID)
@@ -158,10 +199,10 @@ function createKnowledgeWorkspaceController(client: ClientContext, beforeOpen: (
     ), close)
   }
   controller = {
-    isOpen: () => disposeWorkspace !== undefined,
+    isOpen: () => nativePanelMode ? layoutApi.activePanel?.() === PLUGIN_ID : disposeWorkspace !== undefined,
     open: () => { target = undefined; open(); notify() },
     toggle: () => {
-      if (disposeWorkspace !== undefined) return close()
+      if (controller.isOpen()) return close()
       target = undefined
       open()
       notify()
@@ -608,12 +649,17 @@ function KnowledgeLauncher({ wide, useSessions, workspace, activity, docked }: S
   )
 }
 
-function KnowledgeWorkspace({
-  sessionId: scopedSessionId,
-  useSessions,
-  client,
-  workspace,
-}: ConversationSlotProps & { client: ClientContext; workspace: KnowledgeWorkspaceController }) {
+function KnowledgeWorkspace(allProps: ConversationSlotProps & { client: ClientContext; workspace: KnowledgeWorkspaceController }) {
+  const {
+    sessionId: scopedSessionId,
+    useSessions,
+    client,
+    workspace,
+  } = allProps
+  const runtimeSlotProps = allProps as unknown as {
+    SessionProvider?: React.ComponentType<{ session: unknown; children?: React.ReactNode }>
+    renderSlot?: (name: string, props: Record<string, unknown>) => React.ReactNode
+  }
   const cachedConnectionView = connectionClient.peek()
   const cachedManagementPath = cachedConnectionView?.managementAvailable ? cachedConnectionView.managementPath : undefined
   const [panelState, setPanelState] = useState<'loading' | 'ready' | 'unavailable' | 'error'>(cachedConnectionView === undefined ? 'loading' : cachedManagementPath === undefined ? 'unavailable' : 'ready')
@@ -862,14 +908,31 @@ function KnowledgeWorkspace({
                 enabled={panelState === 'ready'}
                 targetDocumentId={targetDocumentId}
                 onDocumentTitle={setDocumentTitle}
-                sessionPane={({ file: previewedFile, apiBase }) => <NativeSessionPane
-                  sessions={sessions}
-                  sessionId={sessionId}
-                  cwd={projectId}
-                  fileUpload={fileUpload}
-                  file={previewedFile}
-                  apiBase={apiBase}
-                />}
+                onOpenSession={targetSessionId => {
+                  const navigation = client.get('uiWorkspace') as { openSession?(id: string): void } | undefined
+                  if (navigation?.openSession) {
+                    navigation.openSession(targetSessionId)
+                    workspace.close()
+                  }
+                }}
+                sessionPane={({ file: previewedFile, apiBase, sourceSessionId }) => (
+                  runtimeSlotProps.SessionProvider && runtimeSlotProps.renderSlot
+                    ? <EmbeddedDshConversation
+                        sessions={sessions}
+                        targetSessionId={sourceSessionId ?? sessionId}
+                        cwd={projectId}
+                        SessionProvider={runtimeSlotProps.SessionProvider}
+                        renderSlot={runtimeSlotProps.renderSlot}
+                      />
+                    : <NativeSessionPane
+                        sessions={sessions}
+                        sessionId={sourceSessionId ?? sessionId}
+                        cwd={projectId}
+                        fileUpload={fileUpload}
+                        file={previewedFile}
+                        apiBase={apiBase}
+                      />
+                )}
               />
             : <div className="dsh-knowledge-native-stage">
               {panelState === 'ready' && knowledgeUrl !== undefined
@@ -893,11 +956,178 @@ function KnowledgeWorkspace({
   )
 }
 
-function KnowledgeSidebarTab({ sessionId }: { sessionId: string | undefined }) {
-  const cached = connectionClient.peek()
-  const path = withBrowserBasePath(cached?.managementAvailable === true && typeof cached.managementPath === 'string' ? cached.managementPath : '/knowledge')
-  const url = `${knowledgePanelUrl(path, sessionId, undefined, undefined)}${path.includes('?') ? '&' : '?'}embed=sidebar`
-  return <iframe className="dsh-knowledge-sidebar-frame" src={url} title="知识库侧边栏" />
+function EmbeddedConversationChatView({ renderSlot }: Record<string, unknown>): JSX.Element {
+  return (renderSlot as (name: string, props: Record<string, unknown>) => JSX.Element)('conversation.session', { view: 'chat' })
+}
+
+function EmbeddedConversationContent(props: Record<string, unknown>): JSX.Element {
+  const useSession = props.useSession as (selector: (s: { openState?: string }) => string) => string
+  const renderFactorySlot = props.renderFactorySlot as (
+    name: string,
+    factoryProps: Record<string, unknown>,
+    options: Record<string, unknown>,
+  ) => JSX.Element
+  const phase = useSession(s => (s.openState === 'loading' ? 'settling' : 'active'))
+  return renderFactorySlot('conversation.content', {
+    variant: 'embedded',
+    phase,
+    hero: false,
+    onWorkspaceSelected: () => Promise.resolve(),
+  }, { slots: { views: EmbeddedConversationChatView } })
+}
+
+/** 直接挂载 DSH 0.3.0 原生完整对话组件（SessionProvider + conversation.content），默认指向文件所在原始会话。 */
+function EmbeddedDshConversation({
+  sessions,
+  targetSessionId,
+  cwd,
+  SessionProvider,
+  renderSlot,
+}: {
+  sessions: NativeSessionsService | undefined
+  targetSessionId: string | undefined
+  cwd: string | undefined
+  SessionProvider: React.ComponentType<{ session: unknown; children?: React.ReactNode }>
+  renderSlot: (name: string, props: Record<string, unknown>) => React.ReactNode
+}) {
+  const [activeId, setActiveId] = useState<string | undefined>(targetSessionId)
+  const [sessionRef, setSessionRef] = useState<unknown>(undefined)
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setActiveId(targetSessionId)
+  }, [targetSessionId])
+
+  useEffect(() => {
+    setError('')
+    if (!activeId || !sessions?.retain) {
+      setSessionRef(undefined)
+      return
+    }
+    let ref: { release?(): void } | undefined
+    try {
+      ref = sessions.retain(activeId, { source: 'knowledge-sidechat' })
+      setSessionRef(ref)
+    } catch (err) {
+      setSessionRef(undefined)
+      setError(err instanceof Error ? err.message : '无法打开会话')
+    }
+    return () => {
+      try { ref?.release?.() } catch { /* ignore */ }
+    }
+  }, [activeId, sessions])
+
+  const startNewSession = async () => {
+    if (!sessions?.create || creating) return
+    setCreating(true)
+    setError('')
+    try {
+      const id = await sessions.create(cwd ? { cwd } : undefined)
+      setActiveId(id)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建会话失败')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <aside className="dsh-knowledge-repo-session dsh-kn-native-chat" data-sidechat="" data-sidebar-chat="" aria-label="DSH 原生会话">
+      {error ? (
+        <div className="dsh-kn-native-chat-empty">
+          <p>{error}</p>
+          <button type="button" onClick={() => { void startNewSession() }} disabled={creating}>新建会话</button>
+        </div>
+      ) : sessionRef ? (
+        <SessionProvider session={sessionRef}>
+          {renderSlot('knowledge.embedded.conversation', {})}
+        </SessionProvider>
+      ) : (
+        <div className="dsh-kn-native-chat-empty">
+          <p>当前文件暂无关联会话</p>
+          <button type="button" onClick={() => { void startNewSession() }} disabled={creating}>
+            {creating ? '正在创建…' : '新建 DSH 会话'}
+          </button>
+        </div>
+      )}
+    </aside>
+  )
+}
+
+/** DSH 0.3.0 原生右侧会话侧边栏分栏：展示本会话关联/归档的资料库文件，无文件时提供一键入口。 */
+function NativeSessionPanelKnowledgeSection({
+  props,
+  workspace,
+}: {
+  props: Record<string, unknown>
+  workspace: KnowledgeWorkspaceController
+}) {
+  const useSessions = props.useSessions as ((selector: (state: SessionListState) => string | undefined) => string | undefined) | undefined
+  const scopedSessionId = typeof props.sessionId === 'string' && props.sessionId.length > 0 ? props.sessionId : undefined
+  const selectedSessionId = useSessions ? useSessions((state: SessionListState) => deriveCurrentSession(state)) : undefined
+  const currentSessionId = scopedSessionId ?? selectedSessionId
+  const [docs, setDocs] = useState<Array<{ id: string; title: string; group?: string; knowledgeBaseId: string }>>([])
+
+  useEffect(() => {
+    if (!currentSessionId) { setDocs([]); return }
+    const controller = new AbortController()
+    void fetch(withBrowserBasePath('/knowledge-local/v1/documents?limit=200'), {
+      credentials: 'include',
+      headers: { accept: 'application/json', 'x-dsh-knowledge-client': 'management-web' },
+      signal: controller.signal,
+    })
+      .then(r => r.ok ? r.json() : null)
+      .then((data: unknown) => {
+        if (controller.signal.aborted || !data || typeof data !== 'object') return
+        const items = Array.isArray((data as { items?: unknown }).items)
+          ? (data as { items: Array<Record<string, unknown>> }).items
+          : []
+        const matched = items
+          .filter(item => item.sourceSessionId === currentSessionId)
+          .slice(0, 12)
+          .map(item => ({
+            id: String(item.id ?? ''),
+            title: String(item.title ?? '未命名'),
+            ...(typeof item.group === 'string' && item.group ? { group: item.group } : {}),
+            knowledgeBaseId: String(item.knowledgeBaseId ?? ''),
+          }))
+          .filter(item => item.id.length > 0)
+        setDocs(matched)
+      })
+      .catch(() => { if (!controller.signal.aborted) setDocs([]) })
+    return () => { controller.abort() }
+  }, [currentSessionId])
+
+  if (!currentSessionId && docs.length === 0) return null
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0', fontSize: 12.5 }}>
+      {docs.length === 0 ? (
+        <button
+          type="button"
+          onClick={() => workspace.open()}
+          style={{ textAlign: 'left', padding: '5px 8px', borderRadius: 6, border: '1px solid var(--border, #e2e8f0)', background: 'transparent', cursor: 'pointer', fontSize: 12, color: 'var(--text-secondary, #64748b)' }}
+        >打开资料库浏览全部文档 →</button>
+      ) : (
+        <>
+          {docs.map(doc => (
+            <button
+              key={doc.id}
+              type="button"
+              onClick={() => workspace.openDocument({ view: 'entries', documentId: doc.id, knowledgeBaseId: doc.knowledgeBaseId })}
+              title={doc.group ? `${doc.group} / ${doc.title}` : doc.title}
+              style={{ textAlign: 'left', padding: '5px 8px', borderRadius: 6, border: 0, background: 'transparent', cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'inherit' }}
+            >📄 {doc.title}</button>
+          ))}
+          <button
+            type="button"
+            onClick={() => workspace.open()}
+            style={{ textAlign: 'left', padding: '4px 8px', borderRadius: 6, border: 0, background: 'transparent', cursor: 'pointer', fontSize: 11.5, color: 'var(--accent, #2563eb)' }}
+          >在资料库中查看全部 →</button>
+        </>
+      )}
+    </div>
+  )
 }
 
 function knowledgePanelUrl(managementPath: string, sessionId?: string, projectId?: string, target?: KnowledgeDocumentTarget): string {

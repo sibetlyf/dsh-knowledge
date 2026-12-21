@@ -1352,6 +1352,35 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             },
           }),
           ...(externalConnectors === undefined ? {} : { connectors: externalConnectors }),
+          storageStats: async () => {
+            let totalBytes = 0
+            try {
+              if (resolved.databasePath && resolved.databasePath !== ':memory:') {
+                const { statSync, readdirSync } = await import('node:fs')
+                const dataRoot = dirname(resolved.databasePath)
+                const sumDir = (dir: string, depth: number): number => {
+                  if (depth > 4) return 0
+                  let acc = 0
+                  try {
+                    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+                      const full = join(dir, ent.name)
+                      if (ent.isFile()) {
+                        try { acc += statSync(full).size } catch { /* ignore */ }
+                      } else if (ent.isDirectory() && ent.name !== 'node_modules' && ent.name !== '.git') {
+                        acc += sumDir(full, depth + 1)
+                      }
+                    }
+                  } catch { /* ignore */ }
+                  return acc
+                }
+                totalBytes = sumDir(dataRoot, 0)
+              }
+            } catch { /* ignore */ }
+            const listed = managementProvider
+              ? await managementProvider.listDocumentIndex({ activeKnowledgeBasesOnly: true, limit: 1 }).catch(() => ({ total: 0 }))
+              : { total: 0 }
+            return { totalBytes, totalDocs: listed.total }
+          },
           ...(resolved.databasePath === undefined ? {} : { officePreviewDir: join(dirname(resolved.databasePath), 'office-preview') }),
           ...(gitSync === undefined ? {} : { gitSync: {
             status: () => gitSync.status(),

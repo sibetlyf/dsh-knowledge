@@ -81,6 +81,7 @@ export interface KnowledgeApiOptions {
     digest(input: { mode: 'daily' | 'monthly' | 'range'; date?: string; month?: string; startDate?: string; endDate?: string; baseIds?: string[] }): Promise<unknown>
   }
   connectors?: ExternalDocConnectorManager
+  storageStats?: () => Promise<{ totalBytes: number; totalDocs: number }>
   folderAsBase?: (input: { path: string }) => Promise<{ baseId: string; name: string; imported: number; skipped: number; truncated: boolean }>
   service?: {
     current(): { publicApiEnabled: boolean; publicApiPrefix: string; writebackProvider?: string; writebackModel?: string; extractionEveryTurns?:number; extractionIdleSeconds?:number }
@@ -1423,6 +1424,14 @@ async function dispatch(
       if (task === undefined) throw httpError(404, '任务不存在或已清理')
       return sendJson(res, 200, task)
     }
+  }
+  if (segments[0] === 'storage-stats' && segments.length === 1 && method === 'GET') {
+    requirePermission(actor.permissions, 'read')
+    if (options.storageStats !== undefined) {
+      return sendJson(res, 200, await options.storageStats())
+    }
+    const listed = await provider.listDocumentIndex({ activeKnowledgeBasesOnly: true, limit: 1 })
+    return sendJson(res, 200, { totalBytes: 0, totalDocs: listed.total })
   }
   if (segments[0] === 'connectors') {
     if (options.connectors === undefined) throw httpError(501, '外部文档连接器未启用')

@@ -11,6 +11,7 @@ function isAiKnowledgeBaseDisplayName(name: string): boolean {
 }
 import { Icon } from './ui-icons.js'
 import { NativeWikiSidebar, NativeWikiView, type WikiGraphNodeItem } from './native-wiki-view.js'
+import { KnowledgeHomeView, type HomeConnectorItem, type HomeDocItem, type HomeNavKey } from './knowledge-home-view.js'
 
 /**
  * Experimental native three-column knowledge repository.
@@ -54,6 +55,12 @@ interface RepoDocument {
   group: string
   updatedAt: string
   sourcePath?: string
+  sourceSessionId?: string
+  sourceOrigin?: string
+  sourceTurn?: number
+  remoteProvider?: string
+  remoteProviderLabel?: string
+  sizeBytes?: number
   artifactUrl?: string
   artifactId?: string
 }
@@ -93,6 +100,12 @@ interface Selection {
   relPath: string
   knowledgeBaseId?: string
   sourcePath?: string
+  sourceSessionId?: string
+  sourceOrigin?: string
+  sourceTurn?: number
+  remoteProvider?: string
+  remoteProviderLabel?: string
+  sizeBytes?: number
   artifactUrl?: string
   artifactId?: string
 }
@@ -311,6 +324,9 @@ function toSelection(document: RepoDocument): Selection {
     relPath: document.relPath,
     ...(document.knowledgeBaseId.length === 0 ? {} : { knowledgeBaseId: document.knowledgeBaseId }),
     ...(document.sourcePath === undefined ? {} : { sourcePath: document.sourcePath }),
+    ...(document.sourceSessionId === undefined ? {} : { sourceSessionId: document.sourceSessionId }),
+    ...(document.sourceOrigin === undefined ? {} : { sourceOrigin: document.sourceOrigin }),
+    ...(document.sourceTurn === undefined ? {} : { sourceTurn: document.sourceTurn }),
     ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
     ...(document.artifactId === undefined ? {} : { artifactId: document.artifactId }),
   }
@@ -645,6 +661,12 @@ function normalizeDocumentPage(value: unknown): DocumentPage {
     if (id.length === 0) continue
     const relPath = asText(record.relPath).trim()
     const sourcePath = asText(record.sourcePath).trim()
+    const sourceSessionId = asText(record.sourceSessionId).trim()
+    const sourceOrigin = asText(record.sourceOrigin).trim()
+    const sourceTurn = typeof record.sourceTurn === 'number' && Number.isInteger(record.sourceTurn) ? record.sourceTurn : undefined
+    const remoteProvider = asText(record.remoteProvider).trim()
+    const remoteProviderLabel = asText(record.remoteProviderLabel).trim()
+    const sizeBytes = typeof record.sizeBytes === 'number' && Number.isFinite(record.sizeBytes) ? record.sizeBytes : undefined
     items.push({
       id,
       title: asText(record.title).trim() || relPath || id,
@@ -653,6 +675,12 @@ function normalizeDocumentPage(value: unknown): DocumentPage {
       group: asText(record.group),
       updatedAt: asText(record.updatedAt),
       ...(sourcePath.length === 0 ? {} : { sourcePath }),
+      ...(sourceSessionId.length === 0 ? {} : { sourceSessionId }),
+      ...(sourceOrigin.length === 0 ? {} : { sourceOrigin }),
+      ...(sourceTurn === undefined ? {} : { sourceTurn }),
+      ...(remoteProvider.length === 0 ? {} : { remoteProvider }),
+      ...(remoteProviderLabel.length === 0 ? {} : { remoteProviderLabel }),
+      ...(sizeBytes === undefined ? {} : { sizeBytes }),
     })
   }
   const total = value !== null && typeof value === 'object' ? (value as Record<string, unknown>).total : undefined
@@ -816,8 +844,10 @@ export interface KnowledgeNativeRepoProps {
   targetDocumentId?: string | undefined
   /** Reports the open document title so the native strip can show it. */
   onDocumentTitle?: ((title: string | undefined) => void) | undefined
-  /** Right column: receives the file currently previewed, or undefined. */
-  sessionPane?: (input: { file: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined; apiBase: string | undefined }) => ReactNode
+  /** Jump directly to a DSH session in the main conversation workspace. */
+  onOpenSession?: ((sessionId: string) => void) | undefined
+  /** Right column: receives the file currently previewed, or undefined, plus its sourceSessionId when available. */
+  sessionPane?: (input: { file: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined; apiBase: string | undefined; sourceSessionId?: string | undefined }) => ReactNode
 }
 
 export function KnowledgeNativeRepo({
@@ -826,6 +856,7 @@ export function KnowledgeNativeRepo({
   sessionId,
   targetDocumentId,
   onDocumentTitle,
+  onOpenSession,
   sessionPane,
 }: KnowledgeNativeRepoProps) {
   const [apiBase, setApiBase] = useState<string>()
@@ -1342,7 +1373,41 @@ export function KnowledgeNativeRepo({
   const [docCheckedIds, setDocCheckedIds] = useState<Set<string>>(new Set())
   const [docBatchDeleting, setDocBatchDeleting] = useState(false)
   const [centerCollapsed, setCenterCollapsed] = useState(false)
-  const [sessionCollapsed, setSessionCollapsed] = useState(false)
+  const [sessionCollapsed, setSessionCollapsed] = useState(true)
+  const [activeDocSourceSessionId, setActiveDocSourceSessionId] = useState<string>()
+  const [homeNav, setHomeNav] = useState<HomeNavKey>('mine')
+  const [openTabs, setOpenTabs] = useState<Selection[]>([])
+  const [homeDocs, setHomeDocs] = useState<HomeDocItem[]>([])
+  const [homeDocsLoading, setHomeDocsLoading] = useState(false)
+  const [homeConnectors, setHomeConnectors] = useState<HomeConnectorItem[]>([])
+  const [storageStats, setStorageStats] = useState<{ totalBytes: number; totalDocs: number }>()
+  const [teamSyncEnabled, setTeamSyncEnabled] = useState(false)
+  const [ciriBridgeEnabled, setCiriBridgeEnabled] = useState(false)
+  const [configInitialTab, setConfigInitialTab] = useState<'general' | 'connectors'>('general')
+
+  const openDocumentTab = useCallback((next: Selection) => {
+    setOpenTabs(prev => (prev.some(t => t.id === next.id) ? prev : [...prev, next]))
+    setSelection(next)
+    setWikiView(false)
+    setConfigView(false)
+    setSidebarCollapsed(true)
+  }, [])
+
+  const closeDocumentTab = useCallback((id: string) => {
+    setOpenTabs(prev => {
+      const idx = prev.findIndex(t => t.id === id)
+      const nextTabs = prev.filter(t => t.id !== id)
+      setSelection(cur => {
+        if (cur?.id !== id) return cur
+        if (nextTabs.length === 0) {
+          setSessionCollapsed(true)
+          return undefined
+        }
+        return nextTabs[Math.min(idx, nextTabs.length - 1)]
+      })
+      return nextTabs
+    })
+  }, [])
 
   const toggleLeftPane = (): void => {
     setSidebarCollapsed(prev => {
@@ -1501,24 +1566,32 @@ export function KnowledgeNativeRepo({
   const [onboardingDismissed, setOnboardingDismissed] = useState(false)
   const [onboardingForced, setOnboardingForced] = useState(false)
   const orderedVisibleBases = useMemo(() => {
-    // AI 知识库默认对用户隐藏；只有设置里开启「显示 AI 知识库」后才出现。
+    // 默认只展示 2 个核心知识库（会话文件 / 我的上传）；团队资料、Ciri 知识库、AI 知识库仅在配置里明确开启后才展示
     const showAiBase = rulesForm?.showAiKnowledgeBase === true
     const isAiBase = isAiKnowledgeBaseDisplayName
+    const isCiriBase = (t: string) => t === 'Ciri 知识库' || t === 'Ciri 大脑'
+    const isLegacyHidden = (t: string) => t === 'SoulMirror · 人格画像' || t === '每日整理' || t === '网页抓取' || t === '我的收藏'
     const rankOf = (name: string): number => {
       const t = name.trim()
       if (t === '会话文件') return 0
       if (t === '我的上传' || t === '我的资料') return 1
-      if (t === 'Ciri 知识库' || t === 'Ciri 大脑') return 2
-      if (t === '团队资料') return 3
+      if (t === '团队资料') return 2
+      if (isCiriBase(t)) return 3
       if (isAiBase(t)) return 4
-      if (t === '我的收藏') return 5
       return 10
     }
     return bases
-      .filter(entry => showAiBase || !isAiBase(entry.name))
+      .filter(entry => {
+        const t = entry.name.trim()
+        if (isAiBase(t)) return showAiBase
+        if (t === '团队资料') return teamSyncEnabled
+        if (isCiriBase(t)) return ciriBridgeEnabled
+        if (isLegacyHidden(t)) return false
+        return true
+      })
       .slice()
       .sort((a, b) => rankOf(a.name) - rankOf(b.name) || a.name.localeCompare(b.name, 'zh-CN'))
-  }, [bases, rulesForm?.showAiKnowledgeBase])
+  }, [bases, ciriBridgeEnabled, rulesForm?.showAiKnowledgeBase, teamSyncEnabled])
   const hiddenAiBaseIds = useMemo(() => new Set(
     rulesForm?.showAiKnowledgeBase === true ? [] : bases.filter(entry => isAiKnowledgeBaseDisplayName(entry.name)).map(entry => entry.id),
   ), [bases, rulesForm?.showAiKnowledgeBase])
@@ -1871,11 +1944,66 @@ export function KnowledgeNativeRepo({
       .catch(() => {})
   }, [apiBase])
 
-  // First load opens the first file, so the center pane always has content.
+  // 入口默认停留在文件列表页面，不自动打开第一篇文档；用户点击文件后再进入编辑器。
   useEffect(() => {
-    if (selection !== undefined || firstDocument === undefined) return
-    selectDocument(toSelection(firstDocument))
-  }, [firstDocument, selectDocument, selection])
+    setActiveDocSourceSessionId(selection?.sourceSessionId)
+  }, [selection?.id, selection?.sourceSessionId])
+
+  // 加载资料库主页所需的全部文件列表、连接器状态与存储统计
+  useEffect(() => {
+    if (!enabled || apiBase === undefined) return
+    const controller = new AbortController()
+    setHomeDocsLoading(true)
+    const baseNameById = new Map(bases.map(b => [b.id, b.name]))
+    void requestJson(apiBase, 'documents?limit=200', controller.signal)
+      .then(data => {
+        if (controller.signal.aborted) return
+        const page = normalizeDocumentPage(data)
+        const filtered = page.items
+          .filter(row => !trashIds.has(row.id))
+          .filter(row => !hiddenAiBaseIds.has(row.knowledgeBaseId))
+          .filter(row => isAllowedRepoFile(row.sourcePath ?? row.relPath ?? row.title))
+          .map(row => ({
+            ...row,
+            baseName: baseNameById.get(row.knowledgeBaseId) ?? '',
+          }))
+        setHomeDocs(filtered)
+        rememberDocuments(page.items)
+      })
+      .catch(() => {})
+      .finally(() => { if (!controller.signal.aborted) setHomeDocsLoading(false) })
+    void requestJson(apiBase, 'connectors/status', controller.signal)
+      .then(data => {
+        if (controller.signal.aborted || !data || typeof data !== 'object') return
+        const list = (data as { connectors?: HomeConnectorItem[] }).connectors
+        if (Array.isArray(list)) setHomeConnectors(list)
+      })
+      .catch(() => {})
+    void requestJson(apiBase, 'storage-stats', controller.signal)
+      .then(data => {
+        if (controller.signal.aborted || !data || typeof data !== 'object') return
+        const rec = data as { totalBytes?: unknown; totalDocs?: unknown }
+        if (typeof rec.totalBytes === 'number' && typeof rec.totalDocs === 'number') {
+          setStorageStats({ totalBytes: rec.totalBytes, totalDocs: rec.totalDocs })
+        }
+      })
+      .catch(() => {})
+    void requestJson(apiBase, 'team-sync/status', controller.signal)
+      .then(data => {
+        if (controller.signal.aborted || !data || typeof data !== 'object') return
+        const settings = (data as { settings?: { enabled?: unknown } }).settings
+        setTeamSyncEnabled(settings?.enabled === true)
+      })
+      .catch(() => { if (!controller.signal.aborted) setTeamSyncEnabled(false) })
+    void requestJson(apiBase, 'ciri-bridge/status', controller.signal)
+      .then(data => {
+        if (controller.signal.aborted || !data || typeof data !== 'object') return
+        const rec = data as { ciriServiceDetected?: unknown; settings?: { enabled?: unknown } }
+        setCiriBridgeEnabled(rec.settings?.enabled === true && rec.ciriServiceDetected === true)
+      })
+      .catch(() => { if (!controller.signal.aborted) setCiriBridgeEnabled(false) })
+    return () => { controller.abort() }
+  }, [apiBase, bases, enabled, hiddenAiBaseIds, reloadToken, trashIds])
 
   // Host-driven navigation (citation links, knowledge activity) opens that document.
   useEffect(() => {
@@ -2145,14 +2273,24 @@ export function KnowledgeNativeRepo({
             : { url: `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`, kind: 'binary' as const }),
       }, [apiBase, selection])
 
+  const filesOnlyMode = !wikiView && !configView && selection === undefined
+  const docWindowMode = !filesOnlyMode && !wikiView && !configView && selection !== undefined
+  const effectiveSourceSessionId = activeDocSourceSessionId ?? selection?.sourceSessionId
+
   return (
     <div
-      className={`dsh-knowledge-repo${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}
+      className={`dsh-knowledge-repo${sidebarCollapsed && !filesOnlyMode ? ' is-sidebar-collapsed' : ''}${docWindowMode ? ' is-doc-window' : ''}`}
       data-native-repo="true"
-      data-collapse-left={sidebarCollapsed ? 'true' : 'false'}
-      data-collapse-center={centerCollapsed ? 'true' : 'false'}
-      data-collapse-right={sessionCollapsed ? 'true' : 'false'}
-      style={{ ['--kn-files' as string]: `${filesWidth}px`, ['--kn-rail' as string]: `${railWidth}px` }}
+      data-files-only={filesOnlyMode ? 'true' : 'false'}
+      data-doc-window={docWindowMode ? 'true' : 'false'}
+      data-collapse-left={filesOnlyMode ? 'false' : (sidebarCollapsed ? 'true' : 'false')}
+      data-collapse-center={filesOnlyMode ? 'true' : (centerCollapsed ? 'true' : 'false')}
+      data-collapse-right={filesOnlyMode ? 'true' : (sessionCollapsed ? 'true' : 'false')}
+      style={{
+        ['--kn-files' as string]: `${filesWidth}px`,
+        ['--kn-rail' as string]: `${railWidth}px`,
+        ...(filesOnlyMode ? { gridTemplateColumns: 'minmax(0, 1fr)' } : {}),
+      }}
       onContextMenu={event => {
         // 整片中间区域都可右键：左栏与右栏的菜单由各自的行处理。
         const target = event.target
@@ -2165,6 +2303,76 @@ export function KnowledgeNativeRepo({
         setRowMenu({ kind: 'document', x: event.clientX, y: event.clientY })
       }}
     >
+      {filesOnlyMode ? (
+        <div className="dsh-kn-home-host">
+          <KnowledgeHomeView
+            docs={homeDocs}
+            bases={bases}
+            connectors={homeConnectors}
+            showTeamBase={teamSyncEnabled}
+            showCiriBase={ciriBridgeEnabled}
+            showAiBase={rulesForm?.showAiKnowledgeBase === true}
+            {...(storageStats ? { storageStats } : {})}
+            uploading={uploading}
+            {...(uploadBatch ? { uploadProgress: uploadBatch } : {})}
+            loading={homeDocsLoading}
+            activeNav={homeNav}
+            onSelectNav={setHomeNav}
+            onOpenDoc={doc => openDocumentTab(toSelection(doc))}
+            onRowMenu={(doc, event) => openRowMenu(doc, event)}
+            onOpenWiki={() => { setWikiView(true); setConfigView(false) }}
+            onOpenConfig={tab => { setConfigInitialTab(tab ?? 'general'); setConfigView(true); setWikiView(false) }}
+            onNewMarkdown={() => {
+              const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
+              setCreateBaseId(targetBase?.id ?? '')
+              setCreating(true)
+              setCreateError('')
+              setNewTitle('')
+            }}
+            onUploadFiles={() => {
+              const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
+              if (targetBase) setCreateBaseId(targetBase.id)
+              uploadInput.current?.click()
+            }}
+            onDropFiles={files => {
+              const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]
+              if (targetBase) setCreateBaseId(targetBase.id)
+              void uploadFiles(files, '我的上传')
+            }}
+            onImportLink={() => {
+              setClipSetupGuide(undefined)
+              setClipDraft({ url: '', mode: 'new', baseId: bases.find(b => b.name === '我的上传')?.id ?? '', group: '网页抓取' })
+            }}
+            onImportFolder={() => {
+              setFolderForm(true)
+              setFolderError('')
+              setFolderNotice('')
+              setSidebarCollapsed(false)
+            }}
+          />
+          <input ref={uploadInput} type="file" multiple style={{ display: 'none' }} onChange={event => {
+            const files = event.target.files ? Array.from(event.target.files) : []
+            event.target.value = ''
+            if (files.length > 0) void uploadFiles(files, '我的上传')
+          }} />
+          {creating && (
+            <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setCreating(false)}>
+              <form className="dsh-knowledge-repo-dialog" onSubmit={event => { event.preventDefault(); void createMarkdown() }} onMouseDown={event => event.stopPropagation()}>
+                <h4>新建 Markdown 文档</h4>
+                <label>
+                  <span>文档标题</span>
+                  <input type="text" value={newTitle} placeholder="输入标题" autoFocus onChange={e => setNewTitle(e.target.value)} />
+                </label>
+                {createError && <p className="dsh-knowledge-repo-error">{createError}</p>}
+                <footer>
+                  <button type="submit" disabled={!newTitle.trim()}>创建</button>
+                  <button type="button" onClick={() => setCreating(false)}>取消</button>
+                </footer>
+              </form>
+            </div>
+          )}
+        </div>
+      ) : (
       <aside className={`dsh-knowledge-repo-files${sidebarCollapsed ? ' is-collapsed' : ''}`} aria-label="知识文件">
         <header className="dsh-knowledge-repo-files-head">
           <strong className="dsh-knowledge-repo-files-title">资料库</strong>
@@ -2445,7 +2653,8 @@ export function KnowledgeNativeRepo({
               </div>}
         </div>
       </aside>
-      <div
+      )}
+      {!filesOnlyMode && <div
         className="dsh-knowledge-repo-splitter"
         role="separator"
         tabIndex={0}
@@ -2463,11 +2672,49 @@ export function KnowledgeNativeRepo({
           storeWidth('dsh-knowledge.col-files', next)
         }}
         onPointerDown={event => startColumnDrag(event, filesWidth, width => { setFilesWidth(width); storeWidth('dsh-knowledge.col-files', width) }, 'files')}
-      />
-      <section
+      />}
+      {!filesOnlyMode && <section
         className="dsh-knowledge-repo-document"
         aria-label="文档编辑"
       >
+        {!wikiView && !configView && openTabs.length > 0 && (
+          <div className="dsh-kn-tabs" role="tablist" aria-label="已打开文档">
+            {openTabs.map(tab => {
+              const active = selection?.id === tab.id
+              return (
+                <div
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={active}
+                  className={`dsh-kn-tab${active ? ' is-active' : ''}`}
+                  onClick={() => setSelection(tab)}
+                >
+                  <span className="dsh-kn-tab-title" title={tab.title}>{tab.title || '未命名'}</span>
+                  <button
+                    type="button"
+                    className="dsh-kn-tab-close"
+                    aria-label={`关闭 ${tab.title}`}
+                    onClick={e => { e.stopPropagation(); closeDocumentTab(tab.id) }}
+                  >×</button>
+                </div>
+              )
+            })}
+            <button
+              type="button"
+              className="dsh-kn-tab-add"
+              title="返回文件列表打开更多文档"
+              aria-label="返回文件列表"
+              onClick={() => { setSelection(undefined); setSessionCollapsed(true) }}
+            >＋</button>
+            <button
+              type="button"
+              className="dsh-kn-window-close"
+              title="关闭文档窗口，返回资料库"
+              aria-label="关闭文档窗口"
+              onClick={() => { setSelection(undefined); setSessionCollapsed(true) }}
+            >×</button>
+          </div>
+        )}
         {wikiView
           ? <NativeWikiView
               apiBase={apiBase ?? DEFAULT_MANAGEMENT_API_BASE}
@@ -2513,16 +2760,23 @@ export function KnowledgeNativeRepo({
               onStartOnboarding={() => { setOnboardingDismissed(false); setOnboardingForced(true) }}
               bases={bases}
               onRefreshBases={refresh}
+              initialTab={configInitialTab}
               promptPreview={promptPreview}
             />
           : selection === undefined
             ? <p className="dsh-knowledge-repo-hint" role="status">从左侧选择一个文件开始编辑。</p>
             : <NativeDocumentPane apiBase={apiBase} selection={selection}
-              enabled={enabled && apiBase !== undefined} baseName={base?.name} sessionId={sessionId}
+              enabled={enabled && apiBase !== undefined} baseName={base?.name} sessionId={effectiveSourceSessionId ?? sessionId}
+              sourceSessionId={effectiveSourceSessionId}
+              sessionOpen={!sessionCollapsed}
               onToggleSidebar={() => setSidebarCollapsed(value => !value)}
-              onDeleted={() => { setSelection(undefined); setReloadToken(value => value + 1) }} />}
-      </section>
-      <div
+              onToggleSession={toggleRightPane}
+              onBackToFiles={() => { setSelection(undefined); setSessionCollapsed(true) }}
+              onSourceSession={setActiveDocSourceSessionId}
+              onOpenSession={onOpenSession}
+              onDeleted={() => { closeDocumentTab(selection.id); setReloadToken(value => value + 1) }} />}
+      </section>}
+      {!filesOnlyMode && <div
         className="dsh-knowledge-repo-splitter"
         role="separator"
         tabIndex={0}
@@ -2540,12 +2794,21 @@ export function KnowledgeNativeRepo({
           storeWidth('dsh-knowledge.col-rail', next)
         }}
         onPointerDown={event => startColumnDrag(event, railWidth, width => { setRailWidth(width); storeWidth('dsh-knowledge.col-rail', width) }, 'rail')}
-      />
+      />}
       {rowMenu !== undefined && (
         <div className="dsh-knowledge-repo-menu-backdrop" onMouseDown={() => setRowMenu(undefined)} onContextMenu={event => { event.preventDefault(); setRowMenu(undefined) }}>
           <div className="dsh-knowledge-repo-menu" role="menu" style={{ left: rowMenu.x, top: rowMenu.y }} onMouseDown={event => event.stopPropagation()}>
             {rowMenu.kind === 'row'
               ? <>
+                {rowMenu.row.sourceSessionId && (
+                  <button type="button" role="menuitem" onClick={() => {
+                    const row = rowMenu.row
+                    setRowMenu(undefined)
+                    selectDocument(toSelection(row))
+                    setActiveDocSourceSessionId(row.sourceSessionId)
+                    setSessionCollapsed(false)
+                  }}>💬 打开所在原始会话</button>
+                )}
                 <button type="button" role="menuitem" onClick={() => { void favoriteRow(rowMenu.row) }}>★ 收藏到「我的收藏」</button>
                 <button type="button" role="menuitem" onClick={() => { void ocrRow(rowMenu.row) }}>识别文字（OCR）</button>
                 <button type="button" role="menuitem" onClick={() => { void revealRow(rowMenu.row) }}>在资源管理器中打开</button>
@@ -2790,12 +3053,7 @@ export function KnowledgeNativeRepo({
           {`${reviewGroups.length} 个文档待审核`}
         </button>
       )}
-      {sessionPane?.({ file: sessionFile, apiBase })}
-      <div className="dsh-knowledge-repo-pane-toggles" role="toolbar" aria-label="三栏折叠控制">
-        <button type="button" className={!sidebarCollapsed ? 'is-open' : undefined} title="展开/折叠左侧资料库栏" onClick={toggleLeftPane}>左栏</button>
-        <button type="button" className={!centerCollapsed ? 'is-open' : undefined} title="展开/折叠中间文档与Wiki栏" onClick={toggleCenterPane}>中栏</button>
-        <button type="button" className={!sessionCollapsed ? 'is-open' : undefined} title="展开/折叠右侧会话栏" onClick={toggleRightPane}>会话</button>
-      </div>
+      {!filesOnlyMode && !sessionCollapsed && sessionPane?.({ file: sessionFile, apiBase, sourceSessionId: effectiveSourceSessionId })}
     </div>
   )
 }
@@ -2806,7 +3064,13 @@ interface NativeDocumentPaneProps {
   enabled: boolean
   baseName?: string | undefined
   sessionId?: string | undefined
+  sourceSessionId?: string | undefined
+  sessionOpen?: boolean | undefined
   onToggleSidebar: () => void
+  onToggleSession?: () => void
+  onBackToFiles?: () => void
+  onSourceSession?: (sessionId: string | undefined) => void
+  onOpenSession?: ((sessionId: string) => void) | undefined
   onDeleted?: () => void
 }
 
@@ -2860,6 +3124,7 @@ interface RepoConfigPageProps {
   onStartOnboarding: () => void
   bases: ReadonlyArray<{ id: string; name: string; count: number }>
   onRefreshBases: () => void
+  initialTab?: 'general' | 'models' | 'ocr' | 'dream' | 'connectors' | 'team' | 'ciri'
 }
 
 function KnowledgeOnboardingModal({
@@ -3023,6 +3288,7 @@ function TeamSyncPanel({
   apiBase: string
   bases: ReadonlyArray<{ id: string; name: string; count: number }>
   onRefreshBases: () => void
+  initialTab?: 'general' | 'models' | 'ocr' | 'dream' | 'connectors' | 'team' | 'ciri'
 }) {
   interface TeamSyncSettingsView {
     enabled: boolean
@@ -3643,9 +3909,10 @@ function ExternalConnectorsPanel({ apiBase }: { apiBase: string }) {
   )
 }
 
-function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide, onStartOnboarding, bases, onRefreshBases }: RepoConfigPageProps) {
+function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onChange, onSave, onClose, baseName, dream, dreamBusy, dreamNotice, onDreamChange, onDreamSave, onDreamRun, rules, availableWikiModels, rulesBusy, rulesNotice, onRulesChange, onRulesSave, promptPreview, dreamDay, onDreamDayChange, ruleProposals, proposalBusy, onProposalGenerate, onProposalDecide, onStartOnboarding, bases, onRefreshBases, initialTab }: RepoConfigPageProps) {
   useEffect(() => { onLoad() }, [])
-  const [tab, setTab] = useState<'general' | 'models' | 'ocr' | 'dream' | 'connectors' | 'team' | 'ciri'>('general')
+  const [tab, setTab] = useState<'general' | 'models' | 'ocr' | 'dream' | 'connectors' | 'team' | 'ciri'>(initialTab ?? 'general')
+  useEffect(() => { if (initialTab) setTab(initialTab) }, [initialTab])
   const patch = (next: Partial<NonNullable<RepoConfigPageProps['form']>>): void => {
     if (form === undefined) return
     onChange({ ...form, ...next })
@@ -4028,7 +4295,7 @@ function RepoConfigPage({ apiBase, onReloadOcr, form, busy, notice, onLoad, onCh
   )
 }
 
-function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, onToggleSidebar, onDeleted }: NativeDocumentPaneProps) {
+function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, sourceSessionId, sessionOpen, onToggleSidebar, onToggleSession, onBackToFiles, onSourceSession, onOpenSession, onDeleted }: NativeDocumentPaneProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
   const [meta, setMeta] = useState<DocumentTextState>()
@@ -4421,6 +4688,10 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         setMeta(text)
         const rs = (value as { remoteSource?: RemoteSourceView } | undefined)?.remoteSource
         setRemoteSource(rs && typeof rs.remoteUrl === 'string' ? rs : undefined)
+        const loadedSourceSid = (value as { sourceSessionId?: unknown } | undefined)?.sourceSessionId
+        if (typeof loadedSourceSid === 'string' && loadedSourceSid.trim().length > 0) {
+          onSourceSession?.(loadedSourceSid.trim())
+        }
         setRemoteNotice('')
         setVersion(text.version)
         setDraft(text.body)
@@ -4501,9 +4772,12 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
   const title = meta?.title.trim() || selection.title || fileNameOf(selection.sourcePath, selection.id)
   const breadcrumb = (
     <nav className="dsh-knowledge-repo-breadcrumb" aria-label="当前位置">
-      <button type="button" title="收起/展开侧边栏" aria-label="收起或展开侧边栏" onClick={onToggleSidebar}>☰</button>
-      <span>资料库</span>
-      {baseName !== undefined && <><i>/</i><span>{baseName}</span></>}
+      {onBackToFiles !== undefined && (
+        <button type="button" className="dsh-kn-home-back-btn" title="返回资料库文件列表" onClick={onBackToFiles}>← 返回列表</button>
+      )}
+      <button type="button" title="展开/收起左侧文件树" aria-label="展开或收起左侧文件树" onClick={onToggleSidebar}>☰</button>
+      <button type="button" onClick={onBackToFiles} style={{ border: 0, background: 'transparent', padding: '2px 4px', cursor: 'pointer', color: 'inherit', fontSize: 12.5 }}>资料库</button>
+      {baseName !== undefined && <><i>/</i><button type="button" onClick={onBackToFiles} style={{ border: 0, background: 'transparent', padding: '2px 4px', cursor: 'pointer', color: 'inherit', fontSize: 12.5 }}>{baseName}</button></>}
       <i>/</i>
       <strong>{title}</strong>
       <button
@@ -4513,7 +4787,24 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         title={confirmDelete ? '再次点击确认删除' : '删除这个文件'}
         onClick={() => { void remove() }}
         onBlur={() => setConfirmDelete(false)}
+        style={{ marginLeft: 'auto' }}
       >{deleting ? '删除中…' : confirmDelete ? '确认删除' : '删除'}</button>
+      {sourceSessionId && onOpenSession !== undefined && (
+        <button
+          type="button"
+          title="在主窗口打开该文件所在的原始会话"
+          onClick={() => onOpenSession(sourceSessionId)}
+          style={{ fontSize: 12, padding: '2px 8px' }}
+        >跳转主会话</button>
+      )}
+      {onToggleSession !== undefined && (
+        <button
+          type="button"
+          className="dsh-kn-ai-chat-pill"
+          title={sourceSessionId ? '展开/收起该文件所在的原始会话' : '展开/收起 AI 对话'}
+          onClick={onToggleSession}
+        >{sessionOpen ? '收起对话' : sourceSessionId ? '🤖 AI 对话' : '🤖 AI 对话'}</button>
+      )}
     </nav>
   )
   const deleteNotice = deleteError.length > 0 && <p className="dsh-knowledge-repo-error" role="alert">{deleteError}</p>

@@ -470,6 +470,15 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
           created_at, updated_at,
           (SELECT source_path FROM knowledge_document_sources s
             WHERE s.entry_id=knowledge_documents.id) AS source_path,
+          (SELECT provider FROM knowledge_remote_sources r
+            WHERE r.entry_id=knowledge_documents.id) AS remote_provider,
+          (SELECT provider_label FROM knowledge_remote_sources r
+            WHERE r.entry_id=knowledge_documents.id) AS remote_provider_label,
+          COALESCE(
+            (SELECT source_size FROM knowledge_document_sources s
+              WHERE s.entry_id=knowledge_documents.id AND s.source_size > 0),
+            LENGTH(CAST(content AS BLOB))
+          ) AS size_bytes,
           CASE WHEN rel_path='README.md' THEN 0 ELSE 1 END AS sort_rank
         FROM knowledge_documents${sourceWhere}
       )
@@ -3368,6 +3377,9 @@ function rowToDocument(row: SqlRow): KnowledgeDocument {
     ...row.source_session_id == null ? {} : { sourceSessionId: String(row.source_session_id) },
     ...row.source_origin == null || String(row.source_origin).length === 0 ? {} : { sourceOrigin: String(row.source_origin) },
     ...row.source_turn == null ? {} : { sourceTurn: Number(row.source_turn) },
+    ...row.remote_provider == null ? {} : { remoteProvider: String(row.remote_provider) },
+    ...row.remote_provider_label == null ? {} : { remoteProviderLabel: String(row.remote_provider_label) },
+    ...row.size_bytes == null ? {} : { sizeBytes: Number(row.size_bytes) },
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   }
@@ -3389,6 +3401,9 @@ function rowToDocumentSummary(row: SqlRow): KnowledgeDocumentSummary {
     ...row.source_session_id == null ? {} : { sourceSessionId: String(row.source_session_id) },
     ...row.source_origin == null || String(row.source_origin).length === 0 ? {} : { sourceOrigin: String(row.source_origin) },
     ...row.source_turn == null ? {} : { sourceTurn: Number(row.source_turn) },
+    ...row.remote_provider == null ? {} : { remoteProvider: String(row.remote_provider) },
+    ...row.remote_provider_label == null ? {} : { remoteProviderLabel: String(row.remote_provider_label) },
+    ...row.size_bytes == null ? {} : { sizeBytes: Number(row.size_bytes) },
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   }

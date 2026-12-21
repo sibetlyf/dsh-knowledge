@@ -48,15 +48,16 @@ export function resolveHostBasePath(ctx?: { get?(name: string): unknown }): stri
   return normalizeBasePath(envUrl)
 }
 
-/** 浏览器端自动探测当前 DSH 站点子路径前缀（支持 meta、DSH_BOOT、<base>、插件脚本路径与 location.pathname）。 */
+/** 浏览器端自动探测当前 DSH 站点子路径前缀（支持 meta、__DSH_BOOT__、document.baseURI、<base>、相对脚本路径与 location.pathname）。 */
 export function detectBrowserBasePath(): string {
   if (typeof globalThis === 'undefined' || typeof (globalThis as { document?: unknown }).document === 'undefined') {
     return ''
   }
   const doc = (globalThis as unknown as { document: Document }).document
   const win = globalThis as unknown as {
+    __DSH_BOOT__?: { publicUrl?: string; basePath?: string; baseUrl?: string; rootPath?: string }
     DSH_BOOT?: { publicUrl?: string; basePath?: string; baseUrl?: string; rootPath?: string }
-    location?: { pathname?: string; origin?: string }
+    location?: { pathname?: string; origin?: string; href?: string }
   }
 
   // 1) 管理页自身注入的 meta[name="dsh-knowledge-web"]（如 /moma-3/knowledge -> /moma-3）
@@ -66,33 +67,35 @@ export function detectBrowserBasePath(): string {
     if (idx > 0) return normalizeBasePath(webMeta.slice(0, idx))
   }
 
-  // 2) DSH 主壳注入的 window.DSH_BOOT
-  const boot = win.DSH_BOOT
-  if (boot && typeof boot === 'object') {
-    for (const candidate of [boot.basePath, boot.rootPath, boot.baseUrl, boot.publicUrl]) {
-      const p = normalizeBasePath(candidate)
-      if (p.length > 0) return p
+  // 2) DSH 主壳注入的 window.__DSH_BOOT__（兼容 window.DSH_BOOT）
+  for (const boot of [win.__DSH_BOOT__, win.DSH_BOOT]) {
+    if (boot && typeof boot === 'object') {
+      for (const candidate of [boot.basePath, boot.rootPath, boot.baseUrl, boot.publicUrl]) {
+        const p = normalizeBasePath(candidate)
+        if (p.length > 0) return p
+      }
     }
   }
 
   // 3) <base href="...">
+  const baseRef = doc.baseURI || win.location?.href || win.location?.origin || 'http://localhost/'
   const baseHref = doc.querySelector?.('base[href]')?.getAttribute('href')
   if (typeof baseHref === 'string' && baseHref.trim().length > 0) {
     try {
-      const resolved = new URL(baseHref, win.location?.origin || 'http://localhost')
+      const resolved = new URL(baseHref, baseRef)
       const p = normalizeBasePath(resolved.pathname)
       if (p.length > 0) return p
     } catch { /* ignore */ }
   }
 
-  // 4) 从已加载脚本 URL 提取子路径（如 /moma-3/plugins/... 或 /moma-3/assets/...）
+  // 4) 从已加载脚本 URL 提取子路径（使用 document.baseURI 解析相对路径，保留 /moma-3/ 前缀）
   const scripts = doc.querySelectorAll?.('script[src]')
   if (scripts) {
     for (const node of Array.from(scripts)) {
       const src = node.getAttribute('src')
       if (!src) continue
       try {
-        const u = new URL(src, win.location?.origin || 'http://localhost')
+        const u = new URL(src, baseRef)
         const marker = u.pathname.match(/^(.*?)\/(?:plugins|assets)\//u)
         if (marker?.[1]) {
           const p = normalizeBasePath(marker[1])
@@ -102,10 +105,19 @@ export function detectBrowserBasePath(): string {
     }
   }
 
-  // 5) 兜底：若当前地址本身在 <prefix>/knowledge... 下
+  // 5) 兜底：若当前地址在 <prefix>/knowledge... 下
   const pathname = win.location?.pathname ?? ''
   const kbMatch = pathname.match(/^(.*?)\/knowledge(?:\/|$)/u)
   if (kbMatch?.[1]) return normalizeBasePath(kbMatch[1])
+
+  // 6) 最后兜底：从 document.baseURI 的目录部分识别子路径（如 https://host/moma-3/ -> /moma-3）
+  try {
+    const dirPath = new URL('./', baseRef).pathname
+    const p = normalizeBasePath(dirPath)
+    if (p.length > 0 && !p.startsWith('/sessions') && !p.startsWith('/settings') && !p.startsWith('/plugins')) {
+      return p
+    }
+  } catch { /* ignore */ }
 
   return ''
 }

@@ -1,8 +1,48 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeBasePath, resolveHostBasePath, withBasePath } from '../lib/base-path.js'
+import { detectBrowserBasePath, normalizeBasePath, resolveHostBasePath, withBasePath } from '../lib/base-path.js'
 import { registerKnowledgeControl } from '../lib/control.js'
 import { registerKnowledgeWeb } from '../lib/web.js'
+
+test('detectBrowserBasePath: 在 DSH 主页面 /moma-3/ 下通过 __DSH_BOOT__、相对脚本路径与 document.baseURI 正确识别子路径', () => {
+  const prevDoc = globalThis.document
+  const prevLoc = globalThis.location
+  const prevBoot = globalThis.__DSH_BOOT__
+  try {
+    // 1) 通过相对脚本路径 ./assets/index.js + document.baseURI = https://proxy.example.com/moma-3/
+    globalThis.__DSH_BOOT__ = undefined
+    globalThis.location = { origin: 'https://proxy.example.com', pathname: '/moma-3/', href: 'https://proxy.example.com/moma-3/' }
+    globalThis.document = {
+      baseURI: 'https://proxy.example.com/moma-3/',
+      querySelector: () => null,
+      querySelectorAll: () => [{ getAttribute: () => './assets/app.js' }],
+    }
+    assert.equal(detectBrowserBasePath(), '/moma-3')
+
+    // 2) 通过 window.__DSH_BOOT__.publicUrl
+    globalThis.__DSH_BOOT__ = { publicUrl: 'https://proxy.example.com/moma-3/' }
+    globalThis.document = {
+      baseURI: 'https://proxy.example.com/',
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+    assert.equal(detectBrowserBasePath(), '/moma-3')
+
+    // 3) 根路径部署返回 ''
+    globalThis.__DSH_BOOT__ = undefined
+    globalThis.location = { origin: 'http://127.0.0.1:3080', pathname: '/', href: 'http://127.0.0.1:3080/' }
+    globalThis.document = {
+      baseURI: 'http://127.0.0.1:3080/',
+      querySelector: () => null,
+      querySelectorAll: () => [{ getAttribute: () => './assets/app.js' }],
+    }
+    assert.equal(detectBrowserBasePath(), '')
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.location = prevLoc
+    globalThis.__DSH_BOOT__ = prevBoot
+  }
+})
 
 test('normalizeBasePath 与 withBasePath: 正确处理子路径、完整 URL 与幂等防重', () => {
   assert.equal(normalizeBasePath(''), '')
