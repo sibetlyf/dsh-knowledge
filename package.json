@@ -1,6 +1,6 @@
 {
   "name": "@cmjt/dsh-knowledge",
-  "version": "2.56.4",
+  "version": "2.57.0",
   "description": "Local and remote knowledge bases for DeepSeek Harness, with scoped recall, controlled write-back, and a Web management console",
   "keywords": [
     "deepseek-harness",
@@ -126,6 +126,7 @@
     "@open-file-viewer/core": "^0.1.49",
     "ajv": "^8.20.0",
     "defuddle": "^0.19.13",
+    "dsh-univer-office": "0.8.0",
     "fflate": "^0.8.3",
     "linkedom": "^0.18.15",
     "lucide-react": "^1.91.0",

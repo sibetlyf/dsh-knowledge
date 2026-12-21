@@ -1,6 +1,11 @@
 # Install this package as one DSH profile bundle. The profile's later user
 # patch may replace this row to select remote mode or expose the local API.
 - insert:
+    # dsh-univer-office is a required bundle dependency: bound through this
+    # bundle's package.json dependencies, so installing dsh-knowledge also
+    # installs and activates the Univer Office host service it relies on.
+    - id: univer
+      name: 'dsh-univer-office'
     - id: knowledge
       name: '@cmjt/dsh-knowledge'
       config:

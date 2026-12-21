@@ -85,7 +85,7 @@ export { RemoteKnowledgeProvider, RemoteProviderError } from './remote-provider.
 export const name = 'dsh-knowledge'
 
 /** Extraction and native retrieval tools require the corresponding DSH host services. */
-export const inject = ['llm', 'tools']
+export const inject = ['llm', 'tools', 'univer']
 
 /** Mount storage, hybrid retrieval, extraction, and the optional authenticated HTTP API. */
 const uploadJobs = new Map<string, { status: 'queued' | 'processing' | 'completed' | 'failed'; name: string; progress: number; result?: unknown; error?: string }>()
