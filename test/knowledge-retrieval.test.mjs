@@ -243,3 +243,26 @@ test('multi-term query requires its subject term: 中国移动 PPT must not matc
   const normal = searchWikiKeyword(pages, 'Transformer 架构', 5)
   assert.equal(normal[0].title, 'Transformer 架构')
 })
+
+test('PPT模板 / PPT 模板 only matches PPT templates, never every PPT', () => {
+  const pptOnly = {
+    slug: '雨雪汇报pptx', kbId: 'kb', title: '南方雨雪情况调研.pptx',
+    summary: '一份 PPT 汇报', contentMd: '南方低温雨雪天气过程的 PPT 汇报内容。', status: 'done',
+  }
+  const template = {
+    slug: '汇报ppt模板', kbId: 'kb', title: '汇报 PPT 模板',
+    summary: '可复用的 PPT 模板', contentMd: '这里是一套蓝色商务 PPT 模板，包含封面与目录。', status: 'done',
+  }
+  for (const query of ['PPT 模板', 'PPT模板']) {
+    assert.deepEqual(searchWikiKeyword([pptOnly], query, 5), [], `${query}: 普通 PPT 不应命中`)
+    const hits = searchWikiKeyword([pptOnly, template], query, 5)
+    assert.equal(hits.length, 1, `${query}: 只应命中模板页`)
+    assert.equal(hits[0].title, '汇报 PPT 模板')
+  }
+  const pptDoc = { id: 'ppt-only', knowledgeBaseId: 'kb', title: '工作汇报.md', body: '这是一份普通的 PPT 汇报内容。' }
+  const templateDoc = { id: 'ppt-template', knowledgeBaseId: 'kb', title: 'PPT 模板合集.md', body: '可复用的 PPT 模板，含封面、目录与结束页。' }
+  assert.deepEqual(searchSourceKeyword([pptDoc], 'PPT 模板', 5), [])
+  const docs = searchSourceKeyword([pptDoc, templateDoc], 'PPT 模板', 5)
+  assert.equal(docs.length, 1)
+  assert.equal(docs[0].readId, 'ppt-template')
+})

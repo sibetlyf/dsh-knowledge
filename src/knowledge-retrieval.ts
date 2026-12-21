@@ -172,16 +172,23 @@ function termMatchedForGate(raw: string, textLower: string): boolean {
 }
 
 function passesPrecisionGate(query: string, text: string): boolean {
-  const rawTerms = String(query ?? '').trim().split(/[\s,，、;；|｜/]+/u).filter(Boolean)
-  if (rawTerms.length <= 1) return true
+  // 把空格分隔的词进一步按中英文/数字边界拆开：「PPT模板」「Transformer架构」
+  // 都要拆成两个实质关键词，而不是当成一个短语走宽松路径。
+  const parts = String(query ?? '').trim()
+    .split(/[\s,，、;；|｜/]+/u)
+    .flatMap(part => part.match(/[A-Za-z0-9][A-Za-z0-9_.+-]*|[\u3400-\u9fff]+/gu) ?? [])
+  const substantive = parts.filter(part => {
+    const lower = part.toLowerCase()
+    if (QUERY_FILLER_TERMS.has(lower)) return false
+    const terms = queryTerms(lower)
+    return terms.length > 0 && !terms.every(term => term.isGenericTime)
+  })
+  if (substantive.length === 0) return true
+  // 所有实质关键词必须同时命中；不能因为命中「ppt」这一文件类型词就召回所有 PPT。
   if (!passesTermCooccurrence(query, text)) return false
-  // 多词查询时，第一个实质主题词必须命中；否则「中国移动 PPT」会被一篇只有
-  // “pptx” 的南方雨雪汇报命中——文件类型词不能替代主题词。
   const lower = text.toLowerCase()
-  const substantial = queryTerms(query).filter(term => !term.isGenericTime && !QUERY_FILLER_TERMS.has(term.raw))
-  if (substantial.length >= 2) {
-    const subject = substantial[0]!
-    if (!termMatchedForGate(subject.raw, lower)) return false
+  for (const term of substantive) {
+    if (!termMatchedForGate(term.toLowerCase(), lower)) return false
   }
   return true
 }

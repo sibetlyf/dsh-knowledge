@@ -136,12 +136,12 @@ function newSnapshot(
 export function createKbSearchTools(ctx: RuntimeContextLike, provider: KnowledgeProvider, options: { showAiKnowledgeBase?: () => boolean } = {}): ToolDefinitionLike[] {
   const kbSearch: ToolDefinitionLike = {
     name: 'kb_search',
-    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图一跳扩展；返回带编号的引用（id、来源、摘要、关系）。原始资料与关系图是内部通道，不需要也不应分开调用。传 query="目录" 看总览。',
+    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图一跳扩展；返回带编号的引用（id、来源、摘要、关系）。原始资料与关系图是内部通道，不需要也不应分开调用。query 只放用户原话里的关键名词/动作词：用户说「PPT 模板」就传「PPT 模板」，不要只传「PPT」，也不要自行添加用户没提到的公司、人名、项目名等命名实体；工具会要求所有实质关键词同时命中。传 query="目录" 看总览。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        query: { type: 'string', description: '检索关键词、文件名或问题；传「目录」查看全部资料库与最近文件。' },
+        query: { type: 'string', description: '用户原话中的关键名词/动作词组合（如「PPT 模板」，不要只写「PPT」，不要附加用户没提到的命名实体）；所有实质关键词会同时命中。传「目录」查看全部资料库与最近文件。' },
         limit: { type: 'integer', description: '返回条数，默认 5，最大 10。' },
       },
       required: ['query'],
