@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import test from 'node:test'
 import { createKbSearchTools } from '../lib/kb-search-tools.js'
 import { KNOWLEDGE_ACTIVITY_PATH, registerKnowledgeActivityControl } from '../lib/activity-control.js'
-import { searchWikiKeyword } from '../lib/knowledge-retrieval.js'
+import { hybridConfidence, MAX_RRF_SCORE, searchWikiKeyword } from '../lib/knowledge-retrieval.js'
 
 function makePages(count) {
   return Array.from({ length: count }, (_, index) => {
@@ -154,4 +154,14 @@ test('Wiki confidence combines lexical relevance with page status and citation/s
   assert.ok(hits.get('partial') > hits.get('review'))
   assert.ok(hits.get('cited-done') > hits.get('uncited-done'))
   assert.ok((hits.get('uncited-done') ?? 0) > 0)
+})
+
+test('threshold confidence combines lexical/wiki confidence with final RRF score', () => {
+  assert.equal(hybridConfidence({ score: MAX_RRF_SCORE, confidence: 1 }), 1)
+  assert.equal(hybridConfidence({ score: MAX_RRF_SCORE / 2, confidence: 1 }), 0.8)
+  assert.equal(hybridConfidence({ score: MAX_RRF_SCORE / 2, confidence: 0.2 }), 0.32)
+  // 同样的关键词置信度，最终混合得分更高的结果置信度更高。
+  const top = hybridConfidence({ score: MAX_RRF_SCORE, confidence: 0.5 })
+  const lower = hybridConfidence({ score: MAX_RRF_SCORE / 4, confidence: 0.5 })
+  assert.ok(top > lower)
 })

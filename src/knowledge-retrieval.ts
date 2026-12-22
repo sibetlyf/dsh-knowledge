@@ -60,6 +60,8 @@ export interface RetrievalReference {
   keywordScore?: number
   /** 归一化置信度 0..1（由关键词分平滑得到；图谱邻居为 0） */
   confidence?: number
+  /** 混合置信度 0..1 = 0.6×关键词/Wiki 置信度 + 0.4×最终 RRF/图谱得分归一化值 */
+  hybridConfidence?: number
   knowledgeBaseId?: string
   wikiSlug?: string
   /** 关系图中连接的种子标题（来自图谱扩展/图谱搜索） */
@@ -922,6 +924,23 @@ export function rrfFuse(channels: Array<{ channel: 'wiki' | 'source'; refs: read
   return [...merged.values()].sort((a, b) => (b.score - a.score) || ((b.keywordScore ?? 0) - (a.keywordScore ?? 0)) || a.id.localeCompare(b.id))
 }
 
+/** RRF 单通道第 1 名的分数上限是 1/(k+1)；两路同时第 1 名是 2/(k+1)。 */
+export const MAX_RRF_SCORE = 2 / (RRF_K + 1)
+export const HYBRID_LEXICAL_WEIGHT = 0.6
+export const HYBRID_RANK_WEIGHT = 0.4
+
+/**
+ * 混合检索置信度：关键词/页面置信度（0..1）+ 最终 RRF/图谱得分（归一化到 0..1）的加权和。
+ * minConfidence 阈值用这个值，而不是只看关键词分，也不是只看名次分。
+ */
+export function hybridConfidence(ref: Pick<RetrievalReference, 'score' | 'confidence' | 'keywordScore'>): number {
+  const lexical = typeof ref.confidence === 'number' && Number.isFinite(ref.confidence)
+    ? Math.max(0, Math.min(1, ref.confidence))
+    : (ref.keywordScore !== undefined && ref.keywordScore > 0 ? 1 - Math.exp(-ref.keywordScore / 60) : 0)
+  const rank = Math.max(0, Math.min(1, (Number.isFinite(ref.score) ? ref.score : 0) / MAX_RRF_SCORE))
+  return Math.round((HYBRID_LEXICAL_WEIGHT * lexical + HYBRID_RANK_WEIGHT * rank) * 1000) / 1000
+}
+
 export function graphResultQuota(limit: number, vectorHits: number): number {
   if (limit < 2) return 0
   const coverage = Math.min(vectorHits, limit) / limit
@@ -1102,7 +1121,8 @@ export function formatReferences(
     const relations = ref.graphRelations && ref.graphRelations.length > 0 ? `\n   关系: ${ref.graphRelations.join('、')}` : ''
     const snippet = ref.snippet.replace(/\s+/gu, ' ').trim().slice(0, 220)
     const start = (meta.startIndex ?? 0) + index + 1
-    const confidence = ref.confidence === undefined ? '' : ` | 置信度: ${ref.confidence.toFixed(2)}`
+    const primaryConfidence = ref.hybridConfidence ?? ref.confidence
+    const confidence = primaryConfidence === undefined ? '' : ` | 置信度: ${primaryConfidence.toFixed(2)}${ref.hybridConfidence !== undefined && ref.confidence !== undefined && Math.abs(ref.hybridConfidence - ref.confidence) >= 0.005 ? `（关键词 ${ref.confidence.toFixed(2)}）` : ''}`
     lines.push(meta.compact === true
       ? `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}`
       : `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}\n    ${snippet}`)

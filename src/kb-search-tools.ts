@@ -11,6 +11,7 @@ import {
   blendGraphNeighbors,
   buildRelationStructure,
   formatReferences,
+  hybridConfidence,
   rrfFuse,
   searchSourceKeyword,
   searchWikiKeyword,
@@ -328,7 +329,7 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         limit: { type: 'integer', description: '返回条数：full 模式默认 5、最大 10；compact 批量模式最大 50（仍默认 5）。若同时传了 minConfidence 但省略 limit，则按置信度阈值返回全部合格结果（full 安全上限 50、compact 100），不再按默认 5 条硬截断。' },
         offset: { type: 'integer', description: '分页偏移，默认 0；同一 query 下用 0、10、20… 取后续结果；分页/批量时建议用 compact。' },
         mode: { type: 'string', enum: ['full', 'compact'], description: 'full（默认，带摘要）或 compact（紧凑批量清单，不带摘要）。' },
-        minConfidence: { type: 'number', description: '可选 0..1 置信度门槛；低于门槛的结果会被过滤（图谱邻居不算直接命中）。只传它不传 limit 时按阈值取全部合格结果（有安全上限）；置信度为 1-exp(-keywordScore/60) 的启发式归一化值。' },
+        minConfidence: { type: 'number', description: '可选 0..1 混合置信度门槛；低于门槛的结果会被过滤（阈值模式不混入图谱邻居）。只传它不传 limit 时按阈值取全部合格结果（有安全上限）。置信度 = 0.6×关键词/Wiki 置信度 + 0.4×最终 RRF/图谱得分归一化值；关键词基础分为 1-exp(-keywordScore/60)。' },
       },
       required: ['query'],
     },
@@ -383,15 +384,23 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         { channel: 'wiki', refs: wikiKeyword },
         { channel: 'source', refs: sourceKeyword },
       ])
+      const withHybridConfidence = (ref: RetrievalReference): RetrievalReference => {
+        const keywordConfidence = confidenceOfReference(ref)
+        const withKeyword = { ...ref, confidence: keywordConfidence }
+        return { ...withKeyword, hybridConfidence: hybridConfidence(withKeyword) }
+      }
+      // minConfidence 使用混合置信度（关键词/Wiki 置信度 0.6 + 最终 RRF/图谱得分归一化 0.4）。
+      const eligible = fused
+        .map(withHybridConfidence)
+        .filter(ref => minConfidence === undefined || (ref.hybridConfidence ?? 0) >= minConfidence)
+      const directPage = eligible.slice(offset, offset + limit)
       // 图谱扩展只用于默认首屏 full 检索；分页/批量/置信度过滤只使用直接关键词命中，
       // 避免关联邻居混进批量清单或导致翻页顺序漂移。
       const useGraph = searchMode === 'full' && offset === 0 && minConfidence === undefined
-      const eligible = minConfidence === undefined ? fused : fused.filter(ref => confidenceOfReference(ref) >= minConfidence)
-      const directPage = eligible.slice(offset, offset + limit).map(ref => ({ ...ref, confidence: confidenceOfReference(ref) }))
       const graphResult = useGraph ? blendGraphNeighbors(pages, fused, limit) : undefined
       const references = graphResult === undefined
         ? directPage
-        : graphResult.references.map(ref => ({ ...ref, confidence: confidenceOfReference(ref) }))
+        : graphResult.references.map(withHybridConfidence)
       const graphHits = graphResult?.graphHits ?? 0
       const mode: RetrievalSnapshot['mode'] = graphHits > 0 ? 'hybrid' : 'keyword'
       const hasMore = graphResult === undefined
