@@ -21,8 +21,8 @@ import {
 
 /**
  * Append-Only L1 召回（零 Prompt Cache 破坏）：
- * - 仅在 turn === 1 && step === 1 且当前消息流中尚未注入过召回消息时触发；
- * - 绝不在 step >= 2 时删除历史召回消息，确保前序消息字节不变，最大化命中 KV Cache；
+ * - 每轮 step === 1 且当前这一轮尚未注入过召回消息时触发（不再只限第一轮）；
+ * - 历史轮次的召回消息原样保留，只在本轮消息末尾追加，确保前序字节不变、命中 KV Cache；
  * - 先通过 Trinity 场景路由器匹配场景并激活 L1 专家简报，再按需补充 Wiki 与知识库检索命中；
  * - 全程记录调用链 DAG（session -> turn -> scene -> expert -> memory/wiki/document）。
  */
@@ -54,12 +54,18 @@ export function registerKnowledgeRecall(
     const decision = await next()
     if (decision.kind !== 'enter') return decision
     if (config.autoRecallLimit === 0) return decision
-    // Append-Only 原则：只在第 1 轮第 1 步且尚未注入过知识召回时追加，绝不删改已有前缀消息
-    if (payload.step !== 1 || payload.turn > 1) return decision
-    if (decision.messages.some(message => isKnowledgeSurfaceMessage(message))) return decision
+    // Append-Only 原则：每轮第 1 步追加一次本轮召回，绝不删改已有前缀消息。
+    // 旧实现只允许第 1 轮，导致后续“按知识库里的论文做 PPT”这类请求不会自动召回。
+    if (payload.step !== 1) return decision
+    const lastUserIndex = decision.messages.map((message, index) => message.source.kind === 'user' ? index : -1).filter(index => index >= 0).at(-1)
+    if (lastUserIndex === undefined) return decision
+    // 只检查本轮用户消息之后是否已有召回（历史轮次的召回不能阻止本轮重新召回）。
+    if (decision.messages.slice(lastUserIndex + 1).some(message => isKnowledgeSurfaceMessage(message))) return decision
 
+    const currentUserText = messageText(decision.messages[lastUserIndex]!)
+    if (!shouldRecall(currentUserText)) return decision
     const query = automaticRecallQuery(payload, decision)
-    if (!shouldRecall(query)) return decision
+    if (query.trim().length === 0) return decision
     const sessionId = payload.agent.session.id
     const cwd = payload.agent.session.header?.cwd
     const preferCiri = Boolean(ciriPolicy?.preferCiri() && isCiriSession(ctx, payload.agent.session))
@@ -87,7 +93,28 @@ export function registerKnowledgeRecall(
       }
 
       // 2) 挂载知识库的 Wiki 与混合检索补充（Ciri 模式下排除 Ciri 大脑镜像库，防止与 Ciri 记忆重复）
-      const rawMounts = await resolveRecallMounts(provider, payload.agent, payload.signal)
+      let rawMounts = await resolveRecallMounts(provider, payload.agent, payload.signal)
+      // 工作区/会话还没配置挂载时，回退到全部活跃知识库，避免首次对话完全召回不到内容。
+      if (rawMounts.length === 0) {
+        const bases = await provider.listKnowledgeBases(payload.signal).catch(() => [])
+        rawMounts = bases
+          .filter(base => base.status === 'active' && (preferCiri ? true : !isAiKnowledgeBaseName(base.name)))
+          .map(base => ({
+            id: `fallback:${base.id}`,
+            knowledgeBaseId: base.id,
+            targetKind: 'session' as const,
+            targetId: sessionId,
+            enabled: true,
+            recallEnabled: true,
+            writeMode: 'none' as const,
+            includeTags: [] as string[],
+            excludeTags: [] as string[],
+            extractionInstructions: '',
+            createdAt: base.createdAt,
+            updatedAt: base.updatedAt,
+            base,
+          }))
+      }
       const ciriBaseId = ciriPolicy?.ciriBaseId()
       const mounts = preferCiri && ciriBaseId
         ? rawMounts.filter(mount => mount.knowledgeBaseId !== ciriBaseId)
@@ -263,18 +290,21 @@ function automaticRecallQuery(
   decision: Extract<PreStepDecision, { kind: 'enter' }>,
 ): string {
   if (payload.step !== 1) return ''
-  return decision.messages
+  const texts = decision.messages
     .filter(message => message.source.kind === 'user')
     .map(messageText)
     .filter(Boolean)
-    .join('\n')
-    .slice(0, 6000)
+  const last = texts.at(-1) ?? ''
+  const previous = texts.at(-2)
+  // 短追问（"按照上面的论文做PPT"）带上上一句用户主题，避免丢失上下文；
+  // 长消息只需最后一条，避免历史话题干扰本轮检索。
+  return (last.length < 120 && previous !== undefined ? `${previous.slice(-2000)}\n${last}` : last).slice(0, 6000)
 }
 
 function shouldRecall(query: string): boolean {
   const normalized = query.normalize('NFKC').trim().toLocaleLowerCase('zh-CN')
   if (normalized.length < 2) return false
-  return !/^(?:你好|您好|嗨|哈喽|hello|hi|hey|谢谢|感谢|ok|okay|好的|在吗)[!！,.，。?？\s]*$/iu.test(normalized)
+  return !/^(?:你好|您好|嗨|哈喽|hello|hi|hey|谢谢|感谢|ok|okay|好的|在吗|继续|继续吧|接着来|开始|开始吧|可以|行|嗯|对|是的|没问题|收到|go on|continue)[!！,.，。?？~\s]*$/iu.test(normalized)
 }
 
 
