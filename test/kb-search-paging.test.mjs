@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import test from 'node:test'
 import { createKbSearchTools } from '../lib/kb-search-tools.js'
 import { KNOWLEDGE_ACTIVITY_PATH, registerKnowledgeActivityControl } from '../lib/activity-control.js'
+import { searchWikiKeyword } from '../lib/knowledge-retrieval.js'
 
 function makePages(count) {
   return Array.from({ length: count }, (_, index) => {
@@ -135,4 +136,22 @@ test('minConfidence without limit returns every qualifying result up to safety c
 
   const explicit = await tool.execute({ query: 'PPT 模板', mode: 'compact', limit: 5, minConfidence: 0.4 }, exec)
   assert.equal(explicit.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 5)
+})
+
+test('Wiki confidence combines lexical relevance with page status and citation/source grounding', () => {
+  const make = (slug, status, citationsJson) => ({
+    slug, kbId: 'kb', title: '模板页面', summary: '模板内容说明', contentMd: '模板正文内容。',
+    status, citationsJson,
+  })
+  const pages = [
+    make('cited-done', 'done', '[{"chunk":"c1"}]'),
+    make('partial', 'partial', '[{"chunk":"c1"}]'),
+    make('uncited-done', 'done', '[]'),
+    make('review', 'needs_review', '[{"chunk":"c1"}]'),
+  ]
+  const hits = new Map(searchWikiKeyword(pages, '模板', 10).map(hit => [hit.wikiSlug, hit.confidence]))
+  assert.ok(hits.get('cited-done') > hits.get('partial'))
+  assert.ok(hits.get('partial') > hits.get('review'))
+  assert.ok(hits.get('cited-done') > hits.get('uncited-done'))
+  assert.ok((hits.get('uncited-done') ?? 0) > 0)
 })

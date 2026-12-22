@@ -617,12 +617,36 @@ export function searchWikiKeyword(
       keywordScore,
       score: keywordScore,
       snippet: hit.snippet || summary,
+      confidence: wikiConfidence(page, keywordScore),
       ...(matchedTerms.length === 0 ? {} : { matchedTerms }),
       ...(typeGate.matchedTypes.length === 0 ? {} : { matchedTypes: typeGate.matchedTypes }),
     }))
   }
   out.sort((a, b) => (b.keywordScore ?? 0) - (a.keywordScore ?? 0) || a.id.localeCompare(b.id))
   return out.slice(0, Math.max(0, limit))
+}
+
+function wikiCitationCount(page: WikiKeywordPage): number {
+  const raw = page.citationsJson?.trim() ?? ''
+  if (raw.length > 2) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed)) return parsed.length
+      if (parsed !== null && typeof parsed === 'object') return Object.keys(parsed).length
+    } catch { return 1 }
+  }
+  return /\[c:[A-Za-z0-9_-]+\]/u.test(page.contentMd ?? '') ? 1 : 0
+}
+
+/** Wiki 页自己的置信度：关键词相关性 × 页面状态 × 引用/来源佐证。 */
+export function wikiConfidence(page: Pick<WikiKeywordPage, 'status' | 'citationsJson' | 'contentMd'>, keywordScore: number): number {
+  const lexical = keywordScore > 0 ? 1 - Math.exp(-keywordScore / 60) : 0
+  const status = page.status ?? 'done'
+  const statusFactor = status === 'done' ? 1 : status === 'partial' ? 0.75 : 0.5
+  const grounded = wikiCitationCount(page as WikiKeywordPage) > 0
+    || extractFrontmatterSourceRefs(page.contentMd ?? '').length > 0
+  const groundingFactor = grounded ? 1 : 0.82
+  return Math.round(lexical * statusFactor * groundingFactor * 1000) / 1000
 }
 
 function sanitizeWikiFileName(slug: string): string {

@@ -74,6 +74,7 @@ function resolveSearchLimit(raw: unknown, mode: KbSearchMode, minConfidence: num
 
 /** 关键词原始分 → 0..1 的平滑置信度（仅用于筛选/展示，不参与 RRF 主体）。 */
 function confidenceOfReference(ref: RetrievalReference): number {
+  if (typeof ref.confidence === 'number' && Number.isFinite(ref.confidence)) return ref.confidence
   const keywordScore = ref.keywordScore ?? 0
   if (!(keywordScore > 0)) return 0
   return Math.round((1 - Math.exp(-keywordScore / 60)) * 1000) / 1000
