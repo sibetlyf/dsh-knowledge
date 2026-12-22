@@ -16,11 +16,13 @@ import {
 import type { KnowledgeDocument, KnowledgeDocumentSummary, ResolvedKnowledgeMount } from './domain.js'
 import {
   loadActivityReference,
+  loadActivityVersion,
   loadKnowledgeDocument,
   loadKnowledgeDocumentIndex,
   loadMountedKnowledge,
   type ActivityReferenceContent,
 } from './knowledge-activity-api.js'
+import { PLUGIN_VERSION, restartHostHint } from './plugin-version.js'
 import type { KnowledgeActivityController } from './knowledge-activity-controller.js'
 import { KnowledgeActivityNotes } from './knowledge-activity-notes.js'
 import { KnowledgeActivityMarkdown } from './knowledge-activity-markdown.js'
@@ -29,6 +31,7 @@ import { KnowledgeActivityDag } from './knowledge-activity-dag.js'
 import { LatestRequest } from './latest-request.js'
 import { renderMarkdown } from './web-markdown-preview.js'
 import { compareNames } from './collation.js'
+import { HighlightText } from './search-highlight.js'
 
 type DetailsProps = PropsRuntime<'details'>
 
@@ -67,9 +70,19 @@ export function KnowledgeActivityPanel(
   const [documentState, setDocumentState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [documentRefresh, setDocumentRefresh] = useState(0)
   const [error, setError] = useState('')
+  const [versionNotice, setVersionNotice] = useState('')
   const [nextCursor, setNextCursor] = useState<string>()
   const indexRequest = useRef(new LatestRequest())
   const mountRequest = useRef(new LatestRequest())
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadActivityVersion(controller.signal).then(info => {
+      if (controller.signal.aborted) return
+      setVersionNotice(info !== undefined && info.mismatch ? restartHostHint(PLUGIN_VERSION, info.version) : '')
+    })
+    return () => { controller.abort() }
+  }, [])
 
   const refreshMounts = useCallback(async (): Promise<void> => {
     const signal = mountRequest.current.start()
@@ -261,6 +274,11 @@ export function KnowledgeActivityPanel(
         <button type="button" className="dsh-knowledge-activity-icon-button" aria-label="关闭会话知识库" title="关闭" onClick={() => props.controller.close(sessionId)}><IconCloseOutline16 size={16} /></button>
       </div>
     </header>
+    {versionNotice.length > 0 && (
+      <p className="dsh-knowledge-activity-version-warning" role="alert" style={{ margin: '8px 12px 0', padding: '7px 10px', borderRadius: 8, border: '1px solid #f59e0b', background: 'rgba(245,158,11,0.1)', fontSize: 12 }}>
+        {versionNotice}
+      </p>
+    )}
 
     {showingReference ? (
       <ActivityReferenceReader
@@ -304,7 +322,7 @@ export function KnowledgeActivityPanel(
                   {listState === 'loading' && documents.length === 0 ? <ActivityState label="正在读取文档…" />
                     : listState === 'error' ? <ActivityError message={error} onRetry={() => { void loadIndex() }} />
                       : documents.length === 0 ? <ActivityEmpty title={query ? '没有找到相关文档' : '这里还没有知识文档'} description={query ? '换个关键词，或清除搜索后浏览目录。' : '审核通过或直接回写的知识会出现在这里。'} />
-                        : <><GroupedDocuments documents={documents} mounts={mounts} searching={Boolean(query)} onSelect={selectDocument} />
+                        : <><GroupedDocuments documents={documents} mounts={mounts} searching={Boolean(query)} query={query} onSelect={selectDocument} />
                         {nextCursor && <button type="button" className="dsh-knowledge-activity-load-more" disabled={listState === 'loading'} onClick={() => { void loadIndex(nextCursor, true) }}>{listState === 'loading' ? '正在加载…' : '加载更多'}</button>}</>}
                 </div>
               </>}
@@ -349,7 +367,7 @@ function ActivityReferenceReader({ value, state, error, kind, onBack, onRetry }:
   </div>
 }
 
-function GroupedDocuments({ documents, mounts, searching, onSelect }: { documents: KnowledgeDocumentSummary[]; mounts: ResolvedKnowledgeMount[]; searching: boolean; onSelect(value: KnowledgeDocumentSummary): void }): JSX.Element {
+function GroupedDocuments({ documents, mounts, searching, query, onSelect }: { documents: KnowledgeDocumentSummary[]; mounts: ResolvedKnowledgeMount[]; searching: boolean; query?: string | undefined; onSelect(value: KnowledgeDocumentSummary): void }): JSX.Element {
   const [opened, setOpened] = useState<Set<string>>(() => new Set())
   const groups = useMemo(() => {
     const result = new Map<string, KnowledgeDocumentSummary[]>()
@@ -363,15 +381,15 @@ function GroupedDocuments({ documents, mounts, searching, onSelect }: { document
     const first = members[0]!
     const name = first.group || '未分组'
     const expanded = searching || opened.has(key)
-    return <section key={key} className="dsh-knowledge-activity-document-group"><button type="button" className="dsh-knowledge-activity-group-toggle" aria-expanded={expanded} onClick={() => setOpened(previous => { const next = new Set(previous); if (expanded) next.delete(key); else next.add(key); return next })}><IconChevronDownOutline14 size={14} /><strong>{name}</strong><small>{members.length}</small></button>{expanded && members.map(document => <DocumentRow key={document.id} document={document} baseName={searching ? mounts.find(item => item.knowledgeBaseId === document.knowledgeBaseId)?.base.name : undefined} onClick={() => onSelect(document)} />)}</section>
+  return <section key={key} className="dsh-knowledge-activity-document-group"><button type="button" className="dsh-knowledge-activity-group-toggle" aria-expanded={expanded} onClick={() => setOpened(previous => { const next = new Set(previous); if (expanded) next.delete(key); else next.add(key); return next })}><IconChevronDownOutline14 size={14} /><strong>{name}</strong><small>{members.length}</small></button>{expanded && members.map(document => <DocumentRow key={document.id} document={document} baseName={searching ? mounts.find(item => item.knowledgeBaseId === document.knowledgeBaseId)?.base.name : undefined} query={query} onClick={() => onSelect(document)} />)}</section>
   })}</>
 }
 
-function DocumentRow({ document, baseName, onClick }: { document: KnowledgeDocumentSummary; baseName: string | undefined; onClick(): void }): JSX.Element {
+function DocumentRow({ document, baseName, query, onClick }: { document: KnowledgeDocumentSummary; baseName: string | undefined; query?: string | undefined; onClick(): void }): JSX.Element {
   const stateLabel = document.documentState === 'resolved' ? '已解决' : document.documentState === 'complete' ? '已完成' : undefined
   return <button type="button" className="dsh-knowledge-activity-row" title={`${document.title}\n${document.relPath}`} onClick={onClick}>
     <span className="dsh-knowledge-activity-row-icon"><IconDataOutline16 size={16} /></span>
-    <span className="dsh-knowledge-activity-row-copy"><strong>{document.title}</strong><small>{baseName ? `${baseName} · ${document.relPath}` : document.relPath}</small></span>
+  <span className="dsh-knowledge-activity-row-copy"><strong><HighlightText text={document.title} query={query} /></strong><small>{baseName ? `${baseName} · ${document.relPath}` : document.relPath}</small></span>
     <span className="dsh-knowledge-activity-row-meta">{stateLabel && <em>{stateLabel}</em>}<time dateTime={document.updatedAt}>{formatDate(document.updatedAt)}</time></span>
   </button>
 }

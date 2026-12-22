@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
+  RetrievalDocumentCache,
   blendGraphNeighbors,
   buildSnippet,
   countOccurrences,
+  indexKeywordFields,
+  planKeywordQuery,
   rrfFuse,
+  scoreIndexedKeywordFields,
   scoreKeywordFields,
   searchSourceKeyword,
   searchWikiGraph,
@@ -265,4 +269,181 @@ test('PPT模板 / PPT 模板 only matches PPT templates, never every PPT', () =>
   const docs = searchSourceKeyword([pptDoc, templateDoc], 'PPT 模板', 5)
   assert.equal(docs.length, 1)
   assert.equal(docs[0].readId, 'ppt-template')
+})
+
+test('type filter terms gate on metadata before scoring (PPT/PDF/表格/幻灯片…)', () => {
+  const noTemplatePpt = {
+    slug: 'weather-pptx', kbId: 'kb', title: '南方雨雪情况调研.pptx', summary: '一份 PPT 汇报',
+    contentMd: '南方低温雨雪天气过程的汇报，正文只提到一次 PPT。', status: 'done',
+  }
+  const odpTemplate = {
+    slug: 'moban-odp', kbId: 'kb', title: '汇报模板合集.odp', summary: '可复用的模板',
+    contentMd: '蓝色商务模板，含封面、目录与结束页。', status: 'done',
+  }
+  const mdTemplate = {
+    slug: 'moban-md', kbId: 'kb', title: '方案模板.md', summary: 'Markdown 模板',
+    contentMd: '通用的方案模板写法。', status: 'done',
+  }
+  const untypedTemplate = {
+    slug: 'moban-free', kbId: 'kb', title: '商务模板', summary: '没有扩展名的页面',
+    contentMd: '这一套模板适合直接用于 PPT 展示。', status: 'done',
+  }
+  const pdfTemplate = {
+    slug: 'moban-pdf', kbId: 'kb', title: '模板手册.pdf', summary: '模板手册', contentMd: '完整模板合集。', status: 'done',
+  }
+  const all = [noTemplatePpt, odpTemplate, mdTemplate, untypedTemplate, pdfTemplate]
+  for (const query of ['PPT 模板', 'PPT模板', 'PowerPoint 模板', '幻灯片 模板']) {
+    const hits = searchWikiKeyword(all, query, 10)
+    assert.deepEqual(
+      hits.map(hit => hit.title).sort(),
+      ['商务模板', '汇报模板合集.odp'].sort(),
+      `${query}: only PPT pages that really talk about 模板 (incl. no-extension lexical fallback)`,
+    )
+    const odp = hits.find(hit => hit.title === '汇报模板合集.odp')
+    assert.deepEqual(odp.matchedTerms, ['模板'])
+    assert.deepEqual(odp.matchedTypes, ['ppt'])
+    const free = hits.find(hit => hit.title === '商务模板')
+    assert.deepEqual(free.matchedTypes, ['ppt'], 'untyped page matched the PPT filter through lexical fallback')
+  }
+  const pdfHits = searchWikiKeyword(all, 'PDF 模板', 10)
+  assert.deepEqual(pdfHits.map(hit => hit.title), ['模板手册.pdf'])
+  assert.deepEqual(searchWikiKeyword(all, '表格 模板', 10), [], 'no spreadsheet template exists -> do not pad with plain templates')
+  assert.deepEqual(searchWikiKeyword(all, 'PPT 模板', 10).some(hit => hit.title === '方案模板.md'), false, '.md template is filtered out')
+  assert.deepEqual(searchWikiKeyword([noTemplatePpt], 'PPT 模板', 5), [])
+  // filter-only query: every page whose metadata/fallback says PPT, no substantive term needed
+  const onlyPpt = searchWikiKeyword(all, 'PPT', 10)
+  assert.deepEqual(onlyPpt.map(hit => hit.title).sort(), ['南方雨雪情况调研.pptx', '汇报模板合集.odp', '商务模板'].sort())
+
+  const pptDoc = { id: 'ppt-only', knowledgeBaseId: 'kb', title: '工作汇报.md', body: '这是一份普通的 PPT 汇报内容。' }
+  const titleDoc = { id: 'ppt-title', knowledgeBaseId: 'kb', title: 'PPT 模板合集.md', body: '可复用的 PPT 模板，含封面与目录。' }
+  const odpDoc = { id: 'ppt-odp', knowledgeBaseId: 'kb', title: '路演模板.odp', body: '可复用的路演模板，含结束页。' }
+  const untypedDoc = { id: 'ppt-untyped', knowledgeBaseId: 'kb', title: '商务模板', body: '这套模板可以直接用 PPT 打开。' }
+  const pdfDoc = { id: 'pdf-doc', knowledgeBaseId: 'kb', title: '模板手册.pdf', body: '一套完整的模板。' }
+  const docs = [pptDoc, titleDoc, odpDoc, untypedDoc, pdfDoc]
+  for (const query of ['PPT 模板', 'PPT模板']) {
+    const hits = searchSourceKeyword(docs, query, 10)
+    assert.deepEqual(
+      hits.map(hit => hit.readId).sort(),
+      ['ppt-odp', 'ppt-title', 'ppt-untyped'].sort(),
+      `${query}: source docs are filtered by PPT metadata too`,
+    )
+  }
+  assert.deepEqual(searchSourceKeyword(docs, 'PDF 模板', 10).map(hit => hit.readId), ['pdf-doc'])
+})
+
+test('multi-term query with type filter: subject term still required, metadata-only PPT matches', () => {
+  const chinaMobileOdp = {
+    slug: 'cm-odp', kbId: 'kb', title: '中国移动年度汇报.odp', summary: '中国移动年度经营数据',
+    contentMd: '中国移动 2026 年经营数据与网络建设进展。', status: 'done',
+  }
+  const weather = {
+    slug: 'weather', kbId: 'kb', title: '南方雨雪情况调研.pptx', summary: '一份 PPT', contentMd: '南方低温雨雪天气过程汇报。', status: 'done',
+  }
+  const chinaMobileMd = {
+    slug: 'cm-md', kbId: 'kb', title: '中国移动笔记.md', summary: '中国移动', contentMd: '中国移动相关的记录。', status: 'done',
+  }
+  const hits = searchWikiKeyword([weather, chinaMobileMd, chinaMobileOdp], '中国移动 PPT', 10)
+  assert.deepEqual(hits.map(hit => hit.title), ['中国移动年度汇报.odp'])
+  assert.deepEqual(hits[0].matchedTerms, ['中国移动'])
+  assert.deepEqual(hits[0].matchedTypes, ['ppt'])
+  const plain = searchWikiKeyword([weather, chinaMobileMd, chinaMobileOdp], '中国移动', 10)
+  assert.deepEqual(plain.map(hit => hit.title).sort(), ['中国移动年度汇报.odp', '中国移动笔记.md'].sort())
+
+  const docs = [
+    { id: 'weather', knowledgeBaseId: 'kb', title: '南方雨雪情况调研.pptx', body: '南方低温雨雪天气过程汇报。' },
+    { id: 'cm-odp', knowledgeBaseId: 'kb', title: '中国移动年度汇报.odp', body: '中国移动年度经营数据。' },
+    { id: 'cm-md', knowledgeBaseId: 'kb', title: '中国移动笔记.md', body: '中国移动相关的记录。' },
+  ]
+  assert.deepEqual(searchSourceKeyword(docs, '中国移动 PPT', 10).map(hit => hit.readId), ['cm-odp'])
+})
+
+test('RetrievalDocumentCache reuses indexed docs but refreshes when content changes or TTL expires', () => {
+  const v1 = {
+    slug: 'transformer', kbId: 'kb', title: 'Transformer 架构', summary: '自注意力',
+    contentMd: 'Transformer 使用自注意力机制。', status: 'done',
+  }
+  const v2 = { ...v1, summary: '卷积网络', contentMd: 'Transformer 也可以堆叠卷积网络。' }
+  const q1 = '注意力'
+  const q2 = '卷积'
+  const uncached = searchWikiKeyword([v1], q1, 5)
+  let clock = 1000
+  const cache = new RetrievalDocumentCache({ now: () => clock, ttlMs: 5000 })
+  const first = searchWikiKeyword([v1], q1, 5, { cache })
+  const second = searchWikiKeyword([v1], q1, 5, { cache })
+  assert.equal(first.length, 1)
+  assert.deepEqual(
+    first.map(r => [r.id, r.keywordScore, r.snippet, r.matchedTerms]),
+    uncached.map(r => [r.id, r.keywordScore, r.snippet, r.matchedTerms]),
+    'cached result must equal uncached result',
+  )
+  assert.deepEqual(second, first)
+  assert.deepEqual(cache.stats(), { size: 1, hits: 1, misses: 1, evictions: 0 })
+  // updated page invalidates by content fingerprint immediately
+  assert.deepEqual(searchWikiKeyword([v2], q1, 5, { cache }), [], 'old content must not be served from cache after update')
+  const conv = searchWikiKeyword([v2], q2, 5, { cache })
+  assert.equal(conv.length, 1)
+  assert.match(conv[0].snippet, /卷积/)
+  assert.deepEqual(conv.map(r => r.id), searchWikiKeyword([v2], q2, 5).map(r => r.id))
+  assert.equal(cache.stats().misses, 2, 'v2 was re-indexed once on update, then reused')
+  assert.equal(cache.stats().hits, 2)
+  // TTL expiry
+  const before = cache.stats().misses
+  clock += 5001
+  searchWikiKeyword([v2], q2, 5, { cache })
+  assert.equal(cache.stats().misses, before + 1, 'TTL expiry forces re-index')
+  // LRU cap
+  const small = new RetrievalDocumentCache({ maxDocuments: 1 })
+  const other = { ...v1, slug: 'other', title: '另一页' }
+  searchWikiKeyword([v1, other], q1, 5, { cache: small })
+  assert.equal(small.size, 1)
+  assert.equal(small.stats().evictions, 1)
+  // pure indexed helpers are equivalent to scoreKeywordFields
+  const fields = { title: '汇报 PPT 模板', fileName: '汇报模板.md', content: '可复用的模板' }
+  const indexed = indexKeywordFields(fields)
+  assert.deepEqual(scoreIndexedKeywordFields(indexed, planKeywordQuery('模板')), scoreKeywordFields(fields, '模板'))
+  assert.notEqual(indexKeywordFields(fields).fingerprint, indexKeywordFields({ ...fields, content: '改过的模板' }).fingerprint)
+})
+
+test('kb_search lazily learns and persists corpus filter types, then refreshes after TTL', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-kn-lexicon-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const lexiconPath = join(dir, 'retrieval-filter-lexicon.json')
+  const baseEntry = {
+    knowledgeBaseId: 'kb', type: 'fact', status: 'active', scope: { kind: 'global' }, confidence: 0.9,
+    documentState: 'open', version: 1, createdAt: '', updatedAt: '',
+  }
+  let docs = [
+    { ...baseEntry, id: 'key-a', title: '课件.key', body: '一套可复用的模板。', tags: ['slides'], group: '上传文件' },
+    { ...baseEntry, id: 'key-b', title: '路演.key', body: '路演模板，含结束页。', tags: ['slides'], group: '上传文件' },
+  ]
+  const provider = {
+    listKnowledgeBases: async () => [{ id: 'kb', name: '资料', status: 'active', description: '' }],
+    listWikiPages: () => [],
+    list: async () => ({ items: docs }),
+    search: async () => docs.map(entry => ({ entry, score: 1 })),
+  }
+  let clock = Date.UTC(2026, 0, 1)
+  const tools = createKbSearchTools({}, provider, { lexiconPath, now: () => clock })
+  const tool = tools.find(item => item.name === 'kb_search')
+  const exec = { callId: 'lex-1', signal: new AbortController().signal }
+  const out = await tool.execute({ query: 'slides 模板', limit: 5 }, exec)
+  assert.match(out, /课件\.key/)
+  assert.match(out, /路演\.key/)
+  const saved = JSON.parse(await readFile(lexiconPath, 'utf8'))
+  assert.ok(saved.learnedTypes.some(type => type.id === 'ext:key'), 'lexicon JSON records the learned .key type')
+  assert.deepEqual(saved.learnedAliases['ext:key'], ['slides'])
+
+  // A new document needs a TTL-triggered lazy refresh; pages are unchanged so the lexicon is not re-read on every search.
+  clock += 6 * 60 * 60 * 1000 + 1
+  docs = [
+    ...docs,
+    { ...baseEntry, id: 'epub-a', title: '手册.epub', body: '一本手册。', tags: ['book'], group: '电子书' },
+    { ...baseEntry, id: 'epub-b', title: '指南.epub', body: '另一本手册。', tags: ['book'], group: '电子书' },
+  ]
+  const out2 = await tool.execute({ query: 'book 手册', limit: 5 }, exec)
+  assert.match(out2, /手册\.epub/)
+  assert.doesNotMatch(out2, /课件\.key/)
+  const saved2 = JSON.parse(await readFile(lexiconPath, 'utf8'))
+  assert.ok(saved2.learnedTypes.some(type => type.id === 'ext:epub'))
+  assert.deepEqual(saved2.learnedAliases['ext:epub'], ['book'])
 })

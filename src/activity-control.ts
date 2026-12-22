@@ -5,6 +5,8 @@ import type { RuntimeContextLike } from './runtime.js'
 import { isEditableNoteNode, isNoteId, noteReferenceMarkdown } from './notes/domain.js'
 import type { KnowledgeNoteHandleCodec } from './note-reference-handle.js'
 import { readCitation } from './citation-reader.js'
+import { HOST_PLUGIN_VERSION } from './host-version.js'
+import { VERSION_HEADER } from './plugin-version.js'
 
 export interface NoteMentionOptions {
   codec: KnowledgeNoteHandleCodec
@@ -32,6 +34,7 @@ export function registerKnowledgeActivityControl(
     kind: 'prefix',
     path: KNOWLEDGE_ACTIVITY_PATH,
     handler: async (req, res) => {
+      if (!res.headersSent) res.setHeader(VERSION_HEADER, HOST_PLUGIN_VERSION)
       try { await dispatch(req, res, provider, mentions, options) } catch (error) { sendError(res, error) }
     },
   })
@@ -47,6 +50,9 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, provider: Kno
   const relative = url.pathname.slice(KNOWLEDGE_ACTIVITY_PATH.length).replace(/^\/+|\/+$/g, '')
   let segments: string[]
   try { segments = relative ? relative.split('/').map(decodeURIComponent) : [] } catch { throw httpError(400, '知识侧栏路径格式无效。') }
+  if (segments[0] === 'version' && segments.length === 1) {
+    return sendJson(res, 200, { version: HOST_PLUGIN_VERSION })
+  }
   const sessionId = url.searchParams.get('sessionId')?.trim()
   if (!sessionId) throw httpError(400, 'sessionId is required')
   const projectId = url.searchParams.get('projectId')?.trim() || undefined

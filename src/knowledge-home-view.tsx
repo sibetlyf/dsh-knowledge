@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { NEW_FILE_KINDS, type NewFileKind } from './new-file-templates.js'
+import { HighlightText } from './search-highlight.js'
 
 export interface HomeDocItem {
   id: string
@@ -52,6 +53,7 @@ export interface KnowledgeHomeViewProps {
   showCiriBase?: boolean
   showAiBase?: boolean
   storageStats?: { totalBytes: number; totalDocs: number }
+  documentOverview?: { total: number; totalBytes: number; byExtension: Array<{ extension: string; count: number; bytes: number }> }
   uploading?: boolean
   uploadProgress?: UploadProgressView
   loading: boolean
@@ -185,6 +187,7 @@ export function KnowledgeHomeView({
   showCiriBase = false,
   showAiBase = false,
   storageStats,
+  documentOverview,
   uploading,
   uploadProgress,
   loading,
@@ -589,6 +592,19 @@ export function KnowledgeHomeView({
           </div>
         </header>
 
+        {documentOverview !== undefined && documentOverview.total > 0 && (
+          <div className="dsh-kn-home-overview-card" aria-label="知识库文件概览" data-knowledge-overview="1" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '8px 16px 0', padding: '6px 10px', border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, background: 'var(--surface-2, rgba(248,250,252,0.72))', fontSize: 11.5, color: 'var(--text-secondary, #64748b)' }}>
+            <strong style={{ color: 'var(--text, inherit)', fontWeight: 600 }}>📦 {documentOverview.total} 个文件</strong>
+            <span>{formatBytes(documentOverview.totalBytes)}</span>
+            {documentOverview.byExtension.slice(0, 6).map(item => {
+              const ext = item.extension.toLowerCase()
+              const label = ext === 'pdf' ? 'PDF' : ext === 'pptx' || ext === 'ppt' ? 'PPT' : ext === 'docx' || ext === 'doc' ? 'Word' : ext === 'xlsx' || ext === 'xls' ? 'Excel' : ext === 'md' || ext === 'markdown' ? 'Markdown' : ext === 'html' || ext === 'htm' ? 'HTML' : ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext) ? '图片' : ext.toUpperCase()
+              return <span key={item.extension} title={`${item.count} 个 · ${formatBytes(item.bytes)}`} style={{ padding: '1px 6px', borderRadius: 999, border: '1px solid var(--border, #e2e8f0)', background: 'var(--background, #fff)', whiteSpace: 'nowrap' }}>{label} {item.count}</span>
+            })}
+            {documentOverview.byExtension.length > 6 && <span>+{documentOverview.byExtension.length - 6} 类</span>}
+          </div>
+        )}
+
         {uploadProgress && (
           <div className="dsh-kn-home-upload-bar" role="status">
             <span>
@@ -734,7 +750,7 @@ export function KnowledgeHomeView({
                       <td>
                         <div className="dsh-kn-home-name-cell" style={{ paddingLeft: row.depth * 22 + (flatMode ? 0 : 18) }}>
                           <span className="dsh-kn-home-badge" style={{ background: badge.bg, color: badge.color }}>{badge.label}</span>
-                          <span className="dsh-kn-home-name">{doc.title}</span>
+                          <span className="dsh-kn-home-name"><HighlightText text={doc.title} query={search} /></span>
                           {flatMode && doc.group && <span className="dsh-kn-home-group-tag">{doc.group}</span>}
                         </div>
                       </td>

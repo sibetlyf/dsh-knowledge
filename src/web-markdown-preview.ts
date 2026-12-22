@@ -14,6 +14,23 @@ export function renderMarkdown(markdown: string): string {
   return sanitizeMarkdown(marked.parse(markdown, { async: false }))
 }
 
+/**
+ * Render a Wiki page body through the same safe Markdown pipeline as notes,
+ * previews and the activity sidebar. Wiki [[slug|label]] links become safe
+ * in-page anchors the Wiki view intercepts; [c:chunk] citations become chips.
+ */
+export function renderWikiMarkdown(markdown: string): string {
+  let text = String(markdown ?? '')
+  text = text.replace(/\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/gu, (_match, rawSlug: string, rawLabel?: string) => {
+    const slug = rawSlug.trim()
+    const label = (rawLabel ?? slug).trim().replace(/[[\]]/gu, '')
+    return `[${label}](#wiki/${encodeURIComponent(slug)})`
+  })
+  text = text.replace(/\[c:([A-Za-z0-9_-]+)\]/gu, (_match, id: string) =>
+    `<span class="wiki-citation" title="溯源片段 ${id}">c:${id.slice(0, 12)}</span>`)
+  return renderMarkdown(text)
+}
+
 /** Block-level source locations, assigned after sanitization; never trust HTML attributes. */
 export function renderMarkdownSource(markdown: string): string {
   const body = markdown.replace(/\r\n?/g, '\n')
@@ -55,6 +72,11 @@ function sanitizeMarkdown(rendered: string): string {
     }
     link.target = '_blank'
     link.rel = 'noopener noreferrer'
+  }
+  for (const image of template.content.querySelectorAll('img')) {
+    image.loading = 'lazy'
+    image.decoding = 'async'
+    image.referrerPolicy = 'no-referrer'
   }
   return template.innerHTML
 }

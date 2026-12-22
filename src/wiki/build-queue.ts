@@ -239,12 +239,12 @@ export class WikiBuildQueue {
   private ensureTaskStoreEntry(item: WikiBuildQueueItem, detail: string): void {
     if (!this.options.taskStore) return
     if (item.taskStoreId && this.options.taskStore.get(item.taskStoreId)) {
-      this.options.taskStore.update(item.taskStoreId, { status: 'queued', progress: 0, detail })
+      this.options.taskStore.update(item.taskStoreId, { status: 'queued', progress: 0, detail, refId: item.id })
       return
     }
     const created = this.options.taskStore.create({ kind: 'wiki-build', title: `编译 Wiki：${item.title}` })
     item.taskStoreId = created.id
-    this.options.taskStore.update(created.id, { detail })
+    this.options.taskStore.update(created.id, { detail, refId: item.id })
   }
 
   private schedulePump(delayMs = 0): void {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { marked } from 'marked'
+import { renderMarkdown } from './web-markdown-preview.js'
 import { Icon } from './ui-icons.js'
 
 /**
@@ -82,40 +82,6 @@ export interface NativeFileUploadService {
 
 /** The previewed file that should be attached to the right-hand session. */
 export 
-const MARKDOWN_TAGS = new Set(['P','BR','STRONG','EM','DEL','CODE','PRE','BLOCKQUOTE','UL','OL','LI','H1','H2','H3','H4','H5','H6','TABLE','THEAD','TBODY','TR','TH','TD','A','HR','SPAN'])
-
-/** Model output is untrusted: keep structural Markdown only, no scripts, styles or handlers. */
-function renderMarkdown(text: string): string {
-  const html = marked.parse(text, { async: false, gfm: true, breaks: true }) as string
-  const template = document.createElement('template')
-  template.innerHTML = html
-  const walk = (node: Node): void => {
-    for (const child of Array.from(node.childNodes)) {
-      if (child.nodeType === Node.ELEMENT_NODE) {
-        const element = child as HTMLElement
-        if (!MARKDOWN_TAGS.has(element.tagName)) {
-          element.replaceWith(...Array.from(element.childNodes))
-          continue
-        }
-        for (const attribute of Array.from(element.attributes)) {
-          const name = attribute.name.toLowerCase()
-          const keep = (element.tagName === 'A' && name === 'href') || (element.tagName === 'CODE' && name === 'class')
-          if (!keep) element.removeAttribute(attribute.name)
-        }
-        if (element.tagName === 'A') {
-          const href = element.getAttribute('href') ?? ''
-          if (/^\s*(?:javascript|data):/iu.test(href)) element.removeAttribute('href')
-          element.setAttribute('rel', 'noopener noreferrer')
-          element.setAttribute('target', '_blank')
-        }
-        walk(element)
-      }
-    }
-  }
-  walk(template.content)
-  return template.innerHTML
-}
-
 function AssistantMarkdown({ text }: { text: string }) {
   const html = useMemo(() => {
     try { return renderMarkdown(text) } catch { return '' }

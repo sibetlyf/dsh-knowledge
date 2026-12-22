@@ -2486,6 +2486,22 @@ body[data-ds-dark-theme] .dsh-knowledge-repo-review-fab{box-shadow:0 8px 22px rg
   font-size: 13px;
   color: var(--knowledge-text-secondary, #64748b);
 }
+
+mark.dsh-knowledge-search-hit {
+  background: #fde68a;
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.dsh-knowledge-wiki-markdown .wiki-citation {
+  display: inline-block;
+  padding: 0 4px;
+  margin-left: 3px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.18);
+  font-size: 11px;
+  opacity: 0.75;
+}
 .dsh-kn-home-nav-icons button:hover,
 .dsh-kn-home-nav-icons button.is-active {
   background: var(--knowledge-hover, rgba(15, 23, 42, 0.06));

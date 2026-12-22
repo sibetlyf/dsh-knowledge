@@ -8,6 +8,7 @@ test('knowledge does not gate host versions through engines or fallback DSH peer
   assert.equal(Object.hasOwn(pkg.engines, 'dsh'), false)
   assert.deepEqual(lock.packages[''].engines, pkg.engines)
   assert.deepEqual(lock.packages[''].peerDependencies, pkg.peerDependencies)
+  assert.deepEqual(lock.packages[''].dependencies, pkg.dependencies)
   for (const name of ['dsh-agent', 'dsh-client-ui-renderer', 'dsh-settings', 'dsh-tools']) {
     assert.equal(pkg.peerDependencies[`@deepseek-ai/${name}`], '*')
   }

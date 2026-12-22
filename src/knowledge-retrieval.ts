@@ -10,9 +10,18 @@
  *  - 融合：Wiki 关键词排名 + 原始资料关键词排名做 RRF（k=60），随后按原项目的
  *    自适应名额混入图谱邻居（无向量命中时占 30%）。
  */
-import type { KnowledgeEntry } from './domain.js'
 import type { WikiPageRecord } from './wiki/store.js'
-import { passesTermCooccurrence, queryTerms, wikiTokens } from './wiki/search.js'
+import { passesTermCooccurrence, wikiTokens } from './wiki/search.js'
+import {
+  analyzeQueryFilters,
+  compileFilterLexicon,
+  describeDocumentTypes,
+  hashText,
+  matchTypeFilter,
+  type EffectiveFilterLexicon,
+  type QueryFilterAnalysis,
+  type RetrievalFilterLexiconData,
+} from './retrieval-filter-lexicon.js'
 
 export const RRF_K = 60
 export const FILENAME_EXACT_BONUS = 200
@@ -25,6 +34,10 @@ export const SNIPPET_CONTEXT = 80
 export const MAX_GRAPH_SEEDS = 20
 export const MIN_GRAPH_RESULT_RATIO = 0.15
 export const MAX_GRAPH_RESULT_RATIO = 0.30
+/** 文件类型过滤词通过元数据命中时给予的轻量加权（不靠它决定是否召回）。 */
+export const TYPE_FILTER_MATCH_BOOST = 8
+export const DEFAULT_DOCUMENT_CACHE_MAX = 2000
+export const DEFAULT_DOCUMENT_CACHE_TTL_MS = 30 * 60 * 1000
 
 export type ReferenceKind = 'wiki' | 'document'
 export type ReferenceChannel = 'wiki' | 'source' | 'graph'
@@ -50,6 +63,10 @@ export interface RetrievalReference {
   /** 关系图中连接的种子标题（来自图谱扩展/图谱搜索） */
   graphRelations?: string[]
   relation?: 'matched' | 'neighbor'
+  /** 命中的实质关键词（小写，已剔除 PPT/PDF 这类类型过滤词），供 UI 高亮 */
+  matchedTerms?: string[]
+  /** 命中的文件类型过滤项（规范化 id，例如 ppt / pdf / spreadsheet） */
+  matchedTypes?: string[]
 }
 
 export interface RetrievalCounts {
@@ -108,6 +125,83 @@ export interface KeywordScore {
   snippet: string
 }
 
+export interface IndexedKeywordFields {
+  title: string
+  fileName: string
+  content: string
+  /** title + fileName + content 的确定性内容指纹 */
+  fingerprint: string
+  titleLower: string
+  fileNameLower: string
+  contentLower: string
+  /** `${titleLower}\n${contentLower}` —— 精度门控使用的完整小写文本 */
+  combinedLower: string
+  stem: string
+  /** title / fileName / content 的 CJK 二元组、单字与 ASCII 词集合 */
+  tokenSet: ReadonlySet<string>
+}
+
+export interface KeywordQueryPlan {
+  tokens: string[]
+  phrase: string
+  /** 原始查询（找不到正文锚点时的兜底） */
+  raw: string
+}
+
+export interface RetrievalDocumentCacheOptions {
+  maxDocuments?: number
+  /** 0 表示不按时间过期（内容指纹变化仍会立即失效） */
+  ttlMs?: number
+  now?: () => number
+}
+
+export interface RetrievalDocumentCacheStats {
+  size: number
+  hits: number
+  misses: number
+  evictions: number
+}
+
+/** 可检索的 Wiki 页形状（比 WikiPageRecord 宽松，允许测试/轻量调用方只传必要字段）。 */
+export type WikiKeywordPage = Pick<WikiPageRecord, 'kbId' | 'slug' | 'title'> & {
+  summary?: string
+  contentMd?: string
+  citationsJson?: string
+  status?: string
+  tags?: readonly string[]
+  relPath?: string
+  extension?: string
+  contentKind?: string
+  group?: string
+}
+
+export type WikiReferencePage = Pick<WikiPageRecord, 'kbId' | 'slug' | 'title'> & {
+  summary?: string
+  contentMd?: string
+}
+
+/** 可检索的原始资料形状：KnowledgeEntry 之外允许携带扩展名/标签等元数据。 */
+export interface SourceKeywordEntry {
+  id: string
+  knowledgeBaseId: string
+  title: string
+  body: string
+  tags?: readonly string[]
+  group?: string
+  relPath?: string
+  extension?: string
+  contentKind?: string
+  mime?: string
+}
+
+export interface RetrievalSearchOptions {
+  lexicon?: RetrievalFilterLexiconData | undefined
+  /** 由 RetrievalFilterLexiconStore.analyze 预先算好的过滤分析（可选） */
+  analysis?: QueryFilterAnalysis | undefined
+  /** 跨查询复用的索引缓存（可选；不传则本次调用内临时索引） */
+  cache?: RetrievalDocumentCache | undefined
+}
+
 const STOP_WORDS = new Set([
   '的', '是', '了', '什么', '在', '有', '和', '与', '对', '从',
   'the', 'is', 'a', 'an', 'what', 'how', 'are', 'was', 'were',
@@ -155,40 +249,34 @@ export function tokenizeQuery(query: string): string[] {
   return [...new Set(out)].sort()
 }
 
-/**
- * 多词组查询才启用我们原有的词共现精度门控；单个连续短语/单词交给 llm_wiki
- * 的分层打分（否则「架构设计」这类包含性查询会被 67% 覆盖率门槛误杀）。
- */
-const QUERY_FILLER_TERMS = new Set(['怎么', '如何', '什么', '哪些', '哪个', '为什么', '是否', '请', '帮我', '我要', '查找', '搜索', '一下', '介绍', '相关', '关于', '查', '找', '搜', '看'])
+function indexedContainsToken(indexed: IndexedKeywordFields, token: string): boolean {
+  if (indexed.tokenSet.has(token)) return true
+  // tokenSet 覆盖全部 CJK 单字与二元组；短 CJK 词不在集合里就一定不在正文里。
+  if (token.length <= 2 && CJK_RE.test(token)) return false
+  return indexed.combinedLower.includes(token)
+}
 
-function termMatchedForGate(raw: string, textLower: string): boolean {
+function termMatchedForGate(raw: string, textLower: string, indexed?: IndexedKeywordFields): boolean {
   if (textLower.includes(raw)) return true
   const tokens = wikiTokens(raw)
   if (tokens.length === 0) return false
-  if (tokens.length === 1) return textLower.includes(tokens[0]!)
+  const contains = (token: string): boolean => indexed === undefined ? textLower.includes(token) : indexedContainsToken(indexed, token)
+  if (tokens.length === 1) return contains(tokens[0]!)
   let hit = 0
-  for (const token of tokens) if (textLower.includes(token)) hit += 1
+  for (const token of tokens) if (contains(token)) hit += 1
   return hit / tokens.length >= 0.67
 }
 
-function passesPrecisionGate(query: string, text: string): boolean {
-  // 把空格分隔的词进一步按中英文/数字边界拆开：「PPT模板」「Transformer架构」
-  // 都要拆成两个实质关键词，而不是当成一个短语走宽松路径。
-  const parts = String(query ?? '').trim()
-    .split(/[\s,，、;；|｜/]+/u)
-    .flatMap(part => part.match(/[A-Za-z0-9][A-Za-z0-9_.+-]*|[\u3400-\u9fff]+/gu) ?? [])
-  const substantive = parts.filter(part => {
-    const lower = part.toLowerCase()
-    if (QUERY_FILLER_TERMS.has(lower)) return false
-    const terms = queryTerms(lower)
-    return terms.length > 0 && !terms.every(term => term.isGenericTime)
-  })
-  if (substantive.length === 0) return true
-  // 所有实质关键词必须同时命中；不能因为命中「ppt」这一文件类型词就召回所有 PPT。
-  if (!passesTermCooccurrence(query, text)) return false
-  const lower = text.toLowerCase()
-  for (const term of substantive) {
-    if (!termMatchedForGate(term.toLowerCase(), lower)) return false
+/**
+ * 多词组查询才启用我们原有的词共现精度门控；单个连续短语/单词交给 llm_wiki
+ * 的分层打分（否则「架构设计」这类包含性查询会被 67% 覆盖率门槛误杀）。
+ * 去掉类型过滤词后剩下的所有实质关键词必须同时命中；没有类型过滤词时与旧逻辑一致。
+ */
+function passesSubstantiveGate(analysis: QueryFilterAnalysis, textLower: string, indexed?: IndexedKeywordFields): boolean {
+  if (analysis.substantiveTerms.length === 0) return true
+  if (!passesTermCooccurrence(analysis.residualQuery || analysis.query, textLower)) return false
+  for (const term of analysis.substantiveTerms) {
+    if (!termMatchedForGate(term, textLower, indexed)) return false
   }
   return true
 }
@@ -243,20 +331,81 @@ export function buildSnippet(content: string, anchor: string): string {
   return snippet
 }
 
-/** llm_wiki score_file：字段精确度与整句命中优先于零散 token 命中。 */
-export function scoreKeywordFields(input: KeywordFields, query: string): KeywordScore | undefined {
-  const tokens = tokenizeQuery(query)
-  const phrase = trimQueryPunctuation(query.toLowerCase())
+/** 文档内容指纹：title / fileName / content 任一变化都会得到新指纹。 */
+export function fingerprintKeywordFields(input: KeywordFields): string {
+  return `${hashText(String(input.title ?? ''))}|${hashText(String(input.fileName ?? ''))}|${hashText(String(input.content ?? ''))}`
+}
+
+/**
+ * 预计算一份文档的检索派生数据：小写文本、词干、token 集合。
+ * 同一份内容跨查询复用，避免每次查询都重新 toLowerCase / 切词。
+ */
+export function indexKeywordFields(input: KeywordFields, fingerprint = fingerprintKeywordFields(input)): IndexedKeywordFields {
+  const title = String(input.title ?? '')
+  const fileName = String(input.fileName ?? '')
+  const content = String(input.content ?? '')
+  const titleLower = title.toLowerCase()
+  const fileNameLower = fileName.toLowerCase()
+  const contentLower = content.toLowerCase()
+  const combinedLower = `${titleLower}\n${contentLower}`
+  const stem = fileName.trimEnd().replace(/\.[^.]+$/u, '').toLowerCase()
+  const tokenSet = new Set<string>()
+  for (const text of [titleLower, fileNameLower, contentLower]) {
+    const runs = text.match(/[\u3400-\u9fff]+|[a-z0-9]+(?:[_\-][a-z0-9]+)*/g) ?? []
+    for (const run of runs) {
+      if (CJK_RE.test(run)) {
+        if (run.length === 1) tokenSet.add(run)
+        for (let i = 0; i + 1 < run.length; i += 1) tokenSet.add(run.slice(i, i + 2))
+      } else {
+        tokenSet.add(run)
+        for (const part of run.split(/[_\-]+/u)) if (part.length >= 2) tokenSet.add(part)
+      }
+    }
+  }
+  // tokenizeQuery 会为 CJK 词产出单字 token；这里同样收录所有汉字。
+  for (const run of combinedLower.match(/[\u3400-\u9fff]+/g) ?? []) {
+    for (const ch of run) tokenSet.add(ch)
+  }
+  return {
+    title,
+    fileName,
+    content,
+    fingerprint,
+    titleLower,
+    fileNameLower,
+    contentLower,
+    combinedLower,
+    stem,
+    tokenSet,
+  }
+}
+
+/** 一次查询只分词一次：所有候选文档共用同一份 token 计划。 */
+export function planKeywordQuery(query: string): KeywordQueryPlan {
+  const raw = String(query ?? '')
+  return {
+    tokens: tokenizeQuery(raw),
+    phrase: trimQueryPunctuation(raw.toLowerCase()),
+    raw,
+  }
+}
+
+/** 用已索引的文档打分的 llm_wiki score_file 等价实现。 */
+export function scoreIndexedKeywordFields(indexed: IndexedKeywordFields, plan: KeywordQueryPlan): KeywordScore | undefined {
+  const { tokens, phrase } = plan
   if (tokens.length === 0 && phrase.length === 0) return undefined
-  const titleText = `${input.title} ${input.fileName}`
-  const titleLower = titleText.toLowerCase()
-  const contentLower = input.content.toLowerCase()
-  const stem = input.fileName.trimEnd().replace(/\.[^.]+$/u, '').toLowerCase()
-  const filenameExact = phrase.length > 0 && stem === phrase
+  const titleLower = `${indexed.titleLower} ${indexed.fileNameLower}`
+  const filenameExact = phrase.length > 0 && indexed.stem === phrase
   const titleHasPhrase = phrase.length > 0 && titleLower.includes(phrase)
-  const contentPhraseOcc = Math.min(countOccurrences(contentLower, phrase), MAX_PHRASE_OCC_COUNTED)
-  const titleTokenScore = tokenMatchScore(titleText, tokens)
-  const contentTokenScore = tokenMatchScore(input.content, tokens)
+  const contentPhraseOcc = phrase.length > 0
+    ? Math.min(countOccurrences(indexed.contentLower, phrase), MAX_PHRASE_OCC_COUNTED)
+    : 0
+  let titleTokenScore = 0
+  let contentTokenScore = 0
+  for (const token of tokens) {
+    if (titleLower.includes(token)) titleTokenScore += 1
+    if (indexed.contentLower.includes(token)) contentTokenScore += 1
+  }
   if (!filenameExact && !titleHasPhrase && contentPhraseOcc === 0 && titleTokenScore === 0 && contentTokenScore === 0) return undefined
   const score = (filenameExact ? FILENAME_EXACT_BONUS : 0)
     + (titleHasPhrase ? PHRASE_IN_TITLE_BONUS : 0)
@@ -265,11 +414,83 @@ export function scoreKeywordFields(input: KeywordFields, query: string): Keyword
     + contentTokenScore * CONTENT_TOKEN_WEIGHT
   const anchor = contentPhraseOcc > 0
     ? phrase
-    : tokens.find(token => contentLower.includes(token)) ?? query
+    : tokens.find(token => indexed.contentLower.includes(token)) ?? plan.raw
   return {
     score,
     titleMatch: titleTokenScore > 0 || titleHasPhrase,
-    snippet: buildSnippet(input.content, anchor),
+    snippet: buildSnippet(indexed.content, anchor),
+  }
+}
+
+/** llm_wiki score_file：字段精确度与整句命中优先于零散 token 命中。 */
+export function scoreKeywordFields(input: KeywordFields, query: string): KeywordScore | undefined {
+  return scoreIndexedKeywordFields(indexKeywordFields(input), planKeywordQuery(query))
+}
+
+interface CachedKeywordDocument {
+  indexed: IndexedKeywordFields
+  storedAt: number
+}
+
+/**
+ * 增量文档索引缓存：
+ *  - 以文档 id（如 wiki:kb:slug / doc:entryId）为键，命中时再比对内容指纹，
+ *    页面/条目一更新指纹变化就立刻重算，不会返回旧结果；
+ *  - TTL 到期后下一次访问也会重算（防止调用方漏传某些元数据字段）；
+ *  - LRU 上限防止长会话无限占内存。
+ */
+export class RetrievalDocumentCache {
+  private readonly entries = new Map<string, CachedKeywordDocument>()
+  private readonly maxDocuments: number
+  private readonly ttlMs: number
+  private readonly now: () => number
+  private hits = 0
+  private misses = 0
+  private evictions = 0
+
+  constructor(options: RetrievalDocumentCacheOptions = {}) {
+    this.maxDocuments = Math.max(1, Math.floor(options.maxDocuments ?? DEFAULT_DOCUMENT_CACHE_MAX))
+    this.ttlMs = Math.max(0, options.ttlMs ?? DEFAULT_DOCUMENT_CACHE_TTL_MS)
+    this.now = options.now ?? (() => Date.now())
+  }
+
+  get(key: string, input: KeywordFields): IndexedKeywordFields {
+    const now = this.now()
+    const fingerprint = fingerprintKeywordFields(input)
+    const cached = this.entries.get(key)
+    if (cached !== undefined) {
+      const freshByTime = this.ttlMs <= 0 || now - cached.storedAt < this.ttlMs
+      if (cached.indexed.fingerprint === fingerprint && freshByTime) {
+        this.hits += 1
+        // 刷新 LRU 顺序
+        this.entries.delete(key)
+        this.entries.set(key, cached)
+        return cached.indexed
+      }
+      this.entries.delete(key)
+    }
+    this.misses += 1
+    const indexed = indexKeywordFields(input, fingerprint)
+    this.entries.set(key, { indexed, storedAt: now })
+    while (this.entries.size > this.maxDocuments) {
+      const oldest = this.entries.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      this.entries.delete(oldest)
+      this.evictions += 1
+    }
+    return indexed
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+
+  stats(): RetrievalDocumentCacheStats {
+    return { size: this.entries.size, hits: this.hits, misses: this.misses, evictions: this.evictions }
   }
 }
 
@@ -277,7 +498,7 @@ export function wikiReferenceId(page: Pick<WikiPageRecord, 'kbId' | 'slug'>): st
   return `wiki:${page.kbId}:${page.slug}`
 }
 
-export function wikiReference(page: WikiPageRecord, patch: Partial<RetrievalReference> & { keywordScore?: number } = {}): RetrievalReference {
+export function wikiReference(page: WikiReferencePage, patch: Partial<RetrievalReference> & { keywordScore?: number } = {}): RetrievalReference {
   return {
     id: wikiReferenceId(page),
     readId: `wiki:${page.slug}`,
@@ -285,7 +506,7 @@ export function wikiReference(page: WikiPageRecord, patch: Partial<RetrievalRefe
     title: page.title,
     source: 'Wiki',
     channels: ['wiki'],
-    snippet: page.summary?.trim() || buildSnippet(page.contentMd, ''),
+    snippet: page.summary?.trim() || buildSnippet(page.contentMd ?? '', ''),
     score: 0,
     knowledgeBaseId: page.kbId,
     wikiSlug: page.slug,
@@ -293,22 +514,105 @@ export function wikiReference(page: WikiPageRecord, patch: Partial<RetrievalRefe
   }
 }
 
-/** Wiki 页关键词检索：按 llm_wiki 的 score_file 打分。 */
-export function searchWikiKeyword(pages: readonly WikiPageRecord[], query: string, limit = 30): RetrievalReference[] {
+/** 从 Wiki 页 frontmatter 的 sources: 里读取来源文件名（可能带扩展名，如 a.pdf）。 */
+function extractFrontmatterSourceRefs(content: string): string[] {
+  const normalized = String(content ?? '').replace(/\r\n/gu, '\n')
+  if (!normalized.startsWith('---\n')) return []
+  const end = normalized.indexOf('\n---', 4)
+  if (end < 0) return []
+  const lines = normalized.slice(4, end).split('\n')
+  const out: string[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i]!.trim()
+    if (!raw.startsWith('sources:')) continue
+    const inline = raw.slice('sources:'.length).trim()
+    if (inline.startsWith('[') && inline.endsWith(']')) {
+      for (const piece of inline.slice(1, -1).split(',')) {
+        const value = piece.trim().replace(/^['"]|['"]$/gu, '')
+        if (value) out.push(value)
+      }
+    } else {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const item = lines[j]!.trim()
+        if (!item.startsWith('- ')) break
+        const value = item.slice(2).trim().replace(/^['"]|['"]$/gu, '')
+        if (value) out.push(value)
+      }
+    }
+  }
+  return out
+}
+
+interface WikiSearchPlan {
+  analysis: QueryFilterAnalysis
+  compiled: EffectiveFilterLexicon
+  plan: KeywordQueryPlan
+}
+
+function buildSearchPlan(query: string, options: RetrievalSearchOptions): WikiSearchPlan {
+  const compiled = compileFilterLexicon(options.lexicon)
+  const analysis = options.analysis ?? analyzeQueryFilters(query, compiled)
+  // 没有类型过滤词时保持旧行为：评分仍用原始查询；有过滤词时用去掉类型词后的实质查询评分，
+  // 只有类型词（如「PPT」）时才拿原查询来排序。
+  const scoringQuery = !analysis.hasFilters
+    ? query
+    : (analysis.substantiveTerms.length > 0 ? analysis.substantiveTerms.join(' ') : query)
+  return { analysis, compiled, plan: planKeywordQuery(scoringQuery) }
+}
+
+/** Wiki 页关键词检索：类型过滤词走元数据过滤，其余实质词按 llm_wiki 的 score_file 打分。 */
+export function searchWikiKeyword(
+  pages: readonly WikiKeywordPage[],
+  query: string,
+  limit = 30,
+  options: RetrievalSearchOptions = {},
+): RetrievalReference[] {
+  const { analysis, compiled, plan } = buildSearchPlan(query, options)
+  const cache = options.cache
   const out: RetrievalReference[] = []
   for (const page of pages) {
-    // 保留原有精度门控：多词组查询不能只靠一个年份/单字混进结果。
-    if (!passesPrecisionGate(query, `${page.title}\n${page.summary ?? ''}\n${page.contentMd ?? ''}`)) continue
-    const hit = scoreKeywordFields({
+    const summary = page.summary ?? ''
+    const contentMd = page.contentMd ?? ''
+    const fields: KeywordFields = {
       title: page.title,
       fileName: sanitizeWikiFileName(page.slug),
-      content: `${page.summary ?? ''}\n${page.contentMd ?? ''}`,
-    }, query)
-    if (hit === undefined) continue
+      content: `${summary}\n${contentMd}`,
+    }
+    const indexed = cache === undefined
+      ? indexKeywordFields(fields)
+      : cache.get(`wiki:${page.kbId}:${page.slug}`, fields)
+    const profile = describeDocumentTypes({
+      title: page.title,
+      slug: page.slug,
+      relPath: page.relPath,
+      tags: page.tags,
+      group: page.group,
+      extension: page.extension,
+      contentKind: page.contentKind,
+      citationsJson: page.citationsJson,
+      sources: extractFrontmatterSourceRefs(contentMd),
+    }, compiled)
+    const typeGate = matchTypeFilter(analysis, profile, compiled, indexed.combinedLower)
+    if (!typeGate.matched) continue
+    if (!passesSubstantiveGate(analysis, indexed.combinedLower, indexed)) continue
+    let hit = scoreIndexedKeywordFields(indexed, plan)
+    if (hit === undefined) {
+      if (!analysis.hasFilters) continue
+      // 只有类型过滤词、且文档靠扩展名/tag 命中（正文里没有字面类型词）时仍然召回。
+      hit = {
+        score: 0,
+        titleMatch: false,
+        snippet: summary.trim() || buildSnippet(contentMd, analysis.filters[0]?.alias ?? ''),
+      }
+    }
+    const keywordScore = hit.score + typeGate.metadataMatchedTypes.length * TYPE_FILTER_MATCH_BOOST
+    const matchedTerms = analysis.substantiveTerms.filter(term => termMatchedForGate(term, indexed.combinedLower, indexed))
     out.push(wikiReference(page, {
-      keywordScore: hit.score,
-      score: hit.score,
-      snippet: hit.snippet || page.summary,
+      keywordScore,
+      score: keywordScore,
+      snippet: hit.snippet || summary,
+      ...(matchedTerms.length === 0 ? {} : { matchedTerms }),
+      ...(typeGate.matchedTypes.length === 0 ? {} : { matchedTypes: typeGate.matchedTypes }),
     }))
   }
   out.sort((a, b) => (b.keywordScore ?? 0) - (a.keywordScore ?? 0) || a.id.localeCompare(b.id))
@@ -320,17 +624,44 @@ function sanitizeWikiFileName(slug: string): string {
   return last.endsWith('.md') ? last : `${last}.md`
 }
 
-/** 原始资料（知识文档）关键词检索：与 Wiki 用同一套 score_file。 */
+/** 原始资料（知识文档）关键词检索：与 Wiki 用同一套过滤与 score_file。 */
 export function searchSourceKeyword(
-  entries: readonly Pick<KnowledgeEntry, 'id' | 'title' | 'body' | 'knowledgeBaseId'>[],
+  entries: readonly SourceKeywordEntry[],
   query: string,
   limit = 60,
+  options: RetrievalSearchOptions = {},
 ): RetrievalReference[] {
+  const { analysis, compiled, plan } = buildSearchPlan(query, options)
+  const cache = options.cache
   const out: RetrievalReference[] = []
   for (const entry of entries) {
-    if (!passesPrecisionGate(query, `${entry.title}\n${entry.body}`)) continue
-    const hit = scoreKeywordFields({ title: entry.title, fileName: entry.title, content: entry.body }, query)
-    if (hit === undefined) continue
+    const fields: KeywordFields = { title: entry.title, fileName: entry.title, content: entry.body }
+    const indexed = cache === undefined
+      ? indexKeywordFields(fields)
+      : cache.get(`doc:${entry.id}`, fields)
+    const profile = describeDocumentTypes({
+      title: entry.title,
+      tags: entry.tags,
+      group: entry.group,
+      relPath: entry.relPath,
+      extension: entry.extension,
+      contentKind: entry.contentKind,
+      mime: entry.mime,
+    }, compiled)
+    const typeGate = matchTypeFilter(analysis, profile, compiled, indexed.combinedLower)
+    if (!typeGate.matched) continue
+    if (!passesSubstantiveGate(analysis, indexed.combinedLower, indexed)) continue
+    let hit = scoreIndexedKeywordFields(indexed, plan)
+    if (hit === undefined) {
+      if (!analysis.hasFilters) continue
+      hit = {
+        score: 0,
+        titleMatch: false,
+        snippet: buildSnippet(entry.body, analysis.filters[0]?.alias ?? ''),
+      }
+    }
+    const keywordScore = hit.score + typeGate.metadataMatchedTypes.length * TYPE_FILTER_MATCH_BOOST
+    const matchedTerms = analysis.substantiveTerms.filter(term => termMatchedForGate(term, indexed.combinedLower, indexed))
     out.push({
       id: `doc:${entry.id}`,
       readId: entry.id,
@@ -339,9 +670,11 @@ export function searchSourceKeyword(
       source: 'Source',
       channels: ['source'],
       snippet: hit.snippet,
-      score: hit.score,
-      keywordScore: hit.score,
+      score: keywordScore,
+      keywordScore,
       knowledgeBaseId: entry.knowledgeBaseId,
+      ...(matchedTerms.length === 0 ? {} : { matchedTerms }),
+      ...(typeGate.matchedTypes.length === 0 ? {} : { matchedTypes: typeGate.matchedTypes }),
     })
   }
   out.sort((a, b) => (b.keywordScore ?? 0) - (a.keywordScore ?? 0) || a.id.localeCompare(b.id))
@@ -366,6 +699,28 @@ function extractWikiLinks(content: string): string[] {
     rest = rest.slice(end + 2)
   }
   for (const related of extractRelatedFrontmatter(content)) if (!links.includes(related)) links.push(related)
+  return links
+}
+
+const WIKI_LINK_CACHE_MAX = 4096
+const wikiLinkCache = new Map<string, string[]>()
+
+/** 按内容指纹缓存每页解析出的链接，避免每次检索都对整库正文重复解析 [[wikilink]] / related。 */
+function extractWikiLinksCached(content: string): string[] {
+  const key = hashText(content)
+  const cached = wikiLinkCache.get(key)
+  if (cached !== undefined) {
+    wikiLinkCache.delete(key)
+    wikiLinkCache.set(key, cached)
+    return cached
+  }
+  const links = extractWikiLinks(content)
+  wikiLinkCache.set(key, links)
+  while (wikiLinkCache.size > WIKI_LINK_CACHE_MAX) {
+    const oldest = wikiLinkCache.keys().next().value as string | undefined
+    if (oldest === undefined) break
+    wikiLinkCache.delete(oldest)
+  }
   return links
 }
 
@@ -425,7 +780,7 @@ function buildWikiGraph(pages: readonly WikiPageRecord[]): WikiGraph {
     adjacency.set(b, setB)
   }
   for (const [id, page] of map) {
-    for (const link of extractWikiLinks(page.contentMd ?? '')) {
+    for (const link of extractWikiLinksCached(page.contentMd ?? '')) {
       const target = aliases.get(normalizeGraphAlias(link))
       if (target !== undefined) connect(id, target)
     }
@@ -525,6 +880,12 @@ export function rrfFuse(channels: Array<{ channel: 'wiki' | 'source'; refs: read
         if (!current.channels.includes(channel)) current.channels.push(channel)
         current.keywordScore = Math.max(current.keywordScore ?? 0, ref.keywordScore ?? 0)
         if ((ref.snippet?.length ?? 0) > (current.snippet?.length ?? 0)) current.snippet = ref.snippet
+        if (ref.matchedTerms !== undefined && ref.matchedTerms.length > 0) {
+          current.matchedTerms = [...new Set([...(current.matchedTerms ?? []), ...ref.matchedTerms])]
+        }
+        if (ref.matchedTypes !== undefined && ref.matchedTypes.length > 0) {
+          current.matchedTypes = [...new Set([...(current.matchedTypes ?? []), ...ref.matchedTypes])]
+        }
       }
     }
   }

@@ -5,6 +5,8 @@ import { isRepositoryFile } from './repository-files.js'
 import { extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { renderOfficePdf } from './office-render.js'
+import { HOST_PLUGIN_VERSION } from './host-version.js'
+import { VERSION_HEADER } from './plugin-version.js'
 import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import { handleWikiHttp } from './wiki/http.js'
@@ -140,6 +142,7 @@ export function registerKnowledgeApi(
     kind: 'prefix',
     path: prefix,
     handler: async (req, res) => {
+      if (!res.headersSent) res.setHeader(VERSION_HEADER, HOST_PLUGIN_VERSION)
       try {
         await dispatch(provider, prefix, options, req, res)
       } catch (error) {
@@ -171,7 +174,7 @@ async function dispatch(
   const method = req.method ?? 'GET'
 
   if (method === 'GET' && segments[0] === 'health') {
-    return sendJson(res, 200, { ok: true, service: 'dsh-knowledge', schemaVersion: 19 })
+    return sendJson(res, 200, { ok: true, service: 'dsh-knowledge', schemaVersion: 19, version: HOST_PLUGIN_VERSION })
   }
 
   if (segments[0] === 'shared') {
@@ -1324,6 +1327,10 @@ async function dispatch(
     if (method === 'GET' && segments[1] === 'stats' && segments.length === 2) {
       requirePermission(actor.permissions, 'read')
       return sendJson(res, 200, await provider.documentStats())
+    }
+    if (method === 'GET' && segments[1] === 'overview' && segments.length === 2) {
+      requirePermission(actor.permissions, 'read')
+      return sendJson(res, 200, await provider.documentOverview())
     }
     if (method === 'POST' && segments[2] === 'rename' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')

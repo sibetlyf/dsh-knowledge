@@ -89,9 +89,6 @@ export const inject = ['llm', 'tools', 'univer']
 
 /** Mount storage, hybrid retrieval, extraction, and the optional authenticated HTTP API. */
 const uploadJobs = new Map<string, { status: 'queued' | 'processing' | 'completed' | 'failed'; name: string; progress: number; result?: unknown; error?: string }>()
-/** Long-running, non-blocking work surfaced in the library progress panel. */
-const taskStore = new TaskStore()
-
 export function apply(ctx: Context, config: KnowledgeConfig): void {
   const runtime = ctx as unknown as RuntimeContextLike
   const overridesPath = configOverridesPath(config)
@@ -101,6 +98,12 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   }
   const effectiveConfig = ConfigSchema({ ...config, ...configOverrides })
   const resolved = resolveConfig(effectiveConfig)
+  /** Long-running, non-blocking work surfaced in the library progress panel (persisted next to the knowledge DB). */
+  const taskStore = new TaskStore(
+    resolved.databasePath === undefined || resolved.databasePath.trim() === '' || resolved.databasePath === ':memory:'
+      ? undefined
+      : join(dirname(resolved.databasePath), 'tasks.json'),
+  )
   const trustedShareOrigins = [...resolved.trustedShareOrigins]
   const trust = runtime.get('remoteSettingsTrust') as { origins?: readonly string[]; subscribe?(listener: () => void): () => void } | undefined
   if (trust !== undefined) {
@@ -1019,17 +1022,23 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
           const previous = lastBuiltAt.get(item.entryId) ?? 0
           if (item.updatedAt > previous) lastBuiltAt.set(item.entryId, item.updatedAt)
         }
-        const entries = await managementProvider.list({ status: 'active', limit: 200 }).catch(() => ({ items: [] as Array<{ id: string; version: number; title: string; body: string; knowledgeBaseId: string; updatedAt: string }> }))
-        const cutoff = now - 7 * 24 * 60 * 60_000
+        // 定期全量扫描（分页，最多 500 条），不再只看最近 7 天；旧条目/换机后的条目也会自动补编。
+        const entries: Array<{ id: string; version: number; title: string; body: string; knowledgeBaseId: string; updatedAt: string }> = []
+        let cursor: string | undefined
+        for (let page = 0; page < 5; page += 1) {
+          const listed = await managementProvider.list({ status: 'active', limit: 100, ...(cursor === undefined ? {} : { cursor }) })
+          entries.push(...listed.items as Array<{ id: string; version: number; title: string; body: string; knowledgeBaseId: string; updatedAt: string }>)
+          if (listed.nextCursor === undefined || listed.nextCursor === cursor) break
+          cursor = listed.nextCursor
+        }
         let enqueued = 0
-        for (const entry of entries.items) {
+        for (const entry of entries) {
           if (enqueued >= 8) break
           if (entry.body.trim().length < 60) continue
           if (queuedOrActive.has(entry.id) || recentlyFailed.has(entry.id)) continue
           const compiled = wikiAuto.get(entry.id)
           if (compiled !== undefined && compiled.version >= entry.version && compiled.failedAt === undefined) continue
           const updatedAt = Date.parse(entry.updatedAt)
-          if (Number.isFinite(updatedAt) && updatedAt < cutoff) continue
           const builtAt = lastBuiltAt.get(entry.id)
           if (builtAt !== undefined && Number.isFinite(updatedAt) && builtAt >= updatedAt) continue
           wikiBuildQueue.enqueue({

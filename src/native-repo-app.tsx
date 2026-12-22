@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { createMarkdownEditor } from './web-note-editor.js'
-import { marked } from 'marked'
+import { renderMarkdown } from './web-markdown-preview.js'
+import { HighlightText } from './search-highlight.js'
+import { diffLines } from './text-diff.js'
 import { mountRichText, prewarmRichText } from './rich-text.js'
 import { isRepositoryFile as isAllowedRepoFile } from './repository-files.js'
 import { withBrowserBasePath } from './base-path.js'
+import { CLIENT_VERSION_HEADER, PLUGIN_VERSION, VERSION_HEADER, isVersionMismatch, restartHostHint } from './plugin-version.js'
 
 function isAiKnowledgeBaseDisplayName(name: string): boolean {
   const trimmed = name.trim()
@@ -33,6 +36,20 @@ import { buildOfficeTemplateFile, buildTextTemplate, NEW_FILE_KINDS, type NewFil
 /** Matches config.apiPrefix's default; refined from the management page's meta. */
 const DEFAULT_MANAGEMENT_API_BASE = '/knowledge-api/v1'
 const CLIENT_HEADERS = { accept: 'application/json', 'x-dsh-knowledge-client': 'management-web' } as const
+/** Small LRU of preview Blob URLs so switching files does not refetch/redecode large PDFs. */
+const previewBlobCache = new Map<string, string>()
+function rememberPreviewBlob(key: string, url: string): void {
+  const previous = previewBlobCache.get(key)
+  if (previous !== undefined) URL.revokeObjectURL(previous)
+  previewBlobCache.set(key, url)
+  while (previewBlobCache.size > 8) {
+    const oldest = previewBlobCache.keys().next().value as string | undefined
+    if (oldest === undefined) break
+    const stale = previewBlobCache.get(oldest)
+    previewBlobCache.delete(oldest)
+    if (stale !== undefined) URL.revokeObjectURL(stale)
+  }
+}
 const DOCUMENT_PAGE_LIMIT = 200
 const TITLE_LIMIT = 200
 /** Extensions served as editable text; everything else is a source file preview. */
@@ -99,6 +116,7 @@ interface Selection {
   /** Empty until the document text (or the list row) supplies a title. */
   title: string
   relPath: string
+  updatedAt?: string
   knowledgeBaseId?: string
   sourcePath?: string
   sourceSessionId?: string
@@ -127,6 +145,7 @@ async function requestJson(
   init: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown } = {},
 ): Promise<unknown> {
   const headers: Record<string, string> = { ...CLIENT_HEADERS }
+  headers[CLIENT_VERSION_HEADER] = PLUGIN_VERSION
   if (init.body !== undefined) headers['content-type'] = 'application/json'
   const response = await fetch(`${apiBase}/${path}`, {
     method: init.method ?? 'GET',
@@ -142,6 +161,10 @@ async function requestJson(
       const payload = await response.json() as { error?: unknown }
       if (typeof payload.error === 'string' && payload.error.trim().length > 0) message = payload.error.trim()
     } catch { /* keep the status based message */ }
+    const serverVersion = response.headers.get(VERSION_HEADER)
+    if (response.status === 404 && (message.includes('接口不存在') || isVersionMismatch(serverVersion))) {
+      throw new RepoRequestError(restartHostHint(PLUGIN_VERSION, serverVersion), response.status)
+    }
     throw new RepoRequestError(message, response.status)
   }
   // DELETE 等接口可能返回 204 / 空响应体：不能直接 response.json()（会抛 Unexpected end of JSON input）。
@@ -230,32 +253,11 @@ function normalizeArtifacts(value: unknown): RepoArtifact[] {
 }
 
 
-/** Render stored Markdown for read-only surfaces, with active content stripped. */
+/** Render stored Markdown for read-only surfaces through the single shared safe renderer. */
 function renderMarkdownSafe(markdown: string): string {
-  let html: string
-  try { html = marked.parse(markdown, { async: false, gfm: true, breaks: true }) as string } catch { return '' }
-  return html.replace(/<\s*(script|style|iframe|object|embed)[\s\S]*?<\s*\/\s*\1\s*>/giu, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/giu, '')
-    .replace(/javascript:/giu, '')
+  try { return renderMarkdown(markdown) } catch { return '' }
 }
 
-interface DiffLine { type: 'same' | 'add' | 'remove'; text: string }
-function diffLines(before: string, after: string): DiffLine[] {
-  const left = before.split('\n')
-  const right = after.split('\n')
-  const rows: DiffLine[] = []
-  const n = Math.max(left.length, right.length)
-  for (let i = 0; i < n; i += 1) {
-    const l = left[i]
-    const r = right[i]
-    if (l === r) { rows.push({ type: 'same', text: l ?? '' }); continue }
-    if (l !== undefined && l.trim().length > 0) rows.push({ type: 'remove', text: l })
-    if (r !== undefined && r.trim().length > 0) rows.push({ type: 'add', text: r })
-  }
-  const changed = rows.filter(row => row.type !== 'same')
-  if (changed.length === 0) return rows.slice(0, 40)
-  return changed.slice(0, 80)
-}
 function readStoredWidth(key: string, fallback: number): number {
   try {
     const raw = globalThis.localStorage?.getItem(key)
@@ -330,6 +332,7 @@ function toSelection(document: RepoDocument): Selection {
     ...(document.sourceTurn === undefined ? {} : { sourceTurn: document.sourceTurn }),
     ...(document.artifactUrl === undefined ? {} : { artifactUrl: document.artifactUrl }),
     ...(document.artifactId === undefined ? {} : { artifactId: document.artifactId }),
+    ...(document.updatedAt.length === 0 ? {} : { updatedAt: document.updatedAt }),
   }
 }
 
@@ -361,7 +364,7 @@ function matchesQuery(document: RepoDocument, query: string): boolean {
 }
 
 /** File rows shared by every folder, so a row looks the same wherever it appears. */
-function FileRows({ items, selectedId, onOpen, onMenu, selectMode, checkedIds, onToggleCheck }: {
+function FileRows({ items, selectedId, onOpen, onMenu, selectMode, checkedIds, onToggleCheck, query }: {
   items: readonly RepoDocument[]
   selectedId: string | undefined
   onOpen: (document: RepoDocument) => void
@@ -370,6 +373,7 @@ function FileRows({ items, selectedId, onOpen, onMenu, selectMode, checkedIds, o
   selectMode?: boolean
   checkedIds?: ReadonlySet<string>
   onToggleCheck?: (id: string) => void
+  query?: string | undefined
 }) {
   return (
     <ul className="dsh-knowledge-repo-file-list">
@@ -393,7 +397,7 @@ function FileRows({ items, selectedId, onOpen, onMenu, selectMode, checkedIds, o
                 {(document.relPath || document.title).split('.').pop()?.slice(0, 3).toUpperCase() || 'FILE'}
               </span>
               <span className="dsh-knowledge-repo-file-text">
-                <span className="dsh-knowledge-repo-file-name">{document.title}</span>
+                <span className="dsh-knowledge-repo-file-name"><HighlightText text={document.title} query={query} /></span>
               </span>
             </button>
           </li>
@@ -455,6 +459,7 @@ function FolderTreeRows({
   selectMode,
   checkedIds,
   onToggleCheck,
+  query,
 }: {
   items: readonly RepoDocument[]
   selectedId: string | undefined
@@ -464,6 +469,7 @@ function FolderTreeRows({
   selectMode?: boolean
   checkedIds?: ReadonlySet<string>
   onToggleCheck?: (id: string) => void
+  query?: string | undefined
 }) {
   const tree = useMemo(() => buildRepoFolderTree(items), [items])
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
@@ -485,6 +491,7 @@ function FolderTreeRows({
         {...selectMode === undefined ? {} : { selectMode }}
         {...checkedIds === undefined ? {} : { checkedIds }}
         {...onToggleCheck === undefined ? {} : { onToggleCheck }}
+        query={query}
       />
     )
   }
@@ -524,6 +531,7 @@ function FolderTreeRows({
             {...selectMode === undefined ? {} : { selectMode }}
             {...checkedIds === undefined ? {} : { checkedIds }}
             {...onToggleCheck === undefined ? {} : { onToggleCheck }}
+            query={query}
           />
         )}
       </>
@@ -634,11 +642,12 @@ function TeamBaseGroup({ apiBase, base, expanded, selectedId, query, reloadToken
             </div>
           )}
           {visible.length > 0
-            ? <FolderTreeRows
-                items={visible}
-                selectedId={selectedId}
-                forceExpand={query.trim().length > 0}
-                onOpen={onOpen}
+      ? <FolderTreeRows
+        items={visible}
+        selectedId={selectedId}
+        forceExpand={query.trim().length > 0}
+        onOpen={onOpen}
+        query={query}
                 {...onMenu === undefined ? {} : { onMenu }}
                 {...selectMode === undefined ? {} : { selectMode }}
                 {...checkedIds === undefined ? {} : { checkedIds }}
@@ -1210,7 +1219,7 @@ export function KnowledgeNativeRepo({
   const [indexState, setIndexState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [indexError, setIndexError] = useState('')
   // 后台任务面板：抓取、上传、识别都在这里显示进度，不再阻塞界面。
-  interface RepoTask { id: string; kind: string; title: string; progress: number; status: 'queued' | 'running' | 'done' | 'failed'; detail?: string; error?: string }
+  interface RepoTask { id: string; kind: string; title: string; progress: number; status: 'queued' | 'running' | 'done' | 'failed'; detail?: string; error?: string; refId?: string }
   const [tasks, setTasks] = useState<RepoTask[]>([])
   const [tasksOpen, setTasksOpen] = useState(true)
   const [dismissedTasks, setDismissedTasks] = useState<ReadonlySet<string>>(new Set())
@@ -1251,8 +1260,12 @@ export function KnowledgeNativeRepo({
   // 轮询：AI 修改结束后自动弹出审核面板。
   useEffect(() => {
     if (apiBase === undefined) return undefined
-    const timer = globalThis.setInterval(() => { void loadCandidates(true) }, 6000)
-    return () => globalThis.clearInterval(timer)
+    const timer = globalThis.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') void loadCandidates(true)
+    }, 6000)
+    const onVisible = (): void => { if (document.visibilityState === 'visible') void loadCandidates(true) }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { globalThis.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible) }
   }, [apiBase])
   const reviewGroups = useMemo<ReviewGroup[]>(() => {
     const map = new Map<string, ReviewGroup>()
@@ -1337,23 +1350,22 @@ export function KnowledgeNativeRepo({
   const groupChanges = (group: ReviewGroup): Array<{ type: 'add' | 'remove'; text: string }> => {
     const diff = groupDiffs[group.key]
     if (diff === undefined) return []
-    const before = new Set(diff.before.split('\n').map(line => line.trim()))
-    const after = new Set(diff.after.split('\n').map(line => line.trim()))
-    const rows: Array<{ type: 'add' | 'remove'; text: string }> = []
-    for (const line of diff.after.split('\n')) {
-      const trimmed = line.trim()
-      if (trimmed.length === 0 || before.has(trimmed)) continue
-      rows.push({ type: 'add', text: trimmed })
-    }
-    for (const line of diff.before.split('\n')) {
-      const trimmed = line.trim()
-      if (trimmed.length === 0 || after.has(trimmed)) continue
-      rows.push({ type: 'remove', text: trimmed })
-    }
-    return rows.slice(0, 60)
+    return diffLines(diff.before, diff.after)
+      .filter((row): row is { type: 'add' | 'remove'; text: string; oldLine?: number; newLine?: number } => row.type !== 'same')
+      .slice(0, 120)
+      .map(row => ({ type: row.type, text: row.text }))
   }
   const visibleTasks = tasks.filter(task => !dismissedTasks.has(task.id))
   const activeTaskCount = visibleTasks.filter(task => task.status === 'queued' || task.status === 'running').length
+  const actOnWikiTask = async (task: RepoTask, action: 'cancel' | 'retry'): Promise<void> => {
+    if (apiBase === undefined || task.refId === undefined) return
+    try {
+      await requestJson(apiBase, `wiki/queue/${encodeURIComponent(task.refId)}/${action}`, undefined, { method: 'POST', body: {} })
+      showToast(action === 'cancel' ? '已取消 Wiki 编译任务' : '已重新排队 Wiki 编译任务')
+    } catch (failure) {
+      showToast(`操作失败：${errorMessage(failure)}`, 'error')
+    }
+  }
   const taskIcon = (kind: string): ReactElement => kind === 'web-clip'
     ? <Icon.globe />
     : kind === 'folder-import'
@@ -1392,6 +1404,7 @@ export function KnowledgeNativeRepo({
   const [homeDocsLoading, setHomeDocsLoading] = useState(false)
   const [homeConnectors, setHomeConnectors] = useState<HomeConnectorItem[]>([])
   const [storageStats, setStorageStats] = useState<{ totalBytes: number; totalDocs: number }>()
+  const [documentOverview, setDocumentOverview] = useState<{ total: number; totalBytes: number; byExtension: Array<{ extension: string; count: number; bytes: number }> }>()
   const [teamSyncEnabled, setTeamSyncEnabled] = useState(false)
   const [ciriBridgeEnabled, setCiriBridgeEnabled] = useState(false)
   const [configInitialTab, setConfigInitialTab] = useState<'general' | 'connectors' | 'team'>('general')
@@ -1934,6 +1947,10 @@ export function KnowledgeNativeRepo({
     const controller = new AbortController()
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined
     const tick = async (): Promise<void> => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        timer = globalThis.setTimeout(() => { void tick() }, 4000)
+        return
+      }
       const state = await requestJson(apiBase, 'artifacts/status', controller.signal)
         .catch(() => undefined) as { recognition?: { active?: number; total?: number; done?: number; failed?: number; skipped?: number; pending?: number } } | undefined
       const listing = await requestJson(apiBase, 'tasks', controller.signal)
@@ -2071,6 +2088,7 @@ export function KnowledgeNativeRepo({
           id: match.id,
           title: match.title,
           relPath: match.relPath,
+          ...((next.updatedAt ?? match.updatedAt) === undefined ? {} : { updatedAt: (next.updatedAt ?? match.updatedAt)! }),
           ...(match.knowledgeBaseId.length === 0 ? {} : { knowledgeBaseId: match.knowledgeBaseId }),
           ...(next.knowledgeBaseId === undefined ? {} : { knowledgeBaseId: next.knowledgeBaseId }),
           ...(next.artifactUrl === undefined ? {} : { artifactUrl: next.artifactUrl }),
@@ -2122,6 +2140,18 @@ export function KnowledgeNativeRepo({
         if (typeof rec.totalBytes === 'number' && typeof rec.totalDocs === 'number') {
           setStorageStats({ totalBytes: rec.totalBytes, totalDocs: rec.totalDocs })
         }
+      })
+      .catch(() => {})
+    void requestJson(apiBase, 'documents/overview', controller.signal)
+      .then(data => {
+        if (controller.signal.aborted || data === null || typeof data !== 'object') return
+        const rec = data as { total?: unknown; totalBytes?: unknown; byExtension?: unknown }
+        if (typeof rec.total !== 'number' || typeof rec.totalBytes !== 'number' || !Array.isArray(rec.byExtension)) return
+        setDocumentOverview({
+          total: rec.total, totalBytes: rec.totalBytes,
+          byExtension: rec.byExtension.filter((item): item is { extension: string; count: number; bytes: number } =>
+            item !== null && typeof item === 'object' && typeof (item as { extension?: unknown }).extension === 'string' && typeof (item as { count?: unknown }).count === 'number' && typeof (item as { bytes?: unknown }).bytes === 'number'),
+        })
       })
       .catch(() => {})
     void requestJson(apiBase, 'team-sync/status', controller.signal)
@@ -2464,7 +2494,8 @@ export function KnowledgeNativeRepo({
             connectorsEnabled={rulesForm?.enableExternalConnectors === true}
             showCiriBase={ciriBridgeEnabled}
             showAiBase={rulesForm?.showAiKnowledgeBase === true}
-            {...(storageStats ? { storageStats } : {})}
+  {...(storageStats ? { storageStats } : {})}
+  {...(documentOverview ? { documentOverview } : {})}
             uploading={uploading}
             {...(uploadBatch ? { uploadProgress: uploadBatch } : {})}
             loading={homeDocsLoading}
@@ -2694,6 +2725,12 @@ export function KnowledgeNativeRepo({
                             : (task.detail ?? (task.status === 'queued' ? '排队中…' : '处理中…'))}
                       </small>
                     </div>
+                    {task.kind === 'wiki-build' && task.refId !== undefined && (task.status === 'queued' || task.status === 'running') && (
+                      <button type="button" aria-label="取消此 Wiki 编译任务" title="取消" onClick={() => { void actOnWikiTask(task, 'cancel') }}>取消</button>
+                    )}
+                    {task.kind === 'wiki-build' && task.refId !== undefined && task.status === 'failed' && (
+                      <button type="button" aria-label="重试此 Wiki 编译任务" title="重试" onClick={() => { void actOnWikiTask(task, 'retry') }}>重试</button>
+                    )}
                     {(task.status === 'done' || task.status === 'failed') && (
                       <button type="button" aria-label="忽略此任务" title="忽略" onClick={() => setDismissedTasks(current => new Set([...current, task.id]))}>×</button>
                     )}
@@ -2810,10 +2847,10 @@ export function KnowledgeNativeRepo({
                       </div>
                     )}
                     {navScope === 'recent' && (recentRows.length > 0
-                      ? <FileRows items={recentRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} selectMode={docSelectMode} checkedIds={docCheckedIds} onToggleCheck={toggleDocCheck} />
+                      ? <FileRows items={recentRows} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} selectMode={docSelectMode} checkedIds={docCheckedIds} onToggleCheck={toggleDocCheck} query={query} />
                       : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '还没有最近更新的文件。'}</p>)}
                     {navScope === 'artifacts' && (artifactRows.length > 0
-                      ? <FileRows items={artifactRows.filter(row => !trashIds.has(row.id))} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} selectMode={docSelectMode} checkedIds={docCheckedIds} onToggleCheck={toggleDocCheck} />
+                      ? <FileRows items={artifactRows.filter(row => !trashIds.has(row.id))} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} selectMode={docSelectMode} checkedIds={docCheckedIds} onToggleCheck={toggleDocCheck} query={query} />
                       : <p className="dsh-knowledge-repo-hint">{query.length > 0 ? '没有匹配的文件。' : '暂无本地制品文件。'}</p>)}
                   </section>
                   {navScope === 'all' && orderedVisibleBases.map(entry => (
@@ -2840,7 +2877,7 @@ export function KnowledgeNativeRepo({
                   <section className="dsh-knowledge-repo-group">
                     <h4>{searching ? '搜索中…' : `搜索结果 ${searchHits.length}`}</h4>
                     {searchHits.length > 0
-                      ? <FileRows items={searchHits} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} />
+                      ? <FileRows items={searchHits} selectedId={selection?.id} onOpen={row => selectDocument(toSelection(row))} onMenu={openRowMenu} query={query} />
                       : searching ? null : <p className="dsh-knowledge-repo-hint">没有匹配的文件。</p>}
                   </section>
                 )}
@@ -2851,6 +2888,7 @@ export function KnowledgeNativeRepo({
                       items={orphanArtifacts.filter(row => matchesQuery(row, query) && !trashIds.has(row.id))}
                       selectedId={selection?.id}
                       onOpen={row => selectDocument(toSelection(row))}
+                      query={query}
                     />
                   </section>
                 )}
@@ -4091,7 +4129,9 @@ function LocalOcrPicker({ apiBase, onConfigured }: { apiBase: string; onConfigur
 
   useEffect(() => {
     if (status?.job.state !== 'running') return
-    const timer = window.setInterval(() => { void refresh() }, 1500)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh()
+    }, 1500)
     return () => window.clearInterval(timer)
   }, [refresh, status?.job.state])
 
@@ -5166,9 +5206,16 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     if (editable || office || fileUrl === undefined) return undefined
     const controller = new AbortController()
     let objectUrl: string | undefined
+    let cachedInMap = false
     setPreviewUrl(undefined)
     setPreviewMarkdown(undefined)
     setPreviewError('')
+    const previewCacheKey = `${fileUrl}|${selection.updatedAt ?? ''}`
+    const cachedPreview = previewBlobCache.get(previewCacheKey)
+    if (cachedPreview !== undefined) {
+      setPreviewUrl(cachedPreview)
+      return undefined
+    }
     const candidateUrls = [fileUrl]
     if (apiBase !== undefined && selection.artifactUrl !== undefined && !selection.id.startsWith('artifact:')) {
       const documentUrl = `${apiBase}/docs/${encodeURIComponent(selection.id)}/file`
@@ -5202,9 +5249,11 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
         setPreviewMarkdown(new TextDecoder().decode(buf))
         return
       }
-      const blob = new Blob([buf], { type: isPdf ? 'application/pdf' : (contentType || 'application/octet-stream') })
-      objectUrl = URL.createObjectURL(blob)
-      setPreviewUrl(objectUrl)
+        const blob = new Blob([buf], { type: isPdf ? 'application/pdf' : (contentType || 'application/octet-stream') })
+        objectUrl = URL.createObjectURL(blob)
+        rememberPreviewBlob(previewCacheKey, objectUrl)
+        cachedInMap = true
+        setPreviewUrl(objectUrl)
     })().catch(failure => {
       if (!controller.signal.aborted) {
         setPreviewUrl(undefined)
@@ -5214,12 +5263,12 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     return () => {
       controller.abort()
       // 延迟释放 blob URL，避免 Chrome 内置 PDF 查看器异步读取中被提前 revoke 报「未能加载 PDF 文档」
-      if (objectUrl !== undefined) {
+      if (objectUrl !== undefined && !cachedInMap) {
         const toRevoke = objectUrl
         globalThis.setTimeout(() => URL.revokeObjectURL(toRevoke), 3000)
       }
     }
-  }, [apiBase, editable, fileUrl, office, selection.artifactUrl, selection.id])
+  }, [apiBase, editable, fileUrl, office, selection.artifactUrl, selection.id, selection.updatedAt])
 
   // Autosave the bound document shortly after typing stops. A version conflict
   // or a failed request keeps the draft and surfaces through the save state.

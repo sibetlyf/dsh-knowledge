@@ -3,8 +3,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
+import { locateLinkedSource } from './document-locator.js'
 import { migrateKnowledgeDatabase } from './storage/migrations.js'
 import { FileRevisionTreeStore } from './revision-tree.js'
 import { RemoteSourceStore } from './connectors.js'
@@ -133,8 +134,14 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   private readonly documentsReady: Promise<void>
   private batchReviewTail: Promise<void> = Promise.resolve()
   private closed = false
+  private readonly linkedSourceRelocations = new Map<string, Promise<string | undefined>>()
 
-  constructor(path: string, private readonly options: { ocr?: OcrConfig } = {}) {
+  /**
+   * @param options.sourceSearchRoots roots tried when a linked source file is no
+   *   longer at its recorded path (defaults to cwd, the database directory and
+   *   its parent, then the user's home directory).
+   */
+  constructor(path: string, private readonly options: { ocr?: OcrConfig; sourceSearchRoots?: string[] } = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     const inMemory = path === ':memory:'
     const storageRoot = inMemory
@@ -558,6 +565,41 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       group: String(row.document_group ?? ''),
       count: Number(row.count),
     }))
+  }
+
+  /** Compact repository overview for the small type/size card on the knowledge home. */
+  async documentOverview(): Promise<{ total: number; totalBytes: number; byExtension: Array<{ extension: string; count: number; bytes: number }> }> {
+    this.assertOpen(); await this.documentsReady
+    const rows = this.db.prepare(`
+      SELECT d.rel_path, d.title,
+        (SELECT s.extension FROM knowledge_document_sources s WHERE s.entry_id = d.id LIMIT 1) AS source_extension,
+        COALESCE(
+          (SELECT s.source_size FROM knowledge_document_sources s
+            WHERE s.entry_id = d.id AND s.source_size > 0),
+          LENGTH(CAST(d.content AS BLOB))
+        ) AS size_bytes
+      FROM knowledge_documents d
+    `).all() as SqlRow[]
+    const buckets = new Map<string, { extension: string; count: number; bytes: number }>()
+    let total = 0
+    let totalBytes = 0
+    for (const row of rows) {
+      const name = String(row.rel_path || row.title || '')
+      const base = name.split(/[\\/]/u).pop() ?? name
+      const dot = base.lastIndexOf('.')
+      const pathExtension = (dot > 0 ? base.slice(dot + 1) : 'md').trim().toLowerCase() || 'md'
+      const sourceExtension = String(row.source_extension ?? '').trim().toLowerCase().replace(/^\./u, '')
+      const extension = sourceExtension || pathExtension
+      const bytes = Number(row.size_bytes ?? 0)
+      const size = Number.isFinite(bytes) && bytes > 0 ? bytes : 0
+      total += 1
+      totalBytes += size
+      const bucket = buckets.get(extension)
+      if (bucket === undefined) buckets.set(extension, { extension, count: 1, bytes: size })
+      else { bucket.count += 1; bucket.bytes += size }
+    }
+    const byExtension = [...buckets.values()].sort((left, right) => right.count - left.count || right.bytes - left.bytes || left.extension.localeCompare(right.extension))
+    return { total, totalBytes, byExtension }
   }
 
   async getDocument(id: string): Promise<KnowledgeDocument | undefined> {
@@ -1948,14 +1990,29 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
 
   /** 仅在源文件 mtime/size 变化时刷新；检索和打开前可低成本调用。 */
   async refreshLinkedSourceIfChanged(entryId: string): Promise<LinkedSourceResult | undefined> {
-    const source = this.db.prepare('SELECT source_path,source_mtime_ms,source_size FROM knowledge_document_sources WHERE entry_id=? AND storage_mode=?').get(entryId, 'linked') as SqlRow | undefined
+    const readSource = (): SqlRow | undefined => this.db.prepare('SELECT source_path,source_mtime_ms,source_size FROM knowledge_document_sources WHERE entry_id=? AND storage_mode=?').get(entryId, 'linked') as SqlRow | undefined
+    let source = readSource()
     if (source === undefined || typeof source.source_path !== 'string') return undefined
+    // Stat values recorded by the last parse. Relocation refreshes the row's
+    // mtime/size to the new file, so compare against these originals instead.
+    const parsedMtimeMs = Number(source.source_mtime_ms)
+    const parsedSize = Number(source.source_size)
+    let info: Awaited<ReturnType<typeof stat>> | undefined
     try {
-      const info = await stat(source.source_path)
-      if (Math.trunc(info.mtimeMs) === Number(source.source_mtime_ms) && info.size === Number(source.source_size)) return undefined
+      info = await stat(source.source_path)
     } catch {
-      return undefined
+      // The recorded path vanished (moved machine / folder): try to relocate
+      // it once, then compare the relocated file's stat like a normal check.
+      if (await this.linkedSourcePath(entryId).catch(() => undefined) === undefined) return undefined
+      source = readSource()
+      if (source === undefined || typeof source.source_path !== 'string') return undefined
+      try {
+        info = await stat(source.source_path)
+      } catch {
+        return undefined
+      }
     }
+    if (Math.trunc(info.mtimeMs) === parsedMtimeMs && info.size === parsedSize) return undefined
     return this.refreshLinkedSource(entryId)
   }
 
@@ -1998,8 +2055,64 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
 
   /** 外链文档对应的本机源文件路径。 */
   async linkedSourcePath(entryId: string): Promise<string | undefined> {
-    const row = this.db.prepare('SELECT source_path FROM knowledge_document_sources WHERE entry_id=?').get(entryId) as SqlRow | undefined
-    return typeof row?.source_path === 'string' ? row.source_path : undefined
+    try {
+      if (this.closed || typeof entryId !== 'string' || entryId.length === 0) return undefined
+      const pending = this.linkedSourceRelocations.get(entryId)
+      if (pending !== undefined) return await pending
+      const task = this.resolveLinkedSourcePath(entryId).catch(() => undefined)
+      this.linkedSourceRelocations.set(entryId, task)
+      try {
+        return await task
+      } finally {
+        if (this.linkedSourceRelocations.get(entryId) === task) this.linkedSourceRelocations.delete(entryId)
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Roots a linked source may have moved under on this machine. */
+  private linkedSourceSearchRoots(): string[] {
+    if (this.options.sourceSearchRoots !== undefined) return [...this.options.sourceSearchRoots]
+    const roots = [process.cwd()]
+    if (this.dbPath !== '' && this.dbPath !== ':memory:') {
+      const databaseDirectory = dirname(this.dbPath)
+      roots.push(databaseDirectory, dirname(databaseDirectory))
+    }
+    roots.push(homedir())
+    return roots
+  }
+
+  /**
+   * Resolve the source row's recorded path, relocating the file when the
+   * machine / drive layout changed. A relocated path is written back to the
+   * database so later calls are a single existence check again. Never throws.
+   */
+  private async resolveLinkedSourcePath(entryId: string): Promise<string | undefined> {
+    const row = this.db.prepare(
+      'SELECT source_path, source_sha256, extension FROM knowledge_document_sources WHERE entry_id=?',
+    ).get(entryId) as SqlRow | undefined
+    if (row === undefined || typeof row.source_path !== 'string' || row.source_path.trim().length === 0) return undefined
+    const storedPath = row.source_path
+    const storedSha = typeof row.source_sha256 === 'string' ? row.source_sha256 : ''
+    const located = await locateLinkedSource(
+      {
+        sourcePath: storedPath,
+        sourceSha256: storedSha,
+        ...(typeof row.extension === 'string' ? { extension: row.extension } : {}),
+      },
+      { roots: this.linkedSourceSearchRoots() },
+    )
+    if (located === undefined) return undefined
+    if (located.match !== 'stored') {
+      this.assertOpen()
+      // Compare-and-swap on the old path: if another writer re-linked this
+      // entry while we were searching, keep its newer path.
+      this.db.prepare(
+        'UPDATE knowledge_document_sources SET source_path=?, source_sha256=?, source_mtime_ms=?, source_size=? WHERE entry_id=? AND source_path=?',
+      ).run(located.path, located.sha256 ?? storedSha, located.mtimeMs, located.size, entryId, storedPath)
+    }
+    return located.path
   }
 
   /** 原文件 mtime/大小变化后重新解析，沿用同一 entry 与版本历史。 */
@@ -2011,7 +2124,9 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
     await this.ensureLinkedOcrState()
     const ocrConfig = this.linkedOcrConfig() ?? this.options.ocr
-    const file = await readLinkedSource({ path: source.source_path, maxChars: 46_000, ...(ocrConfig === undefined ? {} : { ocr: ocrConfig }) })
+    // A moved source file is relocated (and its stored path healed) first.
+    const sourcePath = (await this.linkedSourcePath(entryId)) ?? source.source_path
+    const file = await readLinkedSource({ path: sourcePath, maxChars: 46_000, ...(ocrConfig === undefined ? {} : { ocr: ocrConfig }) })
     const entry = await this.get(entryId)
     if (entry === undefined) throw new Error(`外链文档 ${entryId} 已不存在`)
     await this.update(entry.id, {
@@ -2027,8 +2142,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (file.pdfMissingPages !== undefined && file.pdfMissingPages.length > 0 && this.linkedOcrConfig() !== undefined) {
       await this.enqueueLinkedOcr(entryId, file.path, file.sha256, file.pdfMissingPages).catch(() => undefined)
     }
-    this.db.prepare('UPDATE knowledge_document_sources SET source_sha256=?,source_mtime_ms=?,source_size=?,last_parsed_at=? WHERE entry_id=?')
-      .run(file.sha256, file.mtimeMs, file.size, nowIso(), entryId)
+    this.db.prepare('UPDATE knowledge_document_sources SET source_path=?,source_sha256=?,source_mtime_ms=?,source_size=?,last_parsed_at=? WHERE entry_id=?')
+      .run(file.path, file.sha256, file.mtimeMs, file.size, nowIso(), entryId)
     return {
       entryId,
       title: entry.title,

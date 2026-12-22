@@ -49,6 +49,7 @@ export interface ActivitySessionDag {
 }
 
 import { withBrowserBasePath } from './base-path.js'
+import { CLIENT_VERSION_HEADER, PLUGIN_VERSION, VERSION_HEADER, isVersionMismatch, restartHostHint } from './plugin-version.js'
 import type { RetrievalSnapshot } from './knowledge-retrieval.js'
 
 const API_PREFIX = '/knowledge-control/v1/activity'
@@ -211,9 +212,29 @@ export async function loadActivityWikiTasks(
     isRecord(task) && task.kind === 'wiki-build' && typeof task.id === 'string' && typeof task.title === 'string')
 }
 
+export interface ActivityVersionInfo {
+  version: string
+  mismatch: boolean
+}
+
+/** Handshake with the Host without throwing: mismatch is reported to the caller for a UI banner. */
+export async function loadActivityVersion(signal?: AbortSignal): Promise<ActivityVersionInfo | undefined> {
+  try {
+    const response = await fetch(withBrowserBasePath(`${API_PREFIX}/version`), {
+      headers: { accept: 'application/json', 'x-dsh-knowledge-client': CLIENT_HEADER, [CLIENT_VERSION_HEADER]: PLUGIN_VERSION },
+      ...signal === undefined ? {} : { signal },
+    })
+    const body = await response.json().catch(() => undefined) as unknown
+    if (!response.ok || !isRecord(body) || typeof body.version !== 'string') return undefined
+    return { version: body.version, mismatch: isVersionMismatch(body.version) }
+  } catch {
+    return undefined
+  }
+}
+
 async function request(path: string, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch(withBrowserBasePath(`${API_PREFIX}/${path}`), {
-    headers: { accept: 'application/json', 'x-dsh-knowledge-client': CLIENT_HEADER },
+    headers: { accept: 'application/json', 'x-dsh-knowledge-client': CLIENT_HEADER, [CLIENT_VERSION_HEADER]: PLUGIN_VERSION },
     ...signal === undefined ? {} : { signal },
   })
   const body = await response.json().catch(() => undefined) as unknown
@@ -221,6 +242,10 @@ async function request(path: string, signal?: AbortSignal): Promise<unknown> {
     const message = isRecord(body) && typeof body.error === 'string'
       ? body.error
       : `知识库接口返回 HTTP ${response.status}`
+    const serverVersion = response.headers.get(VERSION_HEADER)
+    if (response.status === 404 && (message.includes('接口不存在') || isVersionMismatch(serverVersion))) {
+      throw new Error(restartHostHint(PLUGIN_VERSION, serverVersion))
+    }
     throw new Error(message)
   }
   return body

@@ -35,6 +35,8 @@ import { settingsSurfaceCss } from './settings-surface.js'
 import { registerMainPanel } from './main-panel-compat.js'
 import { installCitationLinks } from './citation-links.js'
 import { SessionRetrievalSection, SessionWikiTasks } from './session-retrieval-view.js'
+import { loadActivityVersion } from './knowledge-activity-api.js'
+import { PLUGIN_VERSION, restartHostHint } from './plugin-version.js'
 import { RetrievalTurnCards } from './retrieval-turn-cards.js'
 import type { RetrievalReference } from './knowledge-retrieval.js'
 import activityCss from './knowledge-activity.css'
@@ -545,7 +547,9 @@ function CloudSyncSettings() {
 
   useEffect(() => {
     void load()
-    const timer = window.setInterval(() => { void load() }, 3000)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load()
+    }, 3000)
     return () => window.clearInterval(timer)
   }, [load])
 
@@ -1098,6 +1102,15 @@ function NativeSessionPanelKnowledgeSection({
   const scopedSessionId = typeof props.sessionId === 'string' && props.sessionId.length > 0 ? props.sessionId : undefined
   const selectedSessionId = useSessions ? useSessions((state: SessionListState) => deriveCurrentSession(state)) : undefined
   const currentSessionId = scopedSessionId ?? selectedSessionId
+  const [versionNotice, setVersionNotice] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadActivityVersion(controller.signal).then(info => {
+      if (controller.signal.aborted) return
+      setVersionNotice(info !== undefined && info.mismatch ? restartHostHint(PLUGIN_VERSION, info.version) : '')
+    })
+    return () => { controller.abort() }
+  }, [])
   const [docs, setDocs] = useState<Array<{ id: string; title: string; group?: string; knowledgeBaseId: string }>>([])
 
   useEffect(() => {
@@ -1144,6 +1157,11 @@ function NativeSessionPanelKnowledgeSection({
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 0', fontSize: 12.5 }}>
+      {versionNotice.length > 0 && (
+        <p role="alert" style={{ margin: '2px 0 4px', padding: '6px 8px', borderRadius: 7, border: '1px solid #f59e0b', background: 'rgba(245,158,11,0.1)', fontSize: 11.5 }}>
+          {versionNotice}
+        </p>
+      )}
       {currentSessionId !== undefined && <SessionWikiTasks sessionId={currentSessionId} />}
       {currentSessionId !== undefined && (
         <SessionRetrievalSection sessionId={currentSessionId} onOpenReference={openReference} />

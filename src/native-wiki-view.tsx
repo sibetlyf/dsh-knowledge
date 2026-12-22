@@ -9,6 +9,7 @@
  *  · 健康检查 Lint 逐条诊断 + 模型路由与 OpenViking Sidecar 状态。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { renderWikiMarkdown } from './web-markdown-preview.js'
 
 const CLIENT_HEADERS = { accept: 'application/json', 'x-dsh-knowledge-client': 'management-web' } as const
 const PALETTE = ['#6366f1', '#10b981', '#0ea5e9', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6', '#f97316']
@@ -136,7 +137,8 @@ export function NativeWikiSidebar(props: {
 }): ReactElement {
   const [search, setSearch] = useState('')
   const [treeMode, setTreeMode] = useState<'type' | 'folder'>('folder')
-  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
+  // 默认全部折叠：打开 Wiki 时只显示零级目录，点击目录再逐级展开。
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [collapsedTypes, setCollapsedTypes] = useState<Set<string>>(new Set())
   const [selectMode, setSelectMode] = useState(false)
   const [checked, setChecked] = useState<Set<string>>(new Set())
@@ -240,7 +242,7 @@ export function NativeWikiSidebar(props: {
           : props.extraFolders
         const root = buildFolderTree(filteredNodes, visibleFolders)
         const renderDir = (dir: FolderTreeNode, depth: number): ReactElement => {
-          const isCollapsed = collapsedDirs.has(dir.path)
+          const isCollapsed = dir.path !== '' && search.trim().length === 0 && !expandedDirs.has(dir.path)
           const childDirs = [...dir.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
           const totalInDir = countFolderPages(dir)
           return (
@@ -248,7 +250,7 @@ export function NativeWikiSidebar(props: {
               {dir.path && (
                 <button
                   type="button"
-                  onClick={() => setCollapsedDirs(prev => {
+                  onClick={() => setExpandedDirs(prev => {
                     const next = new Set(prev)
                     if (next.has(dir.path)) next.delete(dir.path)
                     else next.add(dir.path)
@@ -429,126 +431,24 @@ function parseWikiDocFrontmatter(raw: string): ParsedWikiDoc {
   }
 }
 
-function renderInlineMarkdown(text: string, onOpenSlug: (slug: string) => void): Array<ReactElement | string> {
-  const nodes: Array<ReactElement | string> = []
-  const tokenRe = /(\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]|\*\*([^*]+?)\*\*|`([^`]+?)`|\[c:([^\]]+?)\])/g
-  let last = 0
-  let key = 0
-  for (const match of text.matchAll(tokenRe)) {
-    const idx = match.index ?? 0
-    if (idx > last) nodes.push(text.slice(last, idx))
-    if (match[2]) {
-      const slug = match[2].trim()
-      const label = (match[3] ?? slug).trim()
-      nodes.push(
-        <button
-          key={`wl-${key++}`}
-          type="button"
-          onClick={() => onOpenSlug(slug)}
-          style={{
-            display: 'inline', padding: '0 5px', margin: '0 1px', borderRadius: 4,
-            border: '1px solid rgba(79,70,229,0.25)', background: 'rgba(79,70,229,0.08)',
-            color: '#4338ca', fontSize: '0.92em', cursor: 'pointer', fontWeight: 500,
-          }}
-        >{label} ↗</button>,
-      )
-    } else if (match[4]) {
-      nodes.push(<strong key={`b-${key++}`}>{match[4]}</strong>)
-    } else if (match[5]) {
-      nodes.push(
-        <code key={`c-${key++}`} style={{ padding: '1px 5px', borderRadius: 4, background: 'rgba(148,163,184,0.16)', fontSize: '0.9em' }}>
-          {match[5]}
-        </code>,
-      )
-    } else if (match[6]) {
-      nodes.push(
-        <span key={`cit-${key++}`} title={`溯源片段 ${match[6]}`} style={{ padding: '0 4px', marginLeft: 3, borderRadius: 4, background: 'rgba(148,163,184,0.18)', fontSize: 11, opacity: 0.75 }}>
-          c:{match[6].slice(0, 12)}
-        </span>,
-      )
-    }
-    last = idx + match[0].length
-  }
-  if (last < text.length) nodes.push(text.slice(last))
-  return nodes
-}
-
-function renderWikiMarkdownBody(body: string, onOpenSlug: (slug: string) => void): ReactElement[] {
-  const lines = body.replace(/\r\n/g, '\n').split('\n')
-  const blocks: ReactElement[] = []
-  let i = 0
-  let key = 0
-  while (i < lines.length) {
-    const line = lines[i] ?? ''
-    if (!line.trim()) { i += 1; continue }
-    if (line.trim().startsWith('```')) {
-      const codeLines: string[] = []
-      i += 1
-      while (i < lines.length && !(lines[i] ?? '').trim().startsWith('```')) {
-        codeLines.push(lines[i] ?? '')
-        i += 1
-      }
-      i += 1
-      blocks.push(
-        <pre key={`code-${key++}`} style={{ margin: '10px 0', padding: 12, borderRadius: 8, background: 'rgba(15,23,42,0.05)', overflowX: 'auto', fontSize: 12.5, lineHeight: 1.55 }}>
-          <code>{codeLines.join('\n')}</code>
-        </pre>,
-      )
-      continue
-    }
-    const hMatch = /^(#{1,4})\s+(.+)$/.exec(line.trim())
-    if (hMatch) {
-      const level = hMatch[1]!.length
-      const content = renderInlineMarkdown(hMatch[2]!, onOpenSlug)
-      const sizes = [24, 19, 16, 14]
-      blocks.push(
-        <div key={`h-${key++}`} style={{ fontSize: sizes[level - 1] ?? 15, fontWeight: 700, margin: level === 1 ? '4px 0 10px' : '18px 0 8px', lineHeight: 1.35 }}>
-          {content}
-        </div>,
-      )
-      i += 1
-      continue
-    }
-    if (line.trim().startsWith('>')) {
-      const qLines: string[] = []
-      while (i < lines.length && (lines[i] ?? '').trim().startsWith('>')) {
-        qLines.push((lines[i] ?? '').trim().replace(/^>\s?/, ''))
-        i += 1
-      }
-      blocks.push(
-        <blockquote key={`q-${key++}`} style={{ margin: '10px 0', padding: '8px 12px', borderLeft: '3px solid #6366f1', background: 'rgba(99,102,241,0.05)', borderRadius: '0 6px 6px 0', fontSize: 13.5, lineHeight: 1.7 }}>
-          {renderInlineMarkdown(qLines.join(' '), onOpenSlug)}
-        </blockquote>,
-      )
-      continue
-    }
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: string[] = []
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i] ?? '')) {
-        items.push((lines[i] ?? '').replace(/^\s*[-*]\s+/, ''))
-        i += 1
-      }
-      blocks.push(
-        <ul key={`ul-${key++}`} style={{ margin: '6px 0 10px', paddingLeft: 20, lineHeight: 1.75, fontSize: 14 }}>
-          {items.map((it, idx) => <li key={idx} style={{ marginBottom: 4 }}>{renderInlineMarkdown(it, onOpenSlug)}</li>)}
-        </ul>,
-      )
-      continue
-    }
-    const paraLines: string[] = []
-    while (i < lines.length) {
-      const cur = lines[i] ?? ''
-      if (!cur.trim() || cur.trim().startsWith('#') || cur.trim().startsWith('```') || cur.trim().startsWith('>') || /^\s*[-*]\s+/.test(cur)) break
-      paraLines.push(cur)
-      i += 1
-    }
-    blocks.push(
-      <p key={`p-${key++}`} style={{ margin: '6px 0 10px', fontSize: 14, lineHeight: 1.8 }}>
-        {renderInlineMarkdown(paraLines.join(' '), onOpenSlug)}
-      </p>,
-    )
-  }
-  return blocks
+function renderWikiMarkdownBody(body: string, onOpenSlug: (slug: string) => void): ReactElement {
+  let html = ''
+  try { html = renderWikiMarkdown(body) } catch { html = '' }
+  return (
+    <div
+      className="dsh-knowledge-repo-markdown dsh-knowledge-wiki-markdown"
+      onClick={event => {
+        const target = event.target as HTMLElement | null
+        const anchor = target?.closest?.('a[href^="#wiki/"]') as HTMLAnchorElement | null
+        if (anchor === null || anchor === undefined) return
+        event.preventDefault()
+        const raw = anchor.getAttribute('href') ?? ''
+        const slug = decodeURIComponent(raw.slice('#wiki/'.length))
+        if (slug.length > 0) onOpenSlug(slug)
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
 }
 
 function normalizePageType(node: WikiGraphNodeItem): string {
@@ -691,6 +591,7 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
     const active = queue.stats.running + queue.stats.pending
     if (active === 0) return
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       void Promise.all([
         wikiFetchJson<WikiQueueState>(props.apiBase, 'wiki/queue').then(q => setQueue(q)).catch(() => {}),
         wikiFetchJson<WikiGraphData>(props.apiBase, 'trinity/obsidian-wiki').then(g => setGraph(g)).catch(() => {}),

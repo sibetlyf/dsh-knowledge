@@ -3,6 +3,7 @@ import { knowledgeDesignCss } from '../lib/design-tokens.js'
 import { build } from 'esbuild'
 
 const pluginId = '@cmjt/dsh-knowledge'
+const packageVersion = JSON.parse(await readFile('package.json', 'utf8')).version
 
 await build({ entryPoints: ['worklog/index.js'], outfile: 'lib/worklog-runtime.js', bundle: true,
   platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/schemastery'] })
@@ -32,6 +33,7 @@ await build({
     '@deepseek-ai/dsh-client-ui-settings-plugins/client',
   ],
   loader: { '.css': 'text' },
+  define: { __DSH_KNOWLEDGE_VERSION__: JSON.stringify(packageVersion) },
   banner: {
     js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(pluginId)}, factory: (require) => { var module = { exports: {} }; var exports = module.exports;`,
   },

@@ -114,12 +114,18 @@ export function SessionRetrievalSection({
       } catch { /* 侧边栏加载失败不影响会话 */ }
     }
     void load()
-    const timer = setInterval(() => { void load() }, 2500)
-    return () => {
-      stopped = true
-      clearInterval(timer)
-      controller.abort()
-    }
+      const timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        void load()
+      }, 2500)
+      const onVisible = (): void => { if (document.visibilityState === 'visible') void load() }
+      document.addEventListener('visibilitychange', onVisible)
+      return () => {
+        stopped = true
+        clearInterval(timer)
+        document.removeEventListener('visibilitychange', onVisible)
+        controller.abort()
+      }
   }, [sessionId])
 
   if (snapshot === null || snapshot.references.length === 0) return null
@@ -177,8 +183,13 @@ export function SessionWikiTasks({ sessionId }: { sessionId: string }) {
       } catch { /* 任务接口暂不可用时不打断会话 */ }
     }
     void load()
-    const timer = setInterval(() => { void load() }, 2000)
-    return () => { stopped = true; clearInterval(timer); controller.abort() }
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void load()
+    }, 2000)
+    const onVisible = (): void => { if (document.visibilityState === 'visible') void load() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { stopped = true; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); controller.abort() }
   }, [sessionId])
   if (tasks.length === 0) return null
   const activeCount = tasks.filter(task => task.status === 'queued' || task.status === 'running').length
