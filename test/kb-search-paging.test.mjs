@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import test from 'node:test'
+import { createKbSearchTools } from '../lib/kb-search-tools.js'
+import { KNOWLEDGE_ACTIVITY_PATH, registerKnowledgeActivityControl } from '../lib/activity-control.js'
+
+function makePages(count) {
+  return Array.from({ length: count }, (_, index) => {
+    const n = String(index + 1).padStart(2, '0')
+    return {
+      slug: `ppt-template-${n}`,
+      kbId: 'kb-ppt',
+      title: `PPT 模板 ${n}.pptx`,
+      summary: `PPT 模板说明 ${n}`,
+      contentMd: `模板正文 ${n}，包含版式和配色说明。`,
+      status: 'done',
+    }
+  })
+}
+
+function makeTools(pages, entries = []) {
+  const recorded = []
+  const provider = {
+    trinity: { recordRetrievalSnapshot: (sessionId, snapshot) => recorded.push({ sessionId, snapshot }) },
+    listKnowledgeBases: async () => [{ id: 'kb-ppt', name: '模板库', status: 'active', description: '' }],
+    listWikiPages: () => pages,
+    search: async () => entries.map(entry => ({ entry, score: 1 })),
+  }
+  const tools = createKbSearchTools({}, provider)
+  const tool = new Map(tools.map(item => [item.name, item])).get('kb_search')
+  const exec = {
+    callId: 'call-page',
+    signal: new AbortController().signal,
+    agent: { session: { id: 'sess-page', header: { cwd: 'G:/work' }, snapshotEvents: () => [] } },
+  }
+  return { tool, exec, recorded }
+}
+
+test('kb_search compact mode pages through 40+ precise results with stable numbering', async () => {
+  const { tool, exec, recorded } = makeTools(makePages(60))
+  const first = await tool.execute({ query: 'PPT 模板', limit: 40, mode: 'compact' }, exec)
+  const firstLines = first.split('\n').filter(line => /^\[\d+\] /.test(line))
+  assert.equal(firstLines.length, 40)
+  assert.match(firstLines[0], /^\[1\] PPT 模板 01\.pptx/)
+  assert.match(firstLines[39], /^\[40\] PPT 模板 40\.pptx/)
+  assert.match(first, /返回 40/)
+  assert.match(first, /还有更多/)
+  // compact mode omits snippets and graph neighbors.
+  assert.equal(first.includes('模板正文 01'), false)
+  assert.equal(/图谱/.test(first.split('\n')[0]), true) // header still reports 图谱 0
+  assert.match(first.split('\n')[0], /图谱 0/)
+
+  const second = await tool.execute({ query: 'PPT 模板', limit: 30, offset: 40, mode: 'compact' }, exec)
+  const secondLines = second.split('\n').filter(line => /^\[\d+\] /.test(line))
+  assert.equal(secondLines.length, 20)
+  assert.match(secondLines[0], /^\[41\] PPT 模板 41\.pptx/)
+  assert.match(secondLines[19], /^\[60\] PPT 模板 60\.pptx/)
+  assert.doesNotMatch(second, /还有更多/)
+  // No duplicates between pages.
+  const ids = [...firstLines, ...secondLines].map(line => line.match(/id: `([^`]+)`/)?.[1])
+  assert.equal(new Set(ids).size, 60)
+
+  assert.equal(recorded.at(-1).snapshot.references.length, 20)
+  assert.equal(recorded.at(-1).snapshot.offset, 40)
+  assert.equal(recorded.at(-1).snapshot.searchMode, 'compact')
+})
+
+test('full mode stays capped at 10 while compact allows larger batches; minConfidence filters weak hits', async () => {
+  const { tool, exec } = makeTools(makePages(20))
+  const full = await tool.execute({ query: 'PPT 模板', limit: 50 }, exec)
+  assert.equal(full.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 10)
+  assert.match(full, /置信度: 0\./)
+
+  const strict = await tool.execute({ query: 'PPT 模板', limit: 20, mode: 'compact', minConfidence: 0.99 }, exec)
+  assert.match(strict, /未在知识库中找到相关内容/)
+  const lenient = await tool.execute({ query: 'PPT 模板', limit: 5, mode: 'compact', minConfidence: 0.4 }, exec)
+  assert.match(lenient, /置信度门槛 0\.4/)
+  assert.ok(lenient.split('\n').filter(line => /^\[\d+\] /.test(line)).length > 0)
+})
+
+test('source document search uses offset paging when requested depth exceeds one page', async () => {
+  const calls = []
+  const entries = Array.from({ length: 150 }, (_, index) => ({ id: `doc-${index}`, knowledgeBaseId: 'kb-ppt', title: `模板文档 ${index}.pptx`, body: `模板正文 ${index}` }))
+  const recorded = []
+  const provider = {
+    trinity: { recordRetrievalSnapshot: (sessionId, snapshot) => recorded.push(snapshot) },
+    listKnowledgeBases: async () => [{ id: 'kb-ppt', name: '模板库', status: 'active', description: '' }],
+    listWikiPages: () => [],
+    search: async (request) => {
+      calls.push({ limit: request.limit, offset: request.offset })
+      return entries.slice(request.offset ?? 0, (request.offset ?? 0) + request.limit).map(entry => ({ entry, score: 1 }))
+    },
+  }
+  const tool = createKbSearchTools({}, provider).find(item => item.name === 'kb_search')
+  const exec = { callId: 'call-src', signal: new AbortController().signal, agent: { session: { id: 's', header: { cwd: 'G:/work' }, snapshotEvents: () => [] } } }
+  const out = await tool.execute({ query: 'PPT 模板', limit: 40, mode: 'compact' }, exec)
+  assert.ok(calls.some(call => call.offset === 100), 'second source page was requested')
+  assert.equal(out.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 40)
+})
+
+test('paginated compact snapshots in one turn merge for the turn citation cards', async t => {
+  const ref = id => ({ id, readId: id, kind: 'wiki', title: id, source: 'Wiki', channels: ['wiki'], snippet: '', score: 1, confidence: 0.8 })
+  const base = { sessionId: 's', tool: 'kb_search', query: 'PPT 模板', createdAt: '2026-12-22T00:00:00Z', turn: 2, mode: 'keyword', searchMode: 'compact', counts: { tokenHits: 3, sourceHits: 0, graphHits: 0, returned: 2 } }
+  const snapshots = [
+    { ...base, callId: 'page-2', offset: 2, hasMore: false, references: [ref('c')] },
+    { ...base, callId: 'page-1', offset: 0, hasMore: true, references: [ref('a'), ref('b')] },
+  ]
+  let handler
+  registerKnowledgeActivityControl({
+    webServer: { register(route) { handler = route.handler; return () => {} } },
+    get() { return undefined },
+  }, { trinity: { listRetrievalSnapshots: () => snapshots } })
+  const server = createServer((req, res) => void handler(req, res))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
+  const url = `http://127.0.0.1:${server.address().port}${KNOWLEDGE_ACTIVITY_PATH}/retrieval?sessionId=s&turn=2`
+  const response = await fetch(url, { headers: { 'x-dsh-knowledge-client': 'conversation-web' } })
+  const body = await response.json()
+  assert.deepEqual(body.snapshot.references.map(item => item.id), ['a', 'b', 'c'])
+  assert.equal(body.snapshot.offset, 0)
+  assert.equal(body.snapshot.counts.returned, 3)
+})

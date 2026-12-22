@@ -7,6 +7,7 @@ import type { KnowledgeNoteHandleCodec } from './note-reference-handle.js'
 import { readCitation } from './citation-reader.js'
 import { HOST_PLUGIN_VERSION } from './host-version.js'
 import { VERSION_HEADER } from './plugin-version.js'
+import type { RetrievalSnapshot } from './knowledge-retrieval.js'
 
 export interface NoteMentionOptions {
   codec: KnowledgeNoteHandleCodec
@@ -76,10 +77,10 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, provider: Kno
     const snapshots = provider.trinity.listRetrievalSnapshots(sessionId, 20)
     const turnRaw = url.searchParams.get('turn')
     const wantedTurn = turnRaw !== null && /^\d+$/u.test(turnRaw) ? Number(turnRaw) : undefined
-    const snapshot = wantedTurn === undefined
-      ? snapshots[0]
-      : snapshots.find(item => item.turn === wantedTurn)
-    return sendJson(res, 200, { sessionId, supported: true, snapshot: snapshot ?? null })
+  const snapshot = wantedTurn === undefined
+    ? snapshots[0]
+    : mergeTurnRetrievalSnapshots(snapshots, wantedTurn)
+  return sendJson(res, 200, { sessionId, supported: true, snapshot: snapshot ?? null })
   }
 
   // 会话侧栏显示 Wiki 编译等后台任务的实时进度（只读）。
@@ -278,4 +279,34 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 function httpError(status: number, message: string): Error {
   return Object.assign(new Error(message), { status })
+}
+
+/**
+ * 同一轮里用 compact + offset 翻页时，把同 query 的分页快照合并成一份完整引用清单，
+ * 供回合末引用卡片/侧栏一次展示全部 N 条；不同 query 或普通单次检索保持最新快照。
+ */
+function mergeTurnRetrievalSnapshots(snapshots: readonly RetrievalSnapshot[], turn: number): RetrievalSnapshot | undefined {
+  const matches = snapshots.filter(item => item.turn === turn)
+  const latest = matches[0]
+  if (latest === undefined) return undefined
+  if (latest.searchMode !== 'compact' || latest.offset === undefined) return latest
+  const pages = matches
+    .filter(item => item.searchMode === 'compact' && item.query === latest.query && item.offset !== undefined)
+    .sort((left, right) => (left.offset ?? 0) - (right.offset ?? 0))
+  if (pages.length <= 1) return latest
+  const references: RetrievalSnapshot['references'] = []
+  const seen = new Set<string>()
+  for (const page of pages) {
+    for (const reference of page.references) {
+      if (seen.has(reference.id)) continue
+      seen.add(reference.id)
+      references.push(reference)
+    }
+  }
+  return {
+    ...latest,
+    references,
+    offset: 0,
+    counts: { ...latest.counts, returned: references.length },
+  }
 }

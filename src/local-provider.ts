@@ -807,6 +807,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   async search(request: SearchRequest): Promise<SearchHit[]> {
     this.assertOpen()
     const limit = Math.max(0, Math.min(request.limit, 100))
+    const offset = Math.max(0, Math.trunc(request.offset ?? 0))
     if (limit === 0) return []
     const scopeSql = request.projectId === undefined
       ? `e.scope_kind = 'global'`
@@ -829,7 +830,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     const filterSql = `${typeSql}${baseSql}${includeSql}${excludeSql}`
     const filterArgs = [...typeArgs, ...baseIds, ...includeTags, ...excludeTags]
     const text = request.text.trim()
-    const candidateLimit = text ? Math.min(400, limit * 4) : limit
+    const candidateLimit = text ? Math.min(1000, Math.max((offset + limit) * 4, 20)) : offset + limit
     let rows: SqlRow[]
     if (text.length === 0) {
       rows = this.db.prepare(`
@@ -838,7 +839,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         WHERE e.status = 'active' AND ${scopeSql}${filterSql}
         ORDER BY CASE WHEN e.scope_kind = 'project' THEN 0 ELSE 1 END, e.updated_at DESC
         LIMIT ?
-      `).all(...scopeArgs, ...filterArgs, limit) as SqlRow[]
+      `).all(...scopeArgs, ...filterArgs, offset + limit) as SqlRow[]
     } else {
       const ftsQuery = toFtsQuery(text)
       try {
@@ -876,7 +877,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       return { entry, score: relevanceScore(entry, text) }
     })
     return (text ? this.recallRanking.boost(hits) : hits.sort((a, b) => b.entry.updatedAt.localeCompare(a.entry.updatedAt)))
-      .slice(0, limit).map(hit => request.includePassage ? { ...hit, ...this.retrievalIndex.passage(hit.entry, text) } : hit)
+      .slice(offset, offset + limit).map(hit => request.includePassage ? { ...hit, ...this.retrievalIndex.passage(hit.entry, text) } : hit)
   }
 
   private searchByTerms(

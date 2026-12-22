@@ -245,6 +245,8 @@ export interface SearchRequest {
   excludeTags?: string[]
   types?: KnowledgeType[]
   limit: number
+  /** 跳过前 N 条已排序结果（供 kb_search 分页；不改变匹配条件）。 */
+  offset?: number
 }
 
 export interface SearchHit {

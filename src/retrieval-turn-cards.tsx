@@ -456,7 +456,7 @@ export function RetrievalTurnCards({
   if (snapshot === null || snapshot.references.length === 0) return null
   return (
     <div data-knowledge-retrieval-cards="1" style={{ display: 'flex', flexDirection: 'column', gap: 12, margin: '10px 0 4px' }}>
-      <RelationStructureCard layout={layout} totalEdges={structure.edges.length} referenceById={referenceById} onZoom={() => setZoomOpen(true)} />
+      {snapshot.searchMode !== 'compact' && <RelationStructureCard layout={layout} totalEdges={structure.edges.length} referenceById={referenceById} onZoom={() => setZoomOpen(true)} />}
       <ReferencesCard references={snapshot.references} snapshot={snapshot} onOpenReference={onOpenReference} onZoom={() => setZoomOpen(true)} />
       {zoomOpen && layout.positioned.length > 0 && (
         <RelationGraphModal

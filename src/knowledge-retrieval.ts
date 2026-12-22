@@ -58,6 +58,8 @@ export interface RetrievalReference {
   score: number
   /** 关键词原始分（用于同分排序与排查） */
   keywordScore?: number
+  /** 归一化置信度 0..1（由关键词分平滑得到；图谱邻居为 0） */
+  confidence?: number
   knowledgeBaseId?: string
   wikiSlug?: string
   /** 关系图中连接的种子标题（来自图谱扩展/图谱搜索） */
@@ -111,6 +113,10 @@ export interface RetrievalSnapshot {
   references: RetrievalReference[]
   /** 成功检索得到的知识关系结构（引用页 + 一跳上下文 + 链接方向） */
   relations?: RetrievalRelationStructure
+  /** 分页/批量检索元数据（老快照没有这些字段） */
+  offset?: number
+  hasMore?: boolean
+  searchMode?: 'full' | 'compact'
 }
 
 export interface KeywordFields {
@@ -1052,17 +1058,37 @@ export function buildRelationStructure(
 }
 
 /** 给工具文本输出用的统一引用编号列表。 */
-export function formatReferences(references: readonly RetrievalReference[], meta: { mode: string; counts: RetrievalCounts }): string {
+export function formatReferences(
+  references: readonly RetrievalReference[],
+  meta: {
+    mode: string
+    counts: RetrievalCounts
+    startIndex?: number
+    hasMore?: boolean
+    compact?: boolean
+    minConfidence?: number
+  },
+): string {
   if (references.length === 0) return '未在知识库中找到相关内容。'
   const lines: string[] = []
   for (const [index, ref] of references.entries()) {
     const where = ref.kind === 'wiki' ? 'Wiki' : '原始资料'
     const relations = ref.graphRelations && ref.graphRelations.length > 0 ? `\n   关系: ${ref.graphRelations.join('、')}` : ''
     const snippet = ref.snippet.replace(/\s+/gu, ' ').trim().slice(0, 220)
-    lines.push(`[${index + 1}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${relations}\n    ${snippet}`)
+    const start = (meta.startIndex ?? 0) + index + 1
+    const confidence = ref.confidence === undefined ? '' : ` | 置信度: ${ref.confidence.toFixed(2)}`
+    lines.push(meta.compact === true
+      ? `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}`
+      : `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}\n    ${snippet}`)
   }
+  const paging = [
+    (meta.startIndex ?? 0) > 0 ? `从第 ${(meta.startIndex ?? 0) + 1} 条开始` : '',
+    meta.hasMore === true ? '还有更多，可用 mode="compact" + offset 继续翻页' : '',
+    meta.compact === true ? 'compact 紧凑清单（无摘要，需要全文请 kb_read）' : '',
+    meta.minConfidence === undefined ? '' : `置信度门槛 ${meta.minConfidence}`,
+  ].filter(Boolean).join(' · ')
   return [
-    `检索结果（模式 ${meta.mode} · Wiki ${meta.counts.tokenHits} · 原始资料 ${meta.counts.sourceHits} · 图谱 ${meta.counts.graphHits} · 返回 ${meta.counts.returned}）`,
+    `检索结果（模式 ${meta.mode} · Wiki ${meta.counts.tokenHits} · 原始资料 ${meta.counts.sourceHits} · 图谱 ${meta.counts.graphHits} · 返回 ${meta.counts.returned}${paging.length > 0 ? ` · ${paging}` : ''}）`,
     '引用时请在对应结论后用 [1]、[2] 标注下列编号；原文用 kb_read 读取对应 id。',
     '',
     ...lines,

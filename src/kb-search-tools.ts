@@ -36,8 +36,36 @@ function asRecord(raw: unknown): Record<string, unknown> {
   return raw !== null && typeof raw === 'object' ? raw as Record<string, unknown> : {}
 }
 
-function clampLimit(raw: unknown): number {
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(1, Math.min(10, Math.round(raw))) : 5
+type KbSearchMode = 'full' | 'compact'
+const FULL_MAX_LIMIT = 10
+const COMPACT_MAX_LIMIT = 50
+const MAX_OFFSET = 2000
+
+function clampLimit(raw: unknown, mode: KbSearchMode): number {
+  const max = mode === 'compact' ? COMPACT_MAX_LIMIT : FULL_MAX_LIMIT
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(1, Math.min(max, Math.round(raw)))
+  return 5
+}
+
+function parseOffset(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0
+  return Math.max(0, Math.min(MAX_OFFSET, Math.trunc(raw)))
+}
+
+function parseMode(raw: unknown): KbSearchMode {
+  return raw === 'compact' ? 'compact' : 'full'
+}
+
+function parseMinConfidence(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+  return Math.max(0, Math.min(1, raw))
+}
+
+/** 关键词原始分 → 0..1 的平滑置信度（仅用于筛选/展示，不参与 RRF 主体）。 */
+function confidenceOfReference(ref: RetrievalReference): number {
+  const keywordScore = ref.keywordScore ?? 0
+  if (!(keywordScore > 0)) return 0
+  return Math.round((1 - Math.exp(-keywordScore / 60)) * 1000) / 1000
 }
 
 function sessionIdOf(exec: ToolRunContextLike): string | undefined {
@@ -104,26 +132,49 @@ interface SearchContext {
   pages: WikiPageRecord[]
 }
 
-async function sourceEntriesFor(ctx: SearchContext, analysis: QueryFilterAnalysis): Promise<KnowledgeEntry[]> {
+async function sourceEntriesFor(ctx: SearchContext, analysis: QueryFilterAnalysis, depth = 100): Promise<KnowledgeEntry[]> {
   const projectId = projectIdOf(ctx.exec)
   const knowledgeBaseIds = ctx.bases.filter(base => base.status === undefined || base.status === 'active').map(base => base.id)
   // 类型过滤词（PPT/PDF/表格…）不参与原文检索：用剩下的实质词找候选；
   // 只有类型词时用空查询枚举活跃文档，再按元数据过滤。
   const substantive = analysis.substantiveTerms.join(' ')
   const text = substantive.length > 0 ? substantive : (analysis.hasFilters ? '' : ctx.query)
-  const run = (queryText: string): Promise<Array<{ entry: KnowledgeEntry }>> => ctx.provider.search({
+  const target = Math.max(100, Math.min(300, Math.trunc(depth)))
+  const run = (queryText: string, offset: number): Promise<Array<{ entry: KnowledgeEntry }>> => ctx.provider.search({
     text: queryText,
     limit: 100,
+    offset,
     knowledgeBaseIds,
     ...(projectId === undefined ? {} : { projectId }),
   }, ctx.exec.signal)
-  const attempt = async (queryText: string): Promise<Array<{ entry: KnowledgeEntry }>> => {
-    try { return await run(queryText) } catch { return [] }
+  const attempt = async (queryText: string, offset: number): Promise<Array<{ entry: KnowledgeEntry }>> => {
+    try { return await run(queryText, offset) } catch { return [] }
   }
-  let result = await attempt(text)
+  const collect = async (queryText: string): Promise<KnowledgeEntry[]> => {
+    const entries: KnowledgeEntry[] = []
+    const seen = new Set<string>()
+    let offset = 0
+    while (entries.length < target && offset <= MAX_OFFSET) {
+      const batch = await attempt(queryText, offset)
+      if (batch.length === 0) break
+      let added = 0
+      for (const hit of batch) {
+        if (seen.has(hit.entry.id)) continue
+        seen.add(hit.entry.id)
+        entries.push(hit.entry)
+        added += 1
+        if (entries.length >= target) break
+      }
+      // 旧版远程 provider 不识别 offset 时会回传相同的首页：没有新增就停止。
+      if (batch.length < 100 || added === 0) break
+      offset += batch.length
+    }
+    return entries
+  }
+  let result = await collect(text)
   // 有些远程/测试 provider 不实现空查询：退回原始查询再试一次。
-  if (result.length === 0 && text !== ctx.query) result = await attempt(ctx.query)
-  return result.map(hit => hit.entry)
+  if (result.length === 0 && text !== ctx.query) result = await collect(ctx.query)
+  return result
 }
 
 /** 本地 provider 的词典默认落在数据库同级的 retrieval-filter-lexicon.json；远程/内存 provider 不落盘。 */
@@ -256,13 +307,16 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
 
   const kbSearch: ToolDefinitionLike = {
     name: 'kb_search',
-    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图一跳扩展；返回带编号的引用（id、来源、摘要、关系）。原始资料与关系图是内部通道，不需要也不应分开调用。query 只放用户原话里的关键名词/动作词：用户说「PPT 模板」就传「PPT 模板」，不要只传「PPT」，也不要自行添加用户没提到的公司、人名、项目名等命名实体；工具会要求所有实质关键词同时命中。传 query="目录" 看总览。',
+    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图一跳扩展；返回带编号的引用（id、来源、摘要、关系、置信度）。原始资料与关系图是内部通道，不需要也不应分开调用。query 只放用户原话里的关键名词/动作词：用户说「PPT 模板」就传「PPT 模板」，不要只传「PPT」，也不要自行添加用户没提到的公司、人名、项目名等命名实体；工具会要求所有实质关键词同时命中。传 query="目录" 看总览。需要超过 10 篇时用 mode="compact"（最多 50 条/页、无摘要）并配合 offset 翻页；minConfidence 可过滤低置信度。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         query: { type: 'string', description: '用户原话中的关键名词/动作词组合（如「PPT 模板」，不要只写「PPT」，不要附加用户没提到的命名实体）；所有实质关键词会同时命中。传「目录」查看全部资料库与最近文件。' },
-        limit: { type: 'integer', description: '返回条数，默认 5，最大 10。' },
+        limit: { type: 'integer', description: '返回条数：full 模式默认 5、最大 10；compact 批量模式最大 50（仍默认 5）。' },
+        offset: { type: 'integer', description: '分页偏移，默认 0；同一 query 下用 0、10、20… 取后续结果；分页/批量时建议用 compact。' },
+        mode: { type: 'string', enum: ['full', 'compact'], description: 'full（默认，带摘要）或 compact（紧凑批量清单，不带摘要）。' },
+        minConfidence: { type: 'number', description: '可选 0..1 置信度门槛；低于门槛的结果会被过滤（图谱邻居不算直接命中）。' },
       },
       required: ['query'],
     },
@@ -272,7 +326,10 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       const args = asRecord(raw)
       const query = typeof args.query === 'string' ? args.query.trim() : ''
       if (query.length === 0) throw new Error('query 不能为空')
-      const limit = clampLimit(args.limit)
+      const searchMode = parseMode(args.mode)
+      const limit = clampLimit(args.limit, searchMode)
+      const offset = parseOffset(args.offset)
+      const minConfidence = parseMinConfidence(args.minConfidence)
       const bases = (await provider.listKnowledgeBases(exec.signal)).filter(base => base.status === 'active')
       const baseNameById = new Map(bases.map(base => [base.id, base.name]))
 
@@ -304,28 +361,46 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       const analysis = lexiconStore.analyze(query)
       const searchCtx: SearchContext = { provider, exec, query, limit, bases, pages }
       const searchOptions = { lexicon: lexiconStore.data, analysis, cache: documentCache }
-      const wikiKeyword = searchWikiKeyword(pages, query, Math.max(limit * 4, 30), searchOptions)
-      const sourceKeyword = searchSourceKeyword(await sourceEntriesFor(searchCtx, analysis), query, Math.max(limit * 4, 30), searchOptions)
+      const requestedDepth = offset + limit
+      const candidateDepth = Math.min(300, Math.max(requestedDepth * 4, 30))
+      const wikiKeyword = searchWikiKeyword(pages, query, candidateDepth, searchOptions)
+      const sourceEntries = await sourceEntriesFor(searchCtx, analysis, Math.min(300, Math.max(100, requestedDepth * 4)))
+      const sourceKeyword = searchSourceKeyword(sourceEntries, query, candidateDepth, searchOptions)
       // RRF（k=60）：Wiki 关键词排名 + 原始资料关键词排名各贡献 1/(60+rank)。
       const fused = rrfFuse([
         { channel: 'wiki', refs: wikiKeyword },
         { channel: 'source', refs: sourceKeyword },
       ])
-      // 原项目的图谱融合：融合排名后取前 20 个种子，一跳邻居按 1/(seed rank+1) 打分；
-      // 无向量命中时占 30% 名额，不足自动还给关键词/原始资料结果。
-      const blended = blendGraphNeighbors(pages, fused, limit)
-      const references = blended.references
-      const mode: RetrievalSnapshot['mode'] = blended.graphHits > 0 ? 'hybrid' : 'keyword'
+      // 图谱扩展只用于默认首屏 full 检索；分页/批量/置信度过滤只使用直接关键词命中，
+      // 避免关联邻居混进批量清单或导致翻页顺序漂移。
+      const useGraph = searchMode === 'full' && offset === 0 && minConfidence === undefined
+      const eligible = minConfidence === undefined ? fused : fused.filter(ref => confidenceOfReference(ref) >= minConfidence)
+      const directPage = eligible.slice(offset, offset + limit).map(ref => ({ ...ref, confidence: confidenceOfReference(ref) }))
+      const graphResult = useGraph ? blendGraphNeighbors(pages, fused, limit) : undefined
+      const references = graphResult === undefined
+        ? directPage
+        : graphResult.references.map(ref => ({ ...ref, confidence: confidenceOfReference(ref) }))
+      const graphHits = graphResult?.graphHits ?? 0
+      const mode: RetrievalSnapshot['mode'] = graphHits > 0 ? 'hybrid' : 'keyword'
+      const hasMore = graphResult === undefined
+        ? eligible.length > offset + references.length
+        : fused.length > references.length
       const counts: RetrievalCounts = {
         tokenHits: wikiKeyword.length,
         sourceHits: sourceKeyword.length,
-        graphHits: blended.graphHits,
+        graphHits,
         returned: references.length,
       }
-      const relations = references.length > 0 ? buildRelationStructure(pages, references) : undefined
-      const snapshot = newSnapshot('kb_search', exec, query, mode, counts, references, relations)
+      const relations = searchMode === 'full' && references.length > 0 ? buildRelationStructure(pages, references) : undefined
+      const snapshot = {
+        ...newSnapshot('kb_search', exec, query, mode, counts, references, relations),
+        offset, hasMore, searchMode,
+      }
       recordSnapshot(provider, exec, snapshot)
-      return formatReferences(references, { mode, counts })
+      return formatReferences(references, {
+        mode, counts, startIndex: offset, hasMore, compact: searchMode === 'compact',
+        ...(minConfidence === undefined ? {} : { minConfidence }),
+      })
     },
   }
 
