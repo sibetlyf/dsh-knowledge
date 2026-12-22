@@ -120,3 +120,19 @@ test('paginated compact snapshots in one turn merge for the turn citation cards'
   assert.equal(body.snapshot.offset, 0)
   assert.equal(body.snapshot.counts.returned, 3)
 })
+
+test('minConfidence without limit returns every qualifying result up to safety cap, not default 5', async () => {
+  const { tool, exec } = makeTools(makePages(60))
+  const compact = await tool.execute({ query: 'PPT 模板', mode: 'compact', minConfidence: 0.4 }, exec)
+  assert.equal(compact.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 60)
+  assert.match(compact, /按阈值取全部合格结果/)
+  assert.match(compact, /安全上限 100 条/)
+  assert.match(compact, /置信度门槛 0\.4/)
+
+  const full = await tool.execute({ query: 'PPT 模板', minConfidence: 0.4 }, exec)
+  assert.equal(full.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 50)
+  assert.match(full, /安全上限 50 条/)
+
+  const explicit = await tool.execute({ query: 'PPT 模板', mode: 'compact', limit: 5, minConfidence: 0.4 }, exec)
+  assert.equal(explicit.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 5)
+})

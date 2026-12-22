@@ -1067,6 +1067,8 @@ export function formatReferences(
     hasMore?: boolean
     compact?: boolean
     minConfidence?: number
+    autoByConfidence?: boolean
+    autoLimit?: number
   },
 ): string {
   if (references.length === 0) return '未在知识库中找到相关内容。'
@@ -1086,6 +1088,7 @@ export function formatReferences(
     meta.hasMore === true ? '还有更多，可用 mode="compact" + offset 继续翻页' : '',
     meta.compact === true ? 'compact 紧凑清单（无摘要，需要全文请 kb_read）' : '',
     meta.minConfidence === undefined ? '' : `置信度门槛 ${meta.minConfidence}`,
+    meta.autoByConfidence === true ? `按阈值取全部合格结果（未指定 limit，安全上限 ${meta.autoLimit ?? 100} 条）` : '',
   ].filter(Boolean).join(' · ')
   return [
     `检索结果（模式 ${meta.mode} · Wiki ${meta.counts.tokenHits} · 原始资料 ${meta.counts.sourceHits} · 图谱 ${meta.counts.graphHits} · 返回 ${meta.counts.returned}${paging.length > 0 ? ` · ${paging}` : ''}）`,

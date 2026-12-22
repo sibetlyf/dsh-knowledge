@@ -39,6 +39,8 @@ function asRecord(raw: unknown): Record<string, unknown> {
 type KbSearchMode = 'full' | 'compact'
 const FULL_MAX_LIMIT = 10
 const COMPACT_MAX_LIMIT = 50
+const CONFIDENCE_AUTO_MAX_FULL = 50
+const CONFIDENCE_AUTO_MAX_COMPACT = 100
 const MAX_OFFSET = 2000
 
 function clampLimit(raw: unknown, mode: KbSearchMode): number {
@@ -59,6 +61,15 @@ function parseMode(raw: unknown): KbSearchMode {
 function parseMinConfidence(raw: unknown): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
   return Math.max(0, Math.min(1, raw))
+}
+
+/** 指定 minConfidence 但未传 limit 时按阈值取全部合格结果（只留安全上限，不再按默认 5 条截断）。 */
+function resolveSearchLimit(raw: unknown, mode: KbSearchMode, minConfidence: number | undefined): { limit: number; autoByConfidence: boolean } {
+  const explicit = typeof raw === 'number' && Number.isFinite(raw)
+  if (!explicit && minConfidence !== undefined) {
+    return { limit: mode === 'compact' ? CONFIDENCE_AUTO_MAX_COMPACT : CONFIDENCE_AUTO_MAX_FULL, autoByConfidence: true }
+  }
+  return { limit: clampLimit(raw, mode), autoByConfidence: false }
 }
 
 /** 关键词原始分 → 0..1 的平滑置信度（仅用于筛选/展示，不参与 RRF 主体）。 */
@@ -313,10 +324,10 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       additionalProperties: false,
       properties: {
         query: { type: 'string', description: '用户原话中的关键名词/动作词组合（如「PPT 模板」，不要只写「PPT」，不要附加用户没提到的命名实体）；所有实质关键词会同时命中。传「目录」查看全部资料库与最近文件。' },
-        limit: { type: 'integer', description: '返回条数：full 模式默认 5、最大 10；compact 批量模式最大 50（仍默认 5）。' },
+        limit: { type: 'integer', description: '返回条数：full 模式默认 5、最大 10；compact 批量模式最大 50（仍默认 5）。若同时传了 minConfidence 但省略 limit，则按置信度阈值返回全部合格结果（full 安全上限 50、compact 100），不再按默认 5 条硬截断。' },
         offset: { type: 'integer', description: '分页偏移，默认 0；同一 query 下用 0、10、20… 取后续结果；分页/批量时建议用 compact。' },
         mode: { type: 'string', enum: ['full', 'compact'], description: 'full（默认，带摘要）或 compact（紧凑批量清单，不带摘要）。' },
-        minConfidence: { type: 'number', description: '可选 0..1 置信度门槛；低于门槛的结果会被过滤（图谱邻居不算直接命中）。' },
+        minConfidence: { type: 'number', description: '可选 0..1 置信度门槛；低于门槛的结果会被过滤（图谱邻居不算直接命中）。只传它不传 limit 时按阈值取全部合格结果（有安全上限）；置信度为 1-exp(-keywordScore/60) 的启发式归一化值。' },
       },
       required: ['query'],
     },
@@ -327,9 +338,9 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       const query = typeof args.query === 'string' ? args.query.trim() : ''
       if (query.length === 0) throw new Error('query 不能为空')
       const searchMode = parseMode(args.mode)
-      const limit = clampLimit(args.limit, searchMode)
       const offset = parseOffset(args.offset)
       const minConfidence = parseMinConfidence(args.minConfidence)
+      const { limit, autoByConfidence } = resolveSearchLimit(args.limit, searchMode, minConfidence)
       const bases = (await provider.listKnowledgeBases(exec.signal)).filter(base => base.status === 'active')
       const baseNameById = new Map(bases.map(base => [base.id, base.name]))
 
@@ -361,7 +372,7 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       const analysis = lexiconStore.analyze(query)
       const searchCtx: SearchContext = { provider, exec, query, limit, bases, pages }
       const searchOptions = { lexicon: lexiconStore.data, analysis, cache: documentCache }
-      const requestedDepth = offset + limit
+      const requestedDepth = autoByConfidence ? 300 : offset + limit
       const candidateDepth = Math.min(300, Math.max(requestedDepth * 4, 30))
       const wikiKeyword = searchWikiKeyword(pages, query, candidateDepth, searchOptions)
       const sourceEntries = await sourceEntriesFor(searchCtx, analysis, Math.min(300, Math.max(100, requestedDepth * 4)))
@@ -400,6 +411,7 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       return formatReferences(references, {
         mode, counts, startIndex: offset, hasMore, compact: searchMode === 'compact',
         ...(minConfidence === undefined ? {} : { minConfidence }),
+        ...(autoByConfidence ? { autoByConfidence: true, autoLimit: limit } : {}),
       })
     },
   }
