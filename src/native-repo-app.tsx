@@ -761,15 +761,18 @@ export function isEditableTextDocument(sourcePath: string | undefined): boolean 
  * name always keeps it, so it decides the format when the path cannot.
  */
 export function isTextSelection(selection: { sourcePath?: string | undefined; relPath?: string | undefined; title?: string | undefined }): boolean {
-  // 网页抓取的条目可能 sourcePath 指向外部 URL/临时路径，但 relPath/title 是 .md；
-  // 只要任一名字带可编辑文本扩展名，就按文本编辑器打开，而不是走二进制原件预览。
-  for (const candidate of [selection.sourcePath, selection.relPath, selection.title]) {
-    const extension = sourceExtension(candidate)
-    if (extension.length > 0 && TEXT_EXTENSIONS.has(extension)) return true
-  }
-  const extensions = [selection.sourcePath, selection.relPath, selection.title].map(sourceExtension).filter(extension => extension.length > 0)
-  if (extensions.length === 0) return true
-  return false
+  // 原始文件扩展名优先：上传的 pptx/pdf 等二进制文件的 relPath 是知识文档的
+  // Markdown 表示（如 "123.pptx--uuid.md"），不能被 relPath 的 .md 误判成文本。
+  const original = selection.sourcePath?.trim() ?? ''
+  const sourceExt = sourceExtension(original)
+  const sourceIsUrl = /^[a-z][a-z0-9+.-]*:\/\//iu.test(original)
+  if (sourceExt.length > 0 && !sourceIsUrl) return TEXT_EXTENSIONS.has(sourceExt)
+  // 网页抓取可能只有外部 URL；此时再看标题和知识文档的 relPath。
+  const titleExt = sourceExtension(selection.title)
+  if (titleExt.length > 0) return TEXT_EXTENSIONS.has(titleExt)
+  const relExt = sourceExtension(selection.relPath)
+  if (relExt.length > 0) return TEXT_EXTENSIONS.has(relExt)
+  return true
 }
 
 

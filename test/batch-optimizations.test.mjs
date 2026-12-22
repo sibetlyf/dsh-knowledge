@@ -88,6 +88,10 @@ test('optimization wiring: unified markdown, collapsed wiki tree, stats card, di
   assert.match(repo, /import \{ renderMarkdown \} from '\.\/web-markdown-preview\.js'/)
   assert.match(repo, /import \{ diffLines \} from '\.\/text-diff\.js'/)
   assert.match(repo, /HighlightText text=\{document\.title\} query=\{query\}/)
+  // Office/PDF documents must be classified from the original file extension,
+  // not from the Markdown projection stored in knowledge_documents.rel_path.
+  assert.match(repo, /if \(sourceExt\.length > 0 && !sourceIsUrl\) return TEXT_EXTENSIONS\.has\(sourceExt\)/)
+  assert.match(repo, /不能.*relPath.*误判成文本|不能被.*\.md.*误判/s)
   const provider = await readFile(new URL('../src/local-provider.ts', import.meta.url), 'utf8')
   assert.match(provider, /async documentOverview\(/)
   const api = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8')

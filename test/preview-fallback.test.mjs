@@ -62,8 +62,9 @@ test('document preview retries the docs file route when a preserved artifact URL
   assert.match(source, /docs\/\$\{encodeURIComponent\(selection\.id\)\}\/file/)
   assert.match(source, /current\.status !== 404/)
   assert.match(source, /\.\.\.\(next\.artifactId === undefined \? \{\} : \{ artifactId: next\.artifactId \}\)/)
-  // Web-clip rows whose sourcePath is external/temporary still open as text when relPath/title ends in .md.
-  assert.match(source, /for \(const candidate of \[selection\.sourcePath, selection\.relPath, selection\.title\]\)/)
+  // Original file extension wins for Office/PDF; external URL rows fall back to title/relPath (.md).
+  assert.match(source, /if \(sourceExt\.length > 0 && !sourceIsUrl\) return TEXT_EXTENSIONS\.has\(sourceExt\)/)
+  assert.match(source, /const relExt = sourceExtension\(selection\.relPath\)/)
   // A markdown body returned by the preview fallback must be rendered, not shown raw in an iframe.
   assert.match(source, /previewMarkdown/)
   assert.match(source, /renderMarkdownSafe\(previewMarkdown\)/)
