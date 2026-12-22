@@ -139,7 +139,8 @@ export function NativeWikiSidebar(props: {
   const [treeMode, setTreeMode] = useState<'type' | 'folder'>('folder')
   // 默认全部折叠：打开 Wiki 时只显示零级目录，点击目录再逐级展开。
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
-  const [collapsedTypes, setCollapsedTypes] = useState<Set<string>>(new Set())
+  // 按类型视图也默认折叠：打开时只显示零级类型标签，点击再展开该类型下的页面。
+  const [expandedTypes, setExpandedTypes] = useState<Set<string>>(new Set())
   const [selectMode, setSelectMode] = useState(false)
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [deleting, setDeleting] = useState(false)
@@ -298,12 +299,12 @@ export function NativeWikiSidebar(props: {
         PAGE_TYPE_GROUPS.map(g => {
           const list = filteredNodes.filter(n => normalizePageType(n) === g.key)
           if (list.length === 0 && g.key === 'other') return null
-          const isCollapsed = collapsedTypes.has(g.key)
+          const isCollapsed = search.trim().length === 0 && !expandedTypes.has(g.key)
           return (
             <div key={g.key} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               <button
                 type="button"
-                onClick={() => setCollapsedTypes(prev => {
+                onClick={() => setExpandedTypes(prev => {
                   const next = new Set(prev)
                   if (next.has(g.key)) next.delete(g.key)
                   else next.add(g.key)
