@@ -571,8 +571,20 @@ async function dispatch(
         }
         return sendJson(res, 200, { exported: true, ...(replaced.body as Record<string, unknown>), name: exported.name })
       }
+    try {
       await atomicWriteFile(resolvedSource.path, exported.bytes)
       return sendJson(res, 200, { exported: true, output: resolvedSource.path, name: exported.name })
+    } catch (error) {
+      const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') throw error
+      const adopt = (provider as unknown as {
+        adoptManagedExportSource?: (entryId: string, bytes: Uint8Array) => Promise<{ path: string; name?: string } | undefined>
+      }).adoptManagedExportSource
+      const adopted = adopt === undefined ? undefined : await adopt.call(provider, id, exported.bytes)
+      if (adopted === undefined) throw error
+      // 原件被 Office 等程序占用：改存同目录新文件并 relink，避免让用户丢失导出内容。
+      return sendJson(res, 200, { exported: true, output: adopted.path, name: exported.name, relocated: true })
+    }
     }
     if (options.univerExport === undefined) throw httpError(501, 'Univer Office 导出未启用')
     const file = requiredString(body.file, 'file')

@@ -111,5 +111,6 @@ test('existing files use the Windows replacement fallback only for compatible re
   assert.equal(isWindowsReplaceError(error('EEXIST'), true, 'win32'), true)
   assert.equal(isWindowsReplaceError(error('EPERM'), false, 'win32'), false)
   assert.equal(isWindowsReplaceError(error('EPERM'), true, 'linux'), false)
-  assert.equal(isWindowsReplaceError(error('EACCES'), true, 'win32'), false)
+  assert.equal(isWindowsReplaceError(error('EACCES'), true, 'win32'), true)
+  assert.equal(isWindowsReplaceError(error('EBUSY'), true, 'win32'), true)
 })

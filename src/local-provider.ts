@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
@@ -2096,6 +2096,34 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * 导出的 Office 文件被其他程序锁住（Windows EBUSY）时的无损兜底：
+   * 不覆盖被锁原件，改为在同目录落一个新文件并把 knowledge_document_sources.source_path 指向它。
+   * 只处理 uploads 管理的文件；外链文件不擅自改写用户磁盘上的原路径。
+   */
+  async adoptManagedExportSource(entryId: string, bytes: Uint8Array): Promise<{ path: string; name: string } | undefined> {
+    this.assertOpen()
+    const row = this.db.prepare(
+      'SELECT storage_mode, source_path, extension FROM knowledge_document_sources WHERE entry_id=?',
+    ).get(entryId) as SqlRow | undefined
+    if (row === undefined || row.storage_mode !== 'managed' || typeof row.source_path !== 'string' || row.source_path.trim().length === 0) return undefined
+    const oldPath = row.source_path
+    const ext = typeof row.extension === 'string' && row.extension.trim().length > 0
+      ? `.${row.extension.replace(/^\./u, '')}`
+      : extname(oldPath)
+    const stem = basename(oldPath, extname(oldPath))
+    const directory = dirname(oldPath)
+    const nextPath = join(directory, `${stem}-edited-${randomUUID().slice(0, 8)}${ext}`)
+    const data = Buffer.from(bytes)
+    await writeFile(nextPath, data, { flag: 'wx' })
+    const info = await stat(nextPath)
+    const sha256 = createHash('sha256').update(data).digest('hex')
+    this.db.prepare(
+      'UPDATE knowledge_document_sources SET source_path=?,source_sha256=?,source_mtime_ms=?,source_size=?,last_parsed_at=? WHERE entry_id=?',
+    ).run(nextPath, sha256, info.mtimeMs, info.size, nowIso(), entryId)
+    return { path: nextPath, name: basename(nextPath) }
   }
 
   /** Roots a linked source may have moved under on this machine. */
