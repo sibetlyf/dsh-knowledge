@@ -1584,22 +1584,51 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               })
             },
             docLinkScan: (knowledgeBaseId: string) => managementProvider.importNoteVaultSources(knowledgeBaseId),
-            uploadDocument: async (input: { name: string; bytes: Uint8Array; baseName?: string; group?: string }) => {
+            uploadDocument: async (input: { name: string; bytes: Uint8Array; baseName?: string; group?: string; folderId?: string; conflictPolicy?: string }) => {
+              const sha256 = createHash('sha256').update(Buffer.from(input.bytes)).digest('hex')
+              const folderId = input.folderId?.trim() || ''
+              const folderObj = folderId ? managementProvider.v14.getFolder(folderId) : undefined
+              const preflight = managementProvider.v14.preflightUpload({
+                fileName: input.name,
+                sizeBytes: input.bytes.byteLength,
+                folderId,
+                sha256,
+              })
+              if (!preflight.allowed) {
+                if (preflight.code === 'duplicate_content') {
+                  return { deduplicated: true, entryId: preflight.duplicateEntryId, message: preflight.message, status: 'completed' }
+                }
+                if (preflight.code === 'name_conflict') {
+                  if (input.conflictPolicy === 'cancel') {
+                    return { cancelled: true, message: '已取消上传', status: 'cancelled' }
+                  }
+                  if (input.conflictPolicy === 'keep_both' && preflight.suggestedName) {
+                    input = { ...input, name: preflight.suggestedName }
+                  } else if (input.conflictPolicy !== 'replace') {
+                    throw Object.assign(new Error(preflight.message ?? '已存在同名资料'), { status: 409, code: 'name_conflict' })
+                  }
+                } else {
+                  throw Object.assign(new Error(preflight.message ?? '上传校验未通过'), { status: preflight.code === 'quota_exceeded' || preflight.code === 'file_too_large' ? 413 : 400, code: preflight.code })
+                }
+              }
+
               const root = join(dirname(resolved.databasePath!), 'uploads')
               await mkdir(root, { recursive: true })
               const safe = input.name.replace(/[\\/:*?"<>|]/gu, '_')
               const path = join(root, randomBytes(12).toString('hex') + '-' + safe)
               await writeFile(path, Buffer.from(input.bytes))
               const jobId = randomBytes(12).toString('hex')
-              uploadJobs.set(jobId, { status: 'queued', name: input.name, progress: 0 })
+              uploadJobs.set(jobId, { status: 'queued', name: input.name, progress: 10 })
               const targetBaseName = input.baseName?.trim() || BASE_MY_MATERIALS
-              const targetGroup = input.group?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || undefined
+              const targetGroup = folderObj?.path || input.group?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || undefined
               setImmediate(() => {
                 void (async () => {
                   const job = uploadJobs.get(jobId)
                   if (job === undefined) return
                   job.status = 'processing'
+                  job.progress = 35
                   try {
+                    let entryId: string | undefined
                     if (artifactArchiver !== undefined) {
                       const summary = await artifactArchiver.ingest([{ path, displayName: input.name, source: 'upload' }], {
                         sessionId: 'manual-upload',
@@ -1609,10 +1638,33 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                       })
                       const item = summary.items[0]
                       if (item === undefined || item.action === 'failed' || item.action === 'skipped') throw new Error(item?.reason ?? '归档失败')
-                      job.result = { ...(item.entryId === undefined ? {} : { entryId: item.entryId }), title: item.display, action: item.action, baseName: targetBaseName, ...(targetGroup ? { group: targetGroup } : {}) }
+                      entryId = item.entryId
+                      job.result = { ...(entryId === undefined ? {} : { entryId }), title: item.display, action: item.action, baseName: targetBaseName, ...(targetGroup ? { group: targetGroup } : {}), ...(folderId ? { folderId } : {}) }
                     } else {
-                      job.result = await managementProvider.linkSource({ path, group: targetGroup || '会话附件' })
+                      const linked = await managementProvider.linkSource({ path, group: targetGroup || '会话附件' })
+                      entryId = linked.entryId
+                      job.result = linked
                     }
+                    if (entryId) {
+                      managementProvider.v14.upsertEntryMeta(entryId, {
+                        folderId,
+                        parseStatus: 'ready',
+                        parseStage: '已完成',
+                        parseProgress: 100,
+                        parseError: '',
+                        sourceKind: 'upload',
+                        originalFilename: input.name,
+                        contentSha256: sha256,
+                      })
+                      if (input.conflictPolicy === 'replace') {
+                        managementProvider.v14.appendAuditLog({
+                          entryId,
+                          action: 'replace_file',
+                          after: { fileName: input.name, sha256 },
+                        })
+                      }
+                    }
+                    job.progress = 100
                     job.status = 'completed'
                   } catch (error) {
                     job.status = 'failed'
@@ -1627,6 +1679,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               return { jobId, status: 'queued' }
             },
             uploadJobStatus: (jobId: string) => uploadJobs.get(jobId),
+            cancelUploadJob: (jobId: string) => uploadJobs.delete(jobId),
           }),
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),

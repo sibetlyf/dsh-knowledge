@@ -15,6 +15,7 @@ function isAiKnowledgeBaseDisplayName(name: string): boolean {
 import { Icon } from './ui-icons.js'
 import { NativeWikiSidebar, NativeWikiView, type WikiGraphNodeItem } from './native-wiki-view.js'
 import { KnowledgeHomeView, type HomeConnectorItem, type HomeDocItem, type HomeNavKey } from './knowledge-home-view.js'
+import { V14TestWorkbench } from './v14-test-workbench.js'
 import { buildOfficeTemplateFile, buildTextTemplate, NEW_FILE_KINDS, type NewFileKind } from './new-file-templates.js'
 
 /**
@@ -1392,6 +1393,7 @@ export function KnowledgeNativeRepo({
   const [createError, setCreateError] = useState('')
   const [configView, setConfigView] = useState(false)
   const [wikiView, setWikiView] = useState(false)
+  const [v14Workbench, setV14Workbench] = useState(true)
   const [wikiNodes, setWikiNodes] = useState<WikiGraphNodeItem[]>([])
   const [wikiSelectedSlug, setWikiSelectedSlug] = useState<string>('')
   const [wikiReloadToken, setWikiReloadToken] = useState(0)
@@ -2460,6 +2462,29 @@ export function KnowledgeNativeRepo({
   const docWindowMode = !filesOnlyMode && !wikiView && !configView && selection !== undefined
   const effectiveSidebarCollapsed = wikiView ? false : sidebarCollapsed
   const effectiveSourceSessionId = activeDocSourceSessionId ?? selection?.sourceSessionId
+
+  if (v14Workbench && filesOnlyMode && apiBase !== undefined) {
+    return (
+      <div className="dsh-knowledge-repo" data-native-repo="true" data-files-only="true" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
+        <V14TestWorkbench
+          apiBase={apiBase}
+          onExit={() => setV14Workbench(false)}
+          onOpenWiki={() => { setV14Workbench(false); setWikiView(true); setConfigView(false); setSidebarCollapsed(false) }}
+          {...(sessionPane ? {
+            renderChatPane: doc => sessionPane({
+              apiBase,
+              file: doc ? {
+                id: doc.id,
+                name: doc.title,
+                url: `${apiBase}/docs/${encodeURIComponent(doc.id)}/${['md', 'txt', 'html'].includes(doc.format) ? 'text' : 'file'}`,
+                kind: ['md', 'txt', 'html'].includes(doc.format) ? 'text' : 'binary',
+              } : undefined,
+            }),
+          } : {})}
+        />
+      </div>
+    )
+  }
 
   return (
     <div

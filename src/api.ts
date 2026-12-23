@@ -24,6 +24,8 @@ import {
 } from './domain.js'
 import { LocalKnowledgeProvider } from './local-provider.js'
 import { normalizeFinalizationChange } from './document-lifecycle.js'
+import { handleV14Http } from './v14-http.js'
+import { isV14SupportedFileName, mediaTypeForV14File, MAX_AV_BYTES } from './v14-store.js'
 import { normalizeDocumentGroup } from './document-groups.js'
 import type { RuntimeContextLike } from './runtime.js'
 import { isNoteId, type NoteReference, type NoteListRequest } from './notes/domain.js'
@@ -96,8 +98,9 @@ export interface KnowledgeApiOptions {
   /** 零拷贝外链文件登记（仅本地 Provider 支持）。 */
   docLink?: (input: { path: string; knowledgeBaseId?: string; title?: string; fuelRole?: string }) => Promise<unknown>
   docLinkScan?: (knowledgeBaseId: string) => Promise<unknown>
-  uploadDocument?: (input: { name: string; bytes: Uint8Array; baseName?: string; group?: string }) => Promise<unknown>
+  uploadDocument?: (input: { name: string; bytes: Uint8Array; baseName?: string; group?: string; folderId?: string; conflictPolicy?: string }) => Promise<unknown>
   uploadJobStatus?: (jobId: string) => unknown
+  cancelUploadJob?: (jobId: string) => boolean
   archiveStatus?: () => unknown
   revealPath?: (input: { path: string }) => Promise<unknown>
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
@@ -334,7 +337,31 @@ async function dispatch(
     }))
   }
 
-  const actor = options.authMode === 'same-origin' ? authenticateSameOrigin(req) : authenticateBearer(provider, req)
+  const isBrowserMediaGet = isSameOriginBrowserMediaGet(method, segments)
+  const actor = options.authMode === 'same-origin'
+    ? authenticateSameOrigin(req, isBrowserMediaGet)
+    : authenticateBearer(provider, req)
+
+  // v1.4 资料库全量新增/扩展路由（文件夹树 / 标签 / 归档闭环 / 预检 / 对话沉淀 / 引用反查 / 审计日志 / OCR 更正 / 批量下载 / 清单导出）
+  const v14Handled = await handleV14Http(
+    {
+      provider,
+      ...(options.artifactsRoot ? { artifactsRoot: options.artifactsRoot } : {}),
+      ...(options.storageStats ? { artifactsTotalBytes: async () => (await options.storageStats!()).totalBytes } : {}),
+      ...(options.cancelUploadJob ? { cancelUploadJob: options.cancelUploadJob } : {}),
+    },
+    method,
+    segments,
+    url.searchParams,
+    () => readObject(req),
+  )
+  if (v14Handled !== undefined) {
+    requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
+    if (v14Handled.binary !== undefined) {
+      return sendOpaqueFile(res, v14Handled.binary.fileName, v14Handled.binary.contentType, Buffer.from(v14Handled.binary.data), true)
+    }
+    return sendJson(res, v14Handled.status, v14Handled.body)
+  }
 
   if (segments[0] === 'trinity') {
     requirePermission(actor.permissions, method === 'GET' ? 'read' : 'write')
@@ -637,20 +664,33 @@ async function dispatch(
   if (segments[0] === 'docs' && segments[2] === 'file' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
     const id = segments[1] as string
+    provider.v14?.touchAccess(id)
     const source = provider.linkedSourcePath === undefined ? undefined : await provider.linkedSourcePath(id)
-    const mediaFromName = (fileName: string): string => {
-      const extension = fileName.split('.').pop()?.toLowerCase() ?? ''
-      return extension === 'pdf' ? 'application/pdf'
-        : extension === 'png' ? 'image/png'
-          : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg'
-            : extension === 'webp' ? 'image/webp'
-              : extension === 'gif' ? 'image/gif'
-                : 'application/octet-stream'
+    const sendWithRange = (fileName: string, data: Buffer): void => {
+      const contentType = mediaTypeForV14File(fileName)
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [startStr, endStr] = rangeHeader.slice(6).split('-')
+        const total = data.byteLength
+        const start = Math.max(0, Math.min(total - 1, Number(startStr || 0) || 0))
+        const end = endStr ? Math.max(start, Math.min(total - 1, Number(endStr) || total - 1)) : total - 1
+        const chunk = data.subarray(start, end + 1)
+        res.writeHead(206, {
+          'content-type': contentType,
+          'accept-ranges': 'bytes',
+          'content-range': `bytes ${start}-${end}/${total}`,
+          'content-length': String(chunk.byteLength),
+          'cache-control': 'no-store',
+        })
+        res.end(chunk)
+        return
+      }
+      sendOpaqueFile(res, fileName, contentType, data, url.searchParams.get('download') === '1')
     }
     if (source !== undefined) {
       const name = source.split(/[\\/]/u).pop() ?? id
       const direct = await readFile(source).catch(() => undefined)
-      if (direct !== undefined) return sendOpaqueFile(res, name, mediaFromName(name), direct, false)
+      if (direct !== undefined) return sendWithRange(name, direct)
     }
     const document = await provider.getDocument(id).catch(() => undefined)
     const archived = await archivedArtifactBytes(options.artifactsRoot, id, {
@@ -661,11 +701,11 @@ async function dispatch(
       // 纯知识文档（典型是网页抓取/剪藏：只有 Markdown 正文，没有原件或归档二进制）
       // 没有可预览的原件时直接回退为正文，避免在原件预览里报 HTTP 404。
       if (document !== undefined && document.content.trim().length > 0) {
-        return sendOpaqueFile(res, `${document.title || id}.md`, 'text/markdown; charset=utf-8', Buffer.from(document.content, 'utf8'), false)
+        return sendOpaqueFile(res, `${document.title || id}.md`, 'text/markdown; charset=utf-8', Buffer.from(document.content, 'utf8'), url.searchParams.get('download') === '1')
       }
       throw httpError(404, '源文件已不存在，归档副本也无法读取')
     }
-    return sendOpaqueFile(res, archived.name, mediaFromName(archived.name), archived.bytes, false)
+    return sendWithRange(archived.name, archived.bytes)
   }
   if (segments[0] === 'docs' && segments[2] === 'office-preview' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
@@ -721,14 +761,23 @@ async function dispatch(
     if (options.uploadDocument === undefined) throw httpError(501, 'document upload is not configured')
     const name = (url.searchParams.get('name') ?? '').trim().slice(0, 240)
     if (name.length === 0) throw httpError(400, 'name is required')
-    if (!isRepositoryFile(name)) {
-      throw httpError(415, 'only markdown, PDF and Office files are accepted')
+    if (!isRepositoryFile(name) && !isV14SupportedFileName(name)) {
+      throw httpError(415, '暂不支持该格式')
     }
-    const bytes = await readBinary(req, 64 * 1024 * 1024)
+    const bytes = await readBinary(req, MAX_AV_BYTES)
     if (bytes.byteLength === 0) throw httpError(400, 'empty file')
     const baseName = url.searchParams.get('baseName')?.trim() || undefined
     const group = url.searchParams.get('group')?.trim() || undefined
-    return sendJson(res, 201, await options.uploadDocument({ name, bytes, ...(baseName ? { baseName } : {}), ...(group ? { group } : {}) }))
+    const folderId = url.searchParams.get('folderId')?.trim() || undefined
+    const conflictPolicy = url.searchParams.get('conflictPolicy')?.trim() || undefined
+    return sendJson(res, 201, await options.uploadDocument({
+      name,
+      bytes,
+      ...(baseName ? { baseName } : {}),
+      ...(group ? { group } : {}),
+      ...(folderId ? { folderId } : {}),
+      ...(conflictPolicy ? { conflictPolicy } : {}),
+    }))
   }
   if (segments[0] === 'documents' && segments[1] === 'upload' && segments.length === 3 && segments[2] !== undefined && method === 'GET') {
     requirePermission(actor.permissions, 'read')
@@ -1081,7 +1130,9 @@ async function dispatch(
       if (body.projectId !== undefined && typeof body.projectId !== 'string') throw httpError(400, 'projectId must be a string')
       const types = stringArray(body.types, 'types', 100)
       if (!types.every(isKnowledgeType)) throw httpError(400, 'search types are invalid')
-      return sendJson(res, 200, await provider.search({
+      const pinnedDocIds = new Set(stringArray(body.pinnedDocIds, 'pinnedDocIds', 20))
+      const excludeDocIds = new Set(stringArray(body.excludeDocIds, 'excludeDocIds', 100))
+      const rawHits = await provider.search({
         text: body.text,
         ...body.includePassage === true ? { includePassage: true } : {},
         ...body.projectId === undefined ? {} : { projectId: body.projectId },
@@ -1091,7 +1142,13 @@ async function dispatch(
         types,
         limit: boundedInteger(body.limit, 'limit', 10, 1, 100),
         ...(typeof body.offset === 'number' && Number.isInteger(body.offset) && body.offset > 0 ? { offset: Math.min(2000, body.offset) } : {}),
-      }))
+      })
+      const filteredHits = rawHits.filter(hit => {
+        if (excludeDocIds.has(hit.entry.id)) return false
+        if (pinnedDocIds.size > 0 && !pinnedDocIds.has(hit.entry.id)) return false
+        return true
+      })
+      return sendJson(res, 200, filteredHits)
     }
     const types = url.searchParams.getAll('type').filter(isKnowledgeType)
     const projectId = url.searchParams.get('projectId') ?? undefined
@@ -1490,11 +1547,14 @@ async function dispatch(
   }
   if (segments[0] === 'storage-stats' && segments.length === 1 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
-    if (options.storageStats !== undefined) {
-      return sendJson(res, 200, await options.storageStats())
-    }
-    const listed = await provider.listDocumentIndex({ activeKnowledgeBasesOnly: true, limit: 1 })
-    return sendJson(res, 200, { totalBytes: 0, totalDocs: listed.total })
+    const baseStats = options.storageStats !== undefined
+      ? await options.storageStats()
+      : { totalBytes: 0, totalDocs: (await provider.listDocumentIndex({ activeKnowledgeBasesOnly: true, limit: 1 })).total }
+    const quota = provider.v14?.getQuotaStats(baseStats.totalBytes)
+    return sendJson(res, 200, {
+      ...baseStats,
+      ...(quota ?? {}),
+    })
   }
   if (segments[0] === 'connectors') {
     if (options.connectors === undefined) throw httpError(501, '外部文档连接器未启用')
@@ -1963,8 +2023,17 @@ function authenticateBearer(provider: LocalKnowledgeProvider, req: IncomingMessa
   return actor
 }
 
-function authenticateSameOrigin(req: IncomingMessage): ApiTokenRecord {
-  assertKnowledgeBrowserRequest(req, 'management-web')
+function isSameOriginBrowserMediaGet(method: string, segments: readonly string[]): boolean {
+  if (method !== 'GET') return false
+  if (segments[0] === 'docs' && segments.length === 3 && (segments[2] === 'file' || segments[2] === 'office-preview')) return true
+  if (segments[0] === 'documents' && segments.length === 2 && segments[1] === 'export') return true
+  if (segments[0] === 'artifacts' && segments.length === 3 && (segments[2] === 'raw' || segments[2] === 'office-preview')) return true
+  if (segments[0] === 'notes' && segments.length === 3 && segments[2] === 'office-preview') return true
+  return false
+}
+
+function authenticateSameOrigin(req: IncomingMessage, allowSameOriginResource = false): ApiTokenRecord {
+  assertKnowledgeBrowserRequest(req, 'management-web', { allowSameOriginResource })
   return {
     id: 'same-origin-management',
     name: 'DSH management console',
@@ -1973,21 +2042,38 @@ function authenticateSameOrigin(req: IncomingMessage): ApiTokenRecord {
   }
 }
 
-export function assertKnowledgeBrowserRequest(req: IncomingMessage, client: 'management-web' | 'conversation-web'): void {
-  if (req.headers['x-dsh-knowledge-client'] !== client) {
-    throw httpError(401, 'knowledge client header is required')
-  }
+export function assertKnowledgeBrowserRequest(
+  req: IncomingMessage,
+  client: 'management-web' | 'conversation-web',
+  options: { allowSameOriginResource?: boolean } = {},
+): void {
   const fetchSite = req.headers['sec-fetch-site']
   if (fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     throw httpError(403, 'cross-site knowledge request was rejected')
   }
+  const expectedHost = firstHeader(req.headers['x-forwarded-host']) ?? req.headers.host
   const origin = req.headers.origin
   if (origin !== undefined) {
     let originHost: string
     try { originHost = new URL(origin).host } catch { throw httpError(403, 'knowledge request origin is invalid') }
-    const expectedHost = firstHeader(req.headers['x-forwarded-host']) ?? req.headers.host
     if (expectedHost === undefined || originHost.toLowerCase() !== expectedHost.toLowerCase()) {
       throw httpError(403, 'cross-origin knowledge request was rejected')
+    }
+  }
+  if (req.headers['x-dsh-knowledge-client'] !== client) {
+    // 浏览器原生 <iframe/img/audio/video/a download> 无法携带自定义 Header，仅对只读预览/导出放行同源导航请求
+    const referer = req.headers.referer
+    let sameOriginReferer = false
+    if (typeof referer === 'string' && expectedHost !== undefined) {
+      try {
+        sameOriginReferer = new URL(referer).host.toLowerCase() === expectedHost.toLowerCase()
+      } catch {
+        sameOriginReferer = false
+      }
+    }
+    const isVerifiedSameOriginNav = fetchSite === 'same-origin' || sameOriginReferer
+    if (!(options.allowSameOriginResource === true && isVerifiedSameOriginNav)) {
+      throw httpError(401, 'knowledge client header is required')
     }
   }
 }

@@ -9,6 +9,7 @@ import { locateLinkedSource } from './document-locator.js'
 import { migrateKnowledgeDatabase } from './storage/migrations.js'
 import { FileRevisionTreeStore } from './revision-tree.js'
 import { RemoteSourceStore } from './connectors.js'
+import { KnowledgeV14Store } from './v14-store.js'
 import { documentTitleQuery } from './search-query.js'
 import { buildTwoStageFtsQueries, tokenizeForFts } from './retrieval/adaptive-search.js'
 import { noteExcerptMarkdown, type NoteExcerptRequest } from './note-excerpt.js'
@@ -122,6 +123,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   readonly trinity: TrinityStore
   readonly revisionTree: FileRevisionTreeStore
   readonly remoteSources: RemoteSourceStore
+  readonly v14: KnowledgeV14Store
   readonly ledger: SessionExplorationLedger
 
   async recordRecallIncident(id: string, value: import('./recall-ranking.js').FrictionInput, signal?: AbortSignal): Promise<{ id: string }> {
@@ -162,6 +164,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     this.trinity = new TrinityStore(this.db)
     this.revisionTree = new FileRevisionTreeStore(this.db)
     this.remoteSources = new RemoteSourceStore(this.db)
+    this.v14 = new KnowledgeV14Store(this.db)
     this.ledger = new SessionExplorationLedger()
     if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_candidates'").get()) {
       this.db.exec('CREATE INDEX IF NOT EXISTS knowledge_candidates_page ON knowledge_candidates(status, created_at DESC, id DESC);')
@@ -3413,6 +3416,107 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         throw err
       }
     } catch { /* 索引重建失败不阻塞数据库打开 */ }
+  }
+
+  /** 为单条活跃文档重建 FTS5 中文预分词索引（用于取消归档或 OCR 更正后）。 */
+  async rebuildEntryFts(entryId: string): Promise<void> {
+    this.assertOpen()
+    const entry = await this.get(entryId)
+    if (entry !== undefined) this.upsertFts(entry)
+  }
+
+  /** 按状态列出条目（支持已归档视图检索与清单导出）。 */
+  listEntriesByStatus(status: 'active' | 'archived', query?: string): Array<{
+    id: string
+    knowledgeBaseId: string
+    title: string
+    group: string
+    tags: string[]
+    body: string
+    sizeBytes: number
+    sourcePath?: string
+    sourceSessionId?: string
+    sourceOrigin?: string
+    createdAt: string
+    updatedAt: string
+  }> {
+    this.assertOpen()
+    const args: string[] = [status]
+    let where = 'e.status = ?'
+    const q = query?.trim()
+    if (q) {
+      const like = `%${escapeSqlLike(q)}%`
+      where += ` AND (e.title LIKE ? ESCAPE '\\' OR e.body LIKE ? ESCAPE '\\' OR e.tags_json LIKE ? ESCAPE '\\')`
+      args.push(like, like, like)
+    }
+    const rows = this.db.prepare(`
+      SELECT
+        e.id, e.knowledge_base_id, e.title, e.document_group, e.tags_json, e.body,
+        e.source_session_id, e.source_origin, e.created_at, e.updated_at,
+        (SELECT source_path FROM knowledge_document_sources WHERE entry_id=e.id LIMIT 1) AS source_path,
+        COALESCE(
+          (SELECT source_size FROM knowledge_document_sources WHERE entry_id=e.id AND source_size > 0 LIMIT 1),
+          LENGTH(CAST(e.body AS BLOB))
+        ) AS size_bytes
+      FROM knowledge_entries e
+      WHERE ${where}
+      ORDER BY e.updated_at DESC, e.id ASC
+      LIMIT 5000
+    `).all(...args) as SqlRow[]
+    return rows.map(r => {
+      let tags: string[] = []
+      try {
+        const parsed = JSON.parse(String(r.tags_json ?? '[]')) as unknown
+        if (Array.isArray(parsed)) tags = parsed.map(String)
+      } catch {}
+      return {
+        id: String(r.id),
+        knowledgeBaseId: String(r.knowledge_base_id),
+        title: String(r.title),
+        group: String(r.document_group ?? ''),
+        tags,
+        body: String(r.body ?? ''),
+        sizeBytes: Number(r.size_bytes ?? 0),
+        ...(r.source_path == null ? {} : { sourcePath: String(r.source_path) }),
+        ...(r.source_session_id == null ? {} : { sourceSessionId: String(r.source_session_id) }),
+        ...(r.source_origin == null ? {} : { sourceOrigin: String(r.source_origin) }),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }
+    })
+  }
+
+  /** 提交 OCR 识别文字更正：更新正文、重建 FTS5 索引并记录审计日志，原图不变。 */
+  async updateOcrText(entryId: string, correctedText: string, actor = '当前账号'): Promise<KnowledgeEntry> {
+    this.assertOpen()
+    const current = await this.get(entryId)
+    if (!current) throw notFound('knowledge entry', entryId)
+    const prevBody = current.body
+    const updated = await this.update(entryId, {
+      knowledgeBaseId: current.knowledgeBaseId,
+      group: current.group ?? '',
+      title: current.title,
+      body: correctedText,
+      type: current.type,
+      tags: current.tags,
+      scope: current.scope,
+      confidence: current.confidence,
+    }, undefined, current.version)
+    this.v14.upsertEntryMeta(entryId, {
+      isOcr: true,
+      parseStatus: 'ready',
+      parseProgress: 100,
+      parseError: '',
+      charCount: correctedText.length,
+    })
+    this.v14.appendAuditLog({
+      entryId,
+      actor,
+      action: 'ocr_correct',
+      before: { charCount: prevBody.length },
+      after: { charCount: correctedText.length },
+    })
+    return updated
   }
 
   private upsertFts(entry: KnowledgeEntry): void {
