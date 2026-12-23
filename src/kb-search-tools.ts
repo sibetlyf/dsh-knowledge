@@ -341,12 +341,12 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
 
   const kbSearch: ToolDefinitionLike = {
     name: 'kb_search',
-    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图一跳扩展；返回带编号的引用（id、来源、摘要、关系、置信度）。原始资料与关系图是内部通道，不需要也不应分开调用。query 只放用户原话里的关键名词/动作词：用户说「PPT 模板」就传「PPT 模板」，不要只传「PPT」，也不要自行添加用户没提到的公司、人名、项目名等命名实体；工具会要求所有实质关键词同时命中。传 query="目录" 看总览。需要超过 10 篇时用 mode="compact"（最多 50 条/页、无摘要）并配合 offset 翻页；minConfidence 可过滤低置信度。',
+    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图扩展；返回带编号的引用（id、来源、摘要、关系、置信度）。原始资料与关系图是内部通道，不需要也不应分开调用。query 只放用户原话里的关键名词/动作词，不要加用户没提到的命名实体，也不要塞整段背景；工具会要求所有实质关键词同时命中，模板（模板文件）按元数据过滤，不会命中只在正文提到“模板”的普通文档。示例问法：查财报用 {"query":"中国移动 2026 财报 股息"}；找论文用 {"query":"论文 Agent 缓存"}；盘点用 {"query":"列出所有 PPT 模板","mode":"compact","limit":10}；阈值筛选用 {"query":"论文","mode":"compact","minConfidence":0.5}。传 query="目录" 看总览；需要分页时用 mode="compact" + offset；minConfidence 可过滤低置信度。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        query: { type: 'string', description: '用户原话中的关键名词/动作词组合（如「PPT 模板」，不要只写「PPT」，不要附加用户没提到的命名实体）；所有实质关键词会同时命中。传「目录」查看全部资料库与最近文件。' },
+        query: { type: 'string', description: '用户原话中的关键名词/动作词组合（主题 + 限定词，例如 "中国移动 2026 财报 股息"；不要写整句问题，不要附加用户没提到的人名/项目名）；所有实质关键词会同时命中。模板按元数据过滤；传 "目录" 查看全部资料库与最近文件。' },
         limit: { type: 'integer', description: '返回条数：full 模式默认 5、最大 10；compact 批量模式最大 50（仍默认 5）。若同时传了 minConfidence 但省略 limit，则按置信度阈值返回全部合格结果（full 安全上限 50、compact 100），不再按默认 5 条硬截断。' },
         offset: { type: 'integer', description: '分页偏移，默认 0；同一 query 下用 0、10、20… 取后续结果；分页/批量时建议用 compact。' },
         mode: { type: 'string', enum: ['full', 'compact'], description: 'full（默认，带摘要）或 compact（紧凑批量清单，不带摘要）。' },
@@ -467,7 +467,8 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         graphHits,
         returned: references.length,
       }
-      const relations = searchMode === 'full' && references.length > 0 ? buildRelationStructure(pages, references) : undefined
+      // compact / 分页 / 阈值模式也保留关系结构卡片（只用于展示，不增加引用）。
+      const relations = references.length > 0 ? buildRelationStructure(pages, references) : undefined
       const snapshot = {
         ...newSnapshot('kb_search', exec, query, mode, counts, references, relations),
         offset, hasMore, searchMode,

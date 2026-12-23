@@ -227,6 +227,12 @@ const BUILTIN_FILTER_TYPES: readonly BuiltinFilterTypeDef[] = [
     aliases: ['html', 'htm', '网页'],
     extensions: ['html', 'htm'],
   },
+  {
+    id: 'template',
+    label: '模板',
+    aliases: ['模板', '模板文件', 'template', 'potx', 'potm', 'pot', 'dotx', 'dotm', 'dot', 'xltx', 'xltm', 'xlt', 'otp', 'ott', 'ots'],
+    extensions: ['potx', 'potm', 'pot', 'dotx', 'dotm', 'dot', 'xltx', 'xltm', 'xlt', 'otp', 'ott', 'ots'],
+  },
 ]
 
 function compareText(a: string, b: string): number {
@@ -602,32 +608,66 @@ export function matchTypeIdsInText(
  * 读取文档元数据里的类型信号：扩展名 / tags / 分组 / 标题&slug 里的别名 /
  * citationsJson 与 sources 里引用的文件名 / mime / contentKind。
  */
+function nameLooksLikeTemplate(raw: string): boolean {
+  const value = String(raw ?? '').trim()
+  if (value.length === 0) return false
+  const base = value.split(/[\\/]/u).pop() ?? value
+  const withoutDescription = base.replace(/[（(][^（()）]*[)）]?$/u, '').trim()
+  const stem = withoutDescription.replace(/\.[a-z0-9]{1,8}$/iu, '').trim()
+  if (stem.length === 0) return false
+  const canonicalStem = stem.replace(/[\s_-]*\d+$/u, '').trim()
+  if (/^模板(?:文件|合集|手册|大全|库)?$/u.test(canonicalStem)) return true
+  if (/模板(?:文件|合集|手册|大全|库)?$/u.test(canonicalStem)) return true
+  if (/(?:^|[\s_-])template$/iu.test(canonicalStem)) return true
+  if (/(?:^|[\s_-])templates?\.(?:potx|potm|pot|dotx|dotm|dot|xltx|xltm|xlt|otp|ott|ots)$/iu.test(base)) return true
+  return false
+}
+
 export function describeDocumentTypes(
   meta: FilterDocumentMetadata,
   lexicon?: RetrievalFilterLexiconData | EffectiveFilterLexicon | null,
-): DocumentTypeProfile {
+  ): DocumentTypeProfile {
   const compiled = asCompiledLexicon(lexicon)
   const ids = new Set<string>()
+  const isWikiPage = typeof meta.slug === 'string' && meta.slug.trim().length > 0
+  const addTypeIds = (values: Iterable<string>): void => {
+    for (const typeId of values) {
+      // “模板”不是普通内容词：只按明确的模板元数据判定，不能只因标题/正文出现“模板”就命中。
+      if (typeId === 'template') continue
+      ids.add(typeId)
+    }
+  }
   const extensions = collectDocumentExtensions(meta)
   for (const ext of extensions) {
     const mapped = compiled.extensionToTypeIds.get(ext) ?? compiled.aliasToTypeIds.get(ext)
-    if (mapped !== undefined) for (const typeId of mapped) ids.add(typeId)
+    if (mapped !== undefined) addTypeIds(mapped)
   }
   const tagText = [
     ...(Array.isArray(meta.tags) ? meta.tags : []),
     typeof meta.group === 'string' ? meta.group : '',
   ].filter(value => typeof value === 'string' && value.trim().length > 0).join('\n')
-  if (tagText.length > 0) for (const typeId of matchTypeIdsInText(tagText, compiled)) ids.add(typeId)
+  if (tagText.length > 0) addTypeIds(matchTypeIdsInText(tagText, compiled))
   const nameText = [meta.title, meta.relPath, meta.slug]
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
     .join('\n')
-  if (nameText.length > 0) for (const typeId of matchTypeIdsInText(nameText, compiled)) ids.add(typeId)
+  if (nameText.length > 0) addTypeIds(matchTypeIdsInText(nameText, compiled))
   const refText = [
     typeof meta.citationsJson === 'string' ? meta.citationsJson : '',
     ...(Array.isArray(meta.sources) ? meta.sources : []),
     typeof meta.mime === 'string' ? meta.mime : '',
   ].filter(value => typeof value === 'string' && value.trim().length > 0).join('\n')
-  if (refText.length > 0) for (const typeId of matchTypeIdsInText(refText, compiled)) ids.add(typeId)
+  if (refText.length > 0) addTypeIds(matchTypeIdsInText(refText, compiled))
+  // Template is metadata-based only: template file extensions, explicit template tags/groups,
+  // or a file/source name that itself is a template name. Descriptive titles such as
+  // "演示文稿1.pptx（…经营模板）" or overview source lists must not make a page a template.
+  const hasTemplateExtension = extensions.some(ext => compiled.extensionToTypeIds.get(ext)?.includes('template') === true)
+  const tagEntries = [...(Array.isArray(meta.tags) ? meta.tags : []), typeof meta.group === 'string' ? meta.group : '']
+  const hasTemplateTag = tagEntries.some(tag => /^(?:模板|模板文件|template)$/iu.test(tag.trim()))
+  const templateSourceNames = isWikiPage
+    ? (Array.isArray(meta.sources) ? meta.sources : [])
+    : [meta.title, meta.relPath].filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+  const hasTemplateName = templateSourceNames.some(nameLooksLikeTemplate)
+  if (hasTemplateExtension || hasTemplateTag || hasTemplateName) ids.add('template')
   if (meta.contentKind === 'pdf') ids.add('pdf')
   if (meta.contentKind === 'image') ids.add('image')
   const typeIds = [...ids].sort(compareText)
@@ -667,7 +707,7 @@ export function matchTypeFilter(
       continue
     }
     if (!profile.hasTypeMetadata) {
-      lexicalTypes ??= new Set(matchTypeIdsInText(documentText, compiled))
+      lexicalTypes ??= new Set(matchTypeIdsInText(documentText, compiled).filter(typeId => typeId !== 'template'))
       if (lexicalTypes.has(typeId)) {
         matchedTypes.push(typeId)
         continue

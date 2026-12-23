@@ -13,7 +13,7 @@ function makePages(count) {
       kbId: 'kb-ppt',
       title: `PPT 模板 ${n}.pptx`,
       summary: `PPT 模板说明 ${n}`,
-      contentMd: `模板正文 ${n}，包含版式和配色说明。`,
+      contentMd: `---\nsources: [PPT 模板 ${n}.pptx]\n---\n模板正文 ${n}，包含版式和配色说明。`,
       status: 'done',
     }
   })
@@ -81,7 +81,7 @@ test('full mode stays capped at 10 while compact allows larger batches; minConfi
 
 test('source document search uses offset paging when requested depth exceeds one page', async () => {
   const calls = []
-  const entries = Array.from({ length: 150 }, (_, index) => ({ id: `doc-${index}`, knowledgeBaseId: 'kb-ppt', title: `模板文档 ${index}.pptx`, body: `模板正文 ${index}` }))
+  const entries = Array.from({ length: 150 }, (_, index) => ({ id: `doc-${index}`, knowledgeBaseId: 'kb-ppt', title: `PPT 模板 ${index}.pptx`, body: `模板正文 ${index}` }))
   const recorded = []
   const provider = {
     trinity: { recordRetrievalSnapshot: (sessionId, snapshot) => recorded.push(snapshot) },
@@ -149,7 +149,7 @@ test('Wiki confidence combines lexical relevance with page status and citation/s
     make('uncited-done', 'done', '[]'),
     make('review', 'needs_review', '[{"chunk":"c1"}]'),
   ]
-  const hits = new Map(searchWikiKeyword(pages, '模板', 10).map(hit => [hit.wikiSlug, hit.confidence]))
+  const hits = new Map(searchWikiKeyword(pages, '页面', 10).map(hit => [hit.wikiSlug, hit.confidence]))
   assert.ok(hits.get('cited-done') > hits.get('partial'))
   assert.ok(hits.get('partial') > hits.get('review'))
   assert.ok(hits.get('cited-done') > hits.get('uncited-done'))

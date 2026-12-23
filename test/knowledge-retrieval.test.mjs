@@ -253,9 +253,9 @@ test('PPT模板 / PPT 模板 only matches PPT templates, never every PPT', () =>
     slug: '雨雪汇报pptx', kbId: 'kb', title: '南方雨雪情况调研.pptx',
     summary: '一份 PPT 汇报', contentMd: '南方低温雨雪天气过程的 PPT 汇报内容。', status: 'done',
   }
-  const template = {
-    slug: '汇报ppt模板', kbId: 'kb', title: '汇报 PPT 模板',
-    summary: '可复用的 PPT 模板', contentMd: '这里是一套蓝色商务 PPT 模板，包含封面与目录。', status: 'done',
+    const template = {
+      slug: '汇报ppt模板', kbId: 'kb', title: '汇报 PPT 模板',
+      summary: '可复用的 PPT 模板', contentMd: '这里是一套蓝色商务 PPT 模板，包含封面与目录。', status: 'done', tags: ['模板'],
   }
   for (const query of ['PPT 模板', 'PPT模板']) {
     assert.deepEqual(searchWikiKeyword([pptOnly], query, 5), [], `${query}: 普通 PPT 不应命中`)
@@ -278,7 +278,7 @@ test('type filter terms gate on metadata before scoring (PPT/PDF/表格/幻灯�
   }
   const odpTemplate = {
     slug: 'moban-odp', kbId: 'kb', title: '汇报模板合集.odp', summary: '可复用的模板',
-    contentMd: '蓝色商务模板，含封面、目录与结束页。', status: 'done',
+    contentMd: '蓝色商务模板，含封面、目录与结束页。', status: 'done', tags: ['模板'],
   }
   const mdTemplate = {
     slug: 'moban-md', kbId: 'kb', title: '方案模板.md', summary: 'Markdown 模板',
@@ -286,10 +286,10 @@ test('type filter terms gate on metadata before scoring (PPT/PDF/表格/幻灯�
   }
   const untypedTemplate = {
     slug: 'moban-free', kbId: 'kb', title: '商务模板', summary: '没有扩展名的页面',
-    contentMd: '这一套模板适合直接用于 PPT 展示。', status: 'done',
+    contentMd: '---\nsources: [商务模板.pptx]\n---\n这一套模板适合直接用于 PPT 展示。', status: 'done',
   }
   const pdfTemplate = {
-    slug: 'moban-pdf', kbId: 'kb', title: '模板手册.pdf', summary: '模板手册', contentMd: '完整模板合集。', status: 'done',
+    slug: 'moban-pdf', kbId: 'kb', title: '模板手册.pdf', summary: '模板手册', contentMd: '完整模板合集。', status: 'done', tags: ['模板'],
   }
   const all = [noTemplatePpt, odpTemplate, mdTemplate, untypedTemplate, pdfTemplate]
   for (const query of ['PPT 模板', 'PPT模板', 'PowerPoint 模板', '幻灯片 模板']) {
@@ -300,10 +300,10 @@ test('type filter terms gate on metadata before scoring (PPT/PDF/表格/幻灯�
       `${query}: only PPT pages that really talk about 模板 (incl. no-extension lexical fallback)`,
     )
     const odp = hits.find(hit => hit.title === '汇报模板合集.odp')
-    assert.deepEqual(odp.matchedTerms, ['模板'])
-    assert.deepEqual(odp.matchedTypes, ['ppt'])
+    assert.equal(odp.matchedTerms, undefined)
+    assert.deepEqual(odp.matchedTypes, ['ppt', 'template'])
     const free = hits.find(hit => hit.title === '商务模板')
-    assert.deepEqual(free.matchedTypes, ['ppt'], 'untyped page matched the PPT filter through lexical fallback')
+    assert.deepEqual(free.matchedTypes, ['ppt', 'template'], 'template source metadata also gives the PPT type')
   }
   const pdfHits = searchWikiKeyword(all, 'PDF 模板', 10)
   assert.deepEqual(pdfHits.map(hit => hit.title), ['模板手册.pdf'])
@@ -324,7 +324,7 @@ test('type filter terms gate on metadata before scoring (PPT/PDF/表格/幻灯�
     const hits = searchSourceKeyword(docs, query, 10)
     assert.deepEqual(
       hits.map(hit => hit.readId).sort(),
-      ['ppt-odp', 'ppt-title', 'ppt-untyped'].sort(),
+      ['ppt-odp', 'ppt-title'].sort(),
       `${query}: source docs are filtered by PPT metadata too`,
     )
   }
@@ -426,7 +426,7 @@ test('kb_search lazily learns and persists corpus filter types, then refreshes a
   const tools = createKbSearchTools({}, provider, { lexiconPath, now: () => clock })
   const tool = tools.find(item => item.name === 'kb_search')
   const exec = { callId: 'lex-1', signal: new AbortController().signal }
-  const out = await tool.execute({ query: 'slides 模板', limit: 5 }, exec)
+  const out = await tool.execute({ query: 'slides', limit: 5 }, exec)
   assert.match(out, /课件\.key/)
   assert.match(out, /路演\.key/)
   const saved = JSON.parse(await readFile(lexiconPath, 'utf8'))
