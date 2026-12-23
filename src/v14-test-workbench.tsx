@@ -410,6 +410,48 @@ export function V14TestWorkbench(props: {
     return () => window.clearTimeout(timer)
   }, [reloadAll])
 
+  // 订阅后端全局 SSE 实时推送（GET /events）：实时同步解析进度、编辑更新、引用与 Wiki 状态
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return
+    let es: EventSource | undefined
+    let refreshTimer: number | undefined
+    const scheduleRefresh = () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined
+        void reloadAll()
+      }, 280)
+    }
+    try {
+      es = new EventSource(`${apiBase}/events`, { withCredentials: true })
+      es.addEventListener('doc.progress', evt => {
+        try {
+          const parsed = JSON.parse((evt as MessageEvent).data) as { payload?: { entryId?: string; parseStatus?: V14Doc['parseStatus']; parseProgress?: number; parseError?: string; pageCount?: number } }
+          const p = parsed.payload
+          if (p?.entryId) {
+            setDocs(cur => cur.map(item => (item.id === p.entryId ? {
+              ...item,
+              ...(p.parseStatus ? { parseStatus: p.parseStatus } : {}),
+              ...(typeof p.parseProgress === 'number' ? { parseProgress: p.parseProgress } : {}),
+              ...(typeof p.parseError === 'string' ? { parseError: p.parseError } : {}),
+              ...(typeof p.pageCount === 'number' ? { pageCount: p.pageCount } : {}),
+            } : item)))
+          }
+          if (p?.parseStatus === 'ready' || p?.parseStatus === 'failed') {
+            scheduleRefresh()
+          }
+        } catch {}
+      })
+      for (const evtName of ['doc.created', 'doc.updated', 'doc.deleted', 'doc.cited', 'folder.updated', 'tag.updated', 'wiki.updated']) {
+        es.addEventListener(evtName, () => scheduleRefresh())
+      }
+    } catch { /* SSE 不可用时静默降级为手动/操作后刷新 */ }
+    return () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      es?.close()
+    }
+  }, [apiBase, reloadAll])
+
   const openPreview = (doc: V14Doc) => {
     setActiveDoc(doc)
     setRightTab('preview')

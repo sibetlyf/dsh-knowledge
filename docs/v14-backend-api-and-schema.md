@@ -209,7 +209,8 @@
 | 方法与路径 | 功能说明 | 关键参数 / 返回 |
 |---|---|---|
 | `POST /documents/upload/preflight` | 上传前预检 | Body `{ fileName, sizeBytes, folderId?, sha256?, encrypted?, pageCount? }`<br>校验格式白名单（含音视频 `mp3/wav/m4a/aac/mp4/mov`）、拒收压缩包/加密/超限（文档 200MB / 图片 50MB / 音视频 500MB / ≤300 页 / 20GB 总配额）、SHA-256 去重与同目录同名冲突<br>返回 `{ allowed, code?, message?, duplicateEntryId?, conflictEntry?, suggestedName?, quota }` |
-| `POST /documents/upload` | 上传文件入库（二进制流 Body） | Query：`name`、`folderId?`、`baseName?`、`group?`、`conflictPolicy=replace\|keep_both\|cancel` |
+| `POST /documents/upload` | 上传文件入库（二进制流 Body，两阶段落库 + PDF/Office 自动解析） | Query：`name`、`folderId?`、`baseName?`、`group?`、`conflictPolicy=replace\|keep_both\|cancel`；立即写入占位条目（`parsing`）并通过 SSE 实时推送进度，完成后自动回填 `pageCount / charCount / isOcr / ocrQuality`，失败保留条目支持重试 |
+| `GET /events` | **全局 SSE 实时事件流**（`text/event-stream`，同源免自定义头） | 实时推送 `doc.created`、`doc.progress`（解析进度/成功/失败）、`doc.updated`（编辑/移动/标签/归档/OCR 更正）、`doc.deleted`、`doc.cited`（引用更新）、`folder.updated`、`tag.updated`、`wiki.updated`；每 25s 发送 `: ping` 心跳保活 |
 | `GET /documents/upload/:jobId` | 查询上传与解析任务进度 | 返回 `{ status, progress, result, error }` |
 | `DELETE /documents/upload/:jobId` | 取消上传任务 | 返回 `{ cancelled, jobId }` |
 | `POST /docs/:id/reparse` | 解析失败手动重试 | 返回 `{ ok, status }` |

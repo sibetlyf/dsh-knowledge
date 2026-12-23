@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import type { LocalKnowledgeProvider } from './local-provider.js'
 import { extOfFileName, mediaTypeForV14File, type V14SourceKind } from './v14-store.js'
+import type { KnowledgeEventBus } from './realtime-events.js'
 import { BASE_MY_MATERIALS } from './default-bases.js'
 import { normalizeDraft } from './domain.js'
 
@@ -80,6 +81,7 @@ export interface V14HttpDeps {
   artifactsTotalBytes?: () => Promise<number>
   cancelUploadJob?: (jobId: string) => boolean
   reparseDocument?: (entryId: string) => Promise<{ ok: boolean; status: string; message?: string }>
+  eventBus?: KnowledgeEventBus
 }
 
 /** 处理所有 v1.4 新增/扩展端点；未命中返回 undefined 交给主路由继续分发。 */
@@ -119,24 +121,34 @@ export async function handleV14Http(
         const body = await readBody()
         const name = typeof body.name === 'string' ? body.name : ''
         const parentId = typeof body.parentId === 'string' ? body.parentId : ''
-        return ok(v14.createFolder({ name, parentId }), 201)
+        const created = v14.createFolder({ name, parentId })
+        deps.eventBus?.publish('folder.updated', { action: 'create', folderId: created.id })
+        return ok(created, 201)
       }
       if (method === 'POST' && segments.length === 2 && segments[1] === 'move-docs') {
         const body = await readBody()
         const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string' && x.length > 0) : []
         const folderId = typeof body.folderId === 'string' ? body.folderId : ''
         if (ids.length === 0) return fail(400, 'ids 不能为空')
-        return ok(v14.moveEntriesToFolder(ids, folderId))
+        const result = v14.moveEntriesToFolder(ids, folderId)
+        deps.eventBus?.publish('doc.updated', { action: 'move', ids, folderId })
+        deps.eventBus?.publish('folder.updated', { action: 'move_docs', folderId })
+        return ok(result)
       }
       if (method === 'PATCH' && segments.length === 2 && segments[1]) {
         const body = await readBody()
-        return ok(v14.updateFolder(segments[1], {
+        const updated = v14.updateFolder(segments[1], {
           ...(typeof body.name === 'string' ? { name: body.name } : {}),
           ...(typeof body.parentId === 'string' ? { parentId: body.parentId } : {}),
-        }))
+        })
+        deps.eventBus?.publish('folder.updated', { action: 'update', folderId: updated.id })
+        return ok(updated)
       }
       if (method === 'DELETE' && segments.length === 2 && segments[1]) {
-        return ok(v14.deleteFolder(segments[1]))
+        const result = v14.deleteFolder(segments[1])
+        deps.eventBus?.publish('folder.updated', { action: 'delete', folderId: segments[1] })
+        deps.eventBus?.publish('doc.updated', { action: 'folder_deleted', folderId: segments[1] })
+        return ok(result)
       }
     }
 
@@ -147,14 +159,22 @@ export async function handleV14Http(
       }
       if (method === 'POST' && segments.length === 1) {
         const body = await readBody()
-        return ok(v14.createTag(typeof body.name === 'string' ? body.name : ''), 201)
+        const created = v14.createTag(typeof body.name === 'string' ? body.name : '')
+        deps.eventBus?.publish('tag.updated', { action: 'create', tagId: created.id })
+        return ok(created, 201)
       }
       if (method === 'PATCH' && segments.length === 2 && segments[1]) {
         const body = await readBody()
-        return ok(v14.renameTag(segments[1], typeof body.name === 'string' ? body.name : ''))
+        const updated = v14.renameTag(segments[1], typeof body.name === 'string' ? body.name : '')
+        deps.eventBus?.publish('tag.updated', { action: 'rename', tagId: updated.id })
+        deps.eventBus?.publish('doc.updated', { action: 'tag_renamed', tag: updated.name })
+        return ok(updated)
       }
       if (method === 'DELETE' && segments.length === 2 && segments[1]) {
-        return ok(v14.deleteTag(segments[1]))
+        const result = v14.deleteTag(segments[1])
+        deps.eventBus?.publish('tag.updated', { action: 'delete', tagId: segments[1] })
+        deps.eventBus?.publish('doc.updated', { action: 'tag_deleted', tagId: segments[1] })
+        return ok(result)
       }
     }
 
@@ -192,7 +212,10 @@ export async function handleV14Http(
         const tags = Array.isArray(body.tags) ? body.tags.filter((x): x is string => typeof x === 'string') : []
         const mode = body.mode === 'remove' || body.mode === 'set' ? body.mode : 'add'
         if (ids.length === 0) return fail(400, 'ids 不能为空')
-        return ok(v14.batchUpdateEntryTags({ entryIds: ids, mode, tags }))
+        const result = v14.batchUpdateEntryTags({ entryIds: ids, mode, tags })
+        deps.eventBus?.publish('tag.updated', { action: 'batch', ids })
+        deps.eventBus?.publish('doc.updated', { action: 'batch_tags', ids })
+        return ok(result)
       }
 
       // 批量归档 / 取消归档
@@ -200,7 +223,9 @@ export async function handleV14Http(
         const body = await readBody()
         const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string') : []
         if (ids.length === 0) return fail(400, 'ids 不能为空')
-        return ok(v14.archiveEntries(ids))
+        const result = v14.archiveEntries(ids)
+        deps.eventBus?.publish('doc.updated', { action: 'archive', ids })
+        return ok(result)
       }
       if (method === 'POST' && segments[1] === 'batch-unarchive' && segments.length === 2) {
         const body = await readBody()
@@ -208,12 +233,14 @@ export async function handleV14Http(
         if (ids.length === 0) return fail(400, 'ids 不能为空')
         const res = v14.unarchiveEntries(ids)
         for (const eid of res.restoredIds) await provider.rebuildEntryFts(eid)
+        deps.eventBus?.publish('doc.updated', { action: 'unarchive', ids: res.restoredIds })
         return ok(res)
       }
       // 单条取消归档
       if (method === 'POST' && segments.length === 3 && segments[1] && segments[2] === 'unarchive') {
         const res = v14.unarchiveEntries([segments[1]])
         for (const eid of res.restoredIds) await provider.rebuildEntryFts(eid)
+        deps.eventBus?.publish('doc.updated', { action: 'unarchive', ids: res.restoredIds })
         return ok(res)
       }
 
@@ -281,6 +308,7 @@ export async function handleV14Http(
           action: 'create_from_chat',
           after: { title: uniqueTitle, mode, sessionId, linkedArtifactIds },
         })
+        deps.eventBus?.publish('doc.created', { entryId: created.id, title: uniqueTitle, folderId: folder?.id ?? '', sourceKind: 'chat_note' })
         return ok({ deduplicated: false, entryId: created.id, title: uniqueTitle, message: '已加入资料库' }, 201)
       }
 
@@ -388,6 +416,7 @@ export async function handleV14Http(
           ...(typeof body.charEnd === 'number' ? { charEnd: body.charEnd } : {}),
           quoteSnapshot: typeof body.quoteSnapshot === 'string' ? body.quoteSnapshot : '',
         })
+        deps.eventBus?.publish('doc.cited', { entryId, citationId: rec.id, sessionId: rec.sessionId })
         return ok(rec, 201)
       }
       if (action === 'audit-logs' && method === 'GET') {
@@ -399,6 +428,7 @@ export async function handleV14Http(
         const text = typeof body.text === 'string' ? body.text : ''
         if (!text.trim()) return fail(400, '更正文字不能为空')
         const updated = await provider.updateOcrText(entryId, text)
+        deps.eventBus?.publish('doc.updated', { action: 'ocr_correct', entryId: updated.id, version: updated.version })
         return ok({ id: updated.id, version: updated.version, charCount: text.length, updatedAt: updated.updatedAt })
       }
       if (action === 'reparse' && method === 'POST') {
@@ -407,6 +437,7 @@ export async function handleV14Http(
         }
         v14.upsertEntryMeta(entryId, { parseStatus: 'ready', parseProgress: 100, parseError: '', parseStage: '已完成' })
         await provider.rebuildEntryFts(entryId)
+        deps.eventBus?.publish('doc.progress', { entryId, parseStatus: 'ready', parseProgress: 100, parseStage: '已完成' })
         return ok({ ok: true, status: 'ready' })
       }
     }

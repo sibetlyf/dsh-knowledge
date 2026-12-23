@@ -10,6 +10,11 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime.js'
 import { ArtifactArchiver } from './artifacts/archive.js'
+import { KnowledgeEventBus } from './realtime-events.js'
+import { extractPdfDocument, pagesToMarkdown } from './artifacts/pdf-pages.js'
+import { extractArtifactContent } from './artifacts/text.js'
+import { countPdfPages } from './pdf-parser.js'
+import { normalizeDraft } from './domain.js'
 import { recognizeDocument, recognizePdf } from './artifacts/ocr.js'
 import { structureOcrMarkdown } from './artifacts/ocr-structure.js'
 import { createOcrSettingsStore } from './ocr-settings.js'
@@ -926,6 +931,9 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   })
 
   // Wiki 持久化多并发编译队列（落盘防崩溃 + 默认 3 并发 + 3 次重试 + 实时同步到左侧「后台任务」面板）
+  const eventBus = new KnowledgeEventBus()
+  runtime.effect(() => () => eventBus.closeAll(), 'dsh-knowledge.event-bus')
+
   const wikiBuildQueue = managementProvider === undefined
     ? undefined
     : new WikiBuildQueue({
@@ -967,6 +975,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             saveWikiAuto()
           }
           onProgress(0.95, '已写入 Wiki 页面与索引')
+          eventBus.publish('wiki.updated', { entryId: item.entryId, title: item.title, status: res.status })
           return res
         },
       })
@@ -1340,6 +1349,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
         disposePublicApi = registerKnowledgeApi(httpRuntime, managementProvider, resolved.apiPrefix, {
           wikiLlm: httpRuntime.llm,
           ...(wikiBuildQueue === undefined ? {} : { wikiBuildQueue }),
+          eventBus,
           resolveWikiDefaultRoute,
           worklog: journalDispatch,
           worklogBrowser: journalBrowse,
@@ -1621,14 +1631,72 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               uploadJobs.set(jobId, { status: 'queued', name: input.name, progress: 10 })
               const targetBaseName = input.baseName?.trim() || BASE_MY_MATERIALS
               const targetGroup = folderObj?.path || input.group?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || undefined
+              const extLower = extname(input.name).replace(/^\./u, '').toLowerCase()
+              const initialPdfPages = extLower === 'pdf' ? countPdfPages(Buffer.from(input.bytes)) : 0
+              const initialStage = extLower === 'pdf'
+                ? '正在自动解析 PDF 页码与正文…'
+                : ['docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls'].includes(extLower)
+                  ? '正在解析 Office 文档正文…'
+                  : ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(extLower)
+                    ? '正在归档图片并准备文字识别…'
+                    : '正在解析文件内容…'
+
+              // 阶段一：立刻写入占位记录（parsing 状态）并实时推送给前端，列表秒显
+              let placeholderId: string | undefined
+              try {
+                const bases = await managementProvider.listKnowledgeBases()
+                const targetBase = bases.find(b => b.name === targetBaseName) ?? bases[0]
+                if (targetBase) {
+                  const placeholder = await managementProvider.create(normalizeDraft({
+                    knowledgeBaseId: targetBase.id,
+                    group: targetGroup || '上传文件',
+                    title: input.name,
+                    body: `# ${input.name}\n\n（正在解析文件内容，请稍候…）`,
+                    type: 'fact',
+                    tags: ['upload'],
+                    scope: { kind: 'global' },
+                    confidence: 0.9,
+                    source: { sessionId: 'manual-upload', origin: 'upload', evidence: 'verified' },
+                  }))
+                  placeholderId = placeholder.id
+                  managementProvider.v14.upsertEntryMeta(placeholderId, {
+                    folderId,
+                    parseStatus: 'parsing',
+                    parseStage: initialStage,
+                    parseProgress: 15,
+                    parseError: '',
+                    ...(initialPdfPages > 0 ? { pageCount: initialPdfPages } : {}),
+                    sourceKind: 'upload',
+                    originalFilename: input.name,
+                    contentSha256: sha256,
+                  })
+                  eventBus.publish('doc.created', {
+                    entryId: placeholderId,
+                    title: input.name,
+                    folderId,
+                    parseStatus: 'parsing',
+                    parseProgress: 15,
+                    parseStage: initialStage,
+                  })
+                }
+              } catch { /* 占位创建失败不阻断后续正式解析 */ }
+
               setImmediate(() => {
                 void (async () => {
                   const job = uploadJobs.get(jobId)
                   if (job === undefined) return
                   job.status = 'processing'
                   job.progress = 35
+                  if (placeholderId) {
+                    managementProvider.v14.upsertEntryMeta(placeholderId, { parseStatus: 'parsing', parseProgress: 35, parseStage: initialStage })
+                    eventBus.publish('doc.progress', { entryId: placeholderId, parseStatus: 'parsing', parseProgress: 35, parseStage: initialStage })
+                  }
                   try {
                     let entryId: string | undefined
+                    let parsedPageCount: number | undefined = initialPdfPages > 0 ? initialPdfPages : undefined
+                    let parsedCharCount: number | undefined
+                    let parsedIsOcr = false
+                    let parsedOcrQuality: '' | 'high' | 'medium' | 'low' = ''
                     if (artifactArchiver !== undefined) {
                       const summary = await artifactArchiver.ingest([{ path, displayName: input.name, source: 'upload' }], {
                         sessionId: 'manual-upload',
@@ -1639,11 +1707,21 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                       const item = summary.items[0]
                       if (item === undefined || item.action === 'failed' || item.action === 'skipped') throw new Error(item?.reason ?? '归档失败')
                       entryId = item.entryId
+                      if (typeof item.pageCount === 'number' && item.pageCount > 0) parsedPageCount = item.pageCount
+                      if (typeof item.charCount === 'number') parsedCharCount = item.charCount
+                      if (item.isOcr === true) {
+                        parsedIsOcr = true
+                        parsedOcrQuality = item.ocrQuality === 'high' || item.ocrQuality === 'low' || item.ocrQuality === 'medium' ? item.ocrQuality : 'medium'
+                      }
                       job.result = { ...(entryId === undefined ? {} : { entryId }), title: item.display, action: item.action, baseName: targetBaseName, ...(targetGroup ? { group: targetGroup } : {}), ...(folderId ? { folderId } : {}) }
                     } else {
                       const linked = await managementProvider.linkSource({ path, group: targetGroup || '会话附件' })
                       entryId = linked.entryId
                       job.result = linked
+                    }
+                    // 若正式归档生成了新的 entryId，清理临时占位条目避免重复
+                    if (placeholderId && entryId && placeholderId !== entryId) {
+                      try { await managementProvider.delete(placeholderId) } catch {}
                     }
                     if (entryId) {
                       managementProvider.v14.upsertEntryMeta(entryId, {
@@ -1652,34 +1730,134 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                         parseStage: '已完成',
                         parseProgress: 100,
                         parseError: '',
+                        ...(parsedPageCount !== undefined ? { pageCount: parsedPageCount } : {}),
+                        ...(parsedCharCount !== undefined ? { charCount: parsedCharCount } : {}),
+                        isOcr: parsedIsOcr,
+                        ocrQuality: parsedOcrQuality,
                         sourceKind: 'upload',
                         originalFilename: input.name,
                         contentSha256: sha256,
                       })
-                      if (input.conflictPolicy === 'replace') {
-                        managementProvider.v14.appendAuditLog({
-                          entryId,
-                          action: 'replace_file',
-                          after: { fileName: input.name, sha256 },
-                        })
-                      }
+                      managementProvider.v14.appendAuditLog({
+                        entryId,
+                        action: input.conflictPolicy === 'replace' ? 'replace_file' : 'upload',
+                        after: { fileName: input.name, folderId, pageCount: parsedPageCount ?? null, sha256 },
+                      })
+                      eventBus.publish('doc.progress', {
+                        entryId,
+                        parseStatus: 'ready',
+                        parseProgress: 100,
+                        parseStage: '已完成',
+                        ...(parsedPageCount !== undefined ? { pageCount: parsedPageCount } : {}),
+                        ...(parsedCharCount !== undefined ? { charCount: parsedCharCount } : {}),
+                        isOcr: parsedIsOcr,
+                      })
+                      eventBus.publish('doc.updated', { action: 'parsed', entryId, folderId })
                     }
                     job.progress = 100
                     job.status = 'completed'
                   } catch (error) {
+                    const errMsg = error instanceof Error ? error.message : String(error)
                     job.status = 'failed'
-                    job.error = error instanceof Error ? error.message : String(error)
+                    job.error = errMsg
+                    // 失败留档：保留占位条目并标记 failed，支持预览/下载原件及点击「重试解析」
+                    if (placeholderId) {
+                      managementProvider.v14.upsertEntryMeta(placeholderId, {
+                        folderId,
+                        parseStatus: 'failed',
+                        parseProgress: 0,
+                        parseStage: '解析失败',
+                        parseError: errMsg,
+                        sourceKind: 'upload',
+                        originalFilename: input.name,
+                        contentSha256: sha256,
+                      })
+                      eventBus.publish('doc.progress', {
+                        entryId: placeholderId,
+                        parseStatus: 'failed',
+                        parseProgress: 0,
+                        parseStage: '解析失败',
+                        parseError: errMsg,
+                      })
+                    }
                   } finally {
-                    // Keep the job readable for a while, then forget it: the map
-                    // lives in the process and must not grow without bound.
                     globalThis.setTimeout(() => uploadJobs.delete(jobId), 10 * 60_000).unref?.()
                   }
                 })()
               })
-              return { jobId, status: 'queued' }
+              return { jobId, status: 'queued', ...(placeholderId ? { entryId: placeholderId } : {}) }
             },
             uploadJobStatus: (jobId: string) => uploadJobs.get(jobId),
             cancelUploadJob: (jobId: string) => uploadJobs.delete(jobId),
+            reparseDocument: async (entryId: string) => {
+              const entry = await managementProvider.get(entryId)
+              if (!entry) throw Object.assign(new Error('资料不存在'), { status: 404 })
+              managementProvider.v14.upsertEntryMeta(entryId, { parseStatus: 'parsing', parseProgress: 25, parseStage: '正在重新解析…', parseError: '' })
+              eventBus.publish('doc.progress', { entryId, parseStatus: 'parsing', parseProgress: 25, parseStage: '正在重新解析…' })
+              try {
+                let sourcePath = await managementProvider.linkedSourcePath(entryId)
+                if (!sourcePath && artifactsRoot) {
+                  try {
+                    const idx = JSON.parse(await readFile(join(artifactsRoot, 'index.json'), 'utf8')) as {
+                      artifacts?: Record<string, { entryId?: string; blob?: string }>
+                    }
+                    const rec = Object.values(idx.artifacts ?? {}).find(a => a.entryId === entryId)
+                    if (rec?.blob) sourcePath = join(artifactsRoot, rec.blob)
+                  } catch {}
+                }
+                let nextBody = entry.body
+                let pageCount: number | undefined
+                if (sourcePath) {
+                  const bytes = await readFile(sourcePath).catch(() => undefined)
+                  if (bytes) {
+                    const ext = extname(sourcePath).replace(/^\./u, '').toLowerCase()
+                    if (ext === 'pdf') {
+                      const pdfDoc = await extractPdfDocument(bytes)
+                      if (pdfDoc) {
+                        pageCount = pdfDoc.pages.length
+                        nextBody = pagesToMarkdown(pdfDoc.pages)
+                      } else {
+                        pageCount = countPdfPages(bytes)
+                        nextBody = extractArtifactContent('pdf', bytes, resolved.artifactArchiveMaxChars).text
+                      }
+                    } else {
+                      const extracted = extractArtifactContent(ext, bytes, resolved.artifactArchiveMaxChars)
+                      if (extracted.text.trim().length > 0) nextBody = extracted.text
+                    }
+                  }
+                }
+                if (nextBody !== entry.body && nextBody.trim().length > 0) {
+                  await managementProvider.update(entryId, normalizeDraft({
+                    knowledgeBaseId: entry.knowledgeBaseId,
+                    ...(entry.group ? { group: entry.group } : {}),
+                    title: entry.title,
+                    body: nextBody,
+                    type: entry.type,
+                    tags: entry.tags,
+                    scope: entry.scope,
+                    confidence: entry.confidence,
+                  }), undefined, entry.version)
+                }
+                await managementProvider.rebuildEntryFts(entryId)
+                managementProvider.v14.upsertEntryMeta(entryId, {
+                  parseStatus: 'ready',
+                  parseProgress: 100,
+                  parseStage: '已完成',
+                  parseError: '',
+                  charCount: nextBody.length,
+                  ...(pageCount !== undefined && pageCount > 0 ? { pageCount } : {}),
+                })
+                eventBus.publish('doc.progress', { entryId, parseStatus: 'ready', parseProgress: 100, parseStage: '已完成', ...(pageCount ? { pageCount } : {}) })
+                eventBus.publish('doc.updated', { action: 'reparse', entryId })
+                return { ok: true, status: 'ready', message: '重新解析完成' }
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err)
+                managementProvider.v14.upsertEntryMeta(entryId, { parseStatus: 'failed', parseProgress: 0, parseStage: '解析失败', parseError: msg })
+                eventBus.publish('doc.progress', { entryId, parseStatus: 'failed', parseProgress: 0, parseStage: '解析失败', parseError: msg })
+                return { ok: false, status: 'failed', message: msg }
+              }
+            },
+            eventBus,
           }),
           shareRequestPolicy: () => ({ trustedPrivateOrigins: trustedShareOrigins }),
           ...(artifactsRoot === undefined ? {} : { artifactsRoot }),

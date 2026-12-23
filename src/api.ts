@@ -25,6 +25,7 @@ import {
 import { LocalKnowledgeProvider } from './local-provider.js'
 import { normalizeFinalizationChange } from './document-lifecycle.js'
 import { handleV14Http } from './v14-http.js'
+import type { KnowledgeEventBus } from './realtime-events.js'
 import { isV14SupportedFileName, mediaTypeForV14File, MAX_AV_BYTES } from './v14-store.js'
 import { normalizeDocumentGroup } from './document-groups.js'
 import type { RuntimeContextLike } from './runtime.js'
@@ -101,6 +102,8 @@ export interface KnowledgeApiOptions {
   uploadDocument?: (input: { name: string; bytes: Uint8Array; baseName?: string; group?: string; folderId?: string; conflictPolicy?: string }) => Promise<unknown>
   uploadJobStatus?: (jobId: string) => unknown
   cancelUploadJob?: (jobId: string) => boolean
+  reparseDocument?: (entryId: string) => Promise<{ ok: boolean; status: string; message?: string }>
+  eventBus?: KnowledgeEventBus
   archiveStatus?: () => unknown
   revealPath?: (input: { path: string }) => Promise<unknown>
   ocrArtifact?: (input: { artifactId: string; name: string; bytes: Buffer; entryId?: string }) => Promise<unknown>
@@ -342,6 +345,14 @@ async function dispatch(
     ? authenticateSameOrigin(req, isBrowserMediaGet)
     : authenticateBearer(provider, req)
 
+  // 全局 SSE 实时事件流：推送上传解析进度、文档编辑/归档/引用变更与 Wiki 编译状态
+  if (method === 'GET' && segments.length === 1 && segments[0] === 'events') {
+    requirePermission(actor.permissions, 'read')
+    if (options.eventBus === undefined) throw httpError(501, 'realtime events are not configured')
+    options.eventBus.subscribe(res)
+    return
+  }
+
   // v1.4 资料库全量新增/扩展路由（文件夹树 / 标签 / 归档闭环 / 预检 / 对话沉淀 / 引用反查 / 审计日志 / OCR 更正 / 批量下载 / 清单导出）
   const v14Handled = await handleV14Http(
     {
@@ -349,6 +360,8 @@ async function dispatch(
       ...(options.artifactsRoot ? { artifactsRoot: options.artifactsRoot } : {}),
       ...(options.storageStats ? { artifactsTotalBytes: async () => (await options.storageStats!()).totalBytes } : {}),
       ...(options.cancelUploadJob ? { cancelUploadJob: options.cancelUploadJob } : {}),
+      ...(options.reparseDocument ? { reparseDocument: options.reparseDocument } : {}),
+      ...(options.eventBus ? { eventBus: options.eventBus } : {}),
     },
     method,
     segments,
@@ -432,6 +445,7 @@ async function dispatch(
       const expected = url.searchParams.get('expectedSha256') ?? undefined
       const result = await replaceArtifactBytes({ root: artifactsRoot }, segments[1] as string, bytes, expected === undefined ? {} : { expectedSha256: expected })
       if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'artifact write failed')
+      options.eventBus?.publish('doc.updated', { action: 'artifact_raw', entryId: segments[1] })
       return sendJson(res, 200, result.body)
     }
     if (method === 'GET' && segments.length === 3 && segments[2] === 'raw') {
@@ -835,6 +849,9 @@ async function dispatch(
       }
       throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'document request failed')
     }
+    if (method !== 'GET') {
+      options.eventBus?.publish('doc.updated', { action: segments[2] ?? 'edit', entryId: segments[1] })
+    }
     return sendJson(res, 200, result.body)
   }
   if (segments[0] === 'wiki') {
@@ -855,6 +872,9 @@ async function dispatch(
       () => readObject(req),
     )
     if (result.status !== 200) throw httpError(result.status, typeof (result.body as { error?: string }).error === 'string' ? (result.body as { error: string }).error : 'wiki request failed')
+    if (method !== 'GET') {
+      options.eventBus?.publish('wiki.updated', { action: segments[1] ?? 'update' })
+    }
     return sendJson(res, 200, result.body)
   }
   if (segments[0] === 'retrieval-index') {
@@ -1406,11 +1426,15 @@ async function dispatch(
     if (method === 'POST' && segments[2] === 'rename' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')
       const body = await readObject(req)
-      return sendJson(res, 200, await provider.renameDocument(segments[1] as string, requiredString(body.title, 'title')))
+      const renamed = await provider.renameDocument(segments[1] as string, requiredString(body.title, 'title'))
+      options.eventBus?.publish('doc.updated', { action: 'rename', entryId: segments[1], title: body.title })
+      return sendJson(res, 200, renamed)
     }
     if (method === 'POST' && segments[2] === 'archive' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')
-      return sendJson(res, 200, await provider.archiveDocument(segments[1] as string))
+      const archived = await provider.archiveDocument(segments[1] as string)
+      options.eventBus?.publish('doc.updated', { action: 'archive', ids: [segments[1]] })
+      return sendJson(res, 200, archived)
     }
     if (method === 'POST' && segments[1] === 'batch-delete' && segments.length === 2) {
       requirePermission(actor.permissions, 'write')
@@ -1418,7 +1442,9 @@ async function dispatch(
       const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 200) : []
       if (ids.length === 0) throw httpError(400, 'ids is required')
       const cascadeWiki = body.cascadeWiki !== false
-      return sendJson(res, 200, await provider.deleteEntriesBatch({ ids, cascadeWiki }))
+      const deleted = await provider.deleteEntriesBatch({ ids, cascadeWiki })
+      options.eventBus?.publish('doc.deleted', { ids })
+      return sendJson(res, 200, deleted)
     }
     if (method === 'POST' && segments[1] === 'cleanup' && segments.length === 2 && options.documentCleanup !== undefined) {
       requirePermission(actor.permissions, 'admin')
@@ -2025,6 +2051,7 @@ function authenticateBearer(provider: LocalKnowledgeProvider, req: IncomingMessa
 
 function isSameOriginBrowserMediaGet(method: string, segments: readonly string[]): boolean {
   if (method !== 'GET') return false
+  if (segments.length === 1 && segments[0] === 'events') return true
   if (segments[0] === 'docs' && segments.length === 3 && (segments[2] === 'file' || segments[2] === 'office-preview')) return true
   if (segments[0] === 'documents' && segments.length === 2 && segments[1] === 'export') return true
   if (segments[0] === 'artifacts' && segments.length === 3 && (segments[2] === 'raw' || segments[2] === 'office-preview')) return true

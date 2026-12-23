@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteFile } from '../atomic-file.js'
 import { isRepositoryExtension } from '../repository-files.js'
+import { isV14SupportedFileName, MAX_AV_BYTES } from '../v14-store.js'
 import type { KnowledgeDraft, KnowledgeEntry, KnowledgeScope } from '../domain.js'
 import type { KnowledgeProvider } from '../provider.js'
 import type { SessionLike } from '../runtime.js'
@@ -135,6 +136,10 @@ export interface ArtifactIngestItem {
   knowledgeBaseName?: string
   group?: string
   paper?: { title: string; categories: string[] }
+  pageCount?: number
+  charCount?: number
+  isOcr?: boolean
+  ocrQuality?: string
 }
 
 export interface ArtifactIngestSummary {
@@ -474,13 +479,15 @@ export class ArtifactArchiver {
       }
     }
     const extension = normalizeExtension(absolute)
-    if (!isRepositoryExtension(extension)) return skipped('仅归档 Markdown、PDF 和 Office 文件')
+    const allowedByV14Upload = candidate.source === 'upload' && isV14SupportedFileName(`f.${extension}`)
+    if (!isRepositoryExtension(extension) && !allowedByV14Upload) return skipped('仅归档 Markdown、PDF、Office 及支持的多媒体资料')
     // Configuration may further narrow files discovered through file tools.
     if (candidate.source === 'file-tool' && this.extensions !== 'all' && !this.extensions.has(extension)) return skipped('扩展名不在归档白名单')
     if (this.patterns.some(pattern => pattern.test(display))) return skipped('命中排除规则')
     const info = await stat(absolute).catch(() => undefined)
     if (info === undefined || !info.isFile()) return skipped('不是可读文件')
-    if (info.size > this.options.maxFileBytes) return skipped('超过单文件大小上限')
+    const effectiveMaxBytes = allowedByV14Upload ? Math.max(this.options.maxFileBytes, MAX_AV_BYTES) : this.options.maxFileBytes
+    if (info.size > effectiveMaxBytes) return skipped('超过单文件大小上限')
     const bytes = await readFile(absolute)
     // An Office document is a ZIP container. A text body under an Office name
     // means the source was still being written or was replaced later; archiving
@@ -541,10 +548,12 @@ export class ArtifactArchiver {
     // pdf text with real page boundaries: reliable page indexing, and only the
     // pages without a text layer are sent to recognition.
     let missingPages: number[] | undefined
+    let extractedPageCount: number | undefined
     if (input.extension === 'pdf') {
       // PDF.js 逐页文本（真实页数 / 标题）+ 可选 poppler 保留排版；两者都不可用时保留内置扫描器结果。
       const document = await extractPdfDocument(input.bytes)
       if (document !== undefined) {
+        extractedPageCount = document.pages.length
         missingPages = pagesWithoutText(document.pages)
         const markdown = pagesToMarkdown(document.pages)
         content = {
@@ -555,7 +564,7 @@ export class ArtifactArchiver {
       }
     }
     // 带文字层的电子版 PDF 直接保留 PDF.js 提取结果，不再走 OCR；只有纯扫描版/文字极少的 PDF 或图片才送 OCR。
-    const pdfPages = input.extension === 'pdf' ? countPdfPages(input.bytes) : 0
+    const pdfPages = input.extension === 'pdf' ? (extractedPageCount ?? countPdfPages(input.bytes)) : 0
     const textLength = content.text.trim().length
     const hasRichTextLayer = input.extension === 'pdf' && textLength >= 300 && (
       missingPages === undefined || pdfPages === 0 || (pdfPages - missingPages.length) / Math.max(1, pdfPages) >= 0.6
@@ -660,7 +669,15 @@ export class ArtifactArchiver {
       })
     }
     if (recognition !== undefined) this.queueRecognition({ ...recognition, entryId: entry.id, blob })
-    return item(action, entry.id, this.itemDetails(input, baseId, draft, paper))
+    const ocrQuality = recognition !== undefined
+      ? (textLength >= 300 ? 'high' : textLength >= 60 ? 'medium' : 'low')
+      : ''
+    return item(action, entry.id, {
+      ...this.itemDetails(input, baseId, draft, paper),
+      ...(pdfPages > 0 ? { pageCount: pdfPages } : {}),
+      charCount: content.text.length,
+      ...(recognition !== undefined ? { isOcr: true, ocrQuality } : {}),
+    })
   }
 
   private itemDetails(
