@@ -4859,7 +4859,10 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
       await requestJson(apiBase, path, undefined, { method: 'POST', body: { handleId: officeHandle } })
       setUniverUrl(undefined)
       setOfficeHandle(undefined)
-      setOfficeNotice('已保存为新版本')
+      setOfficeNotice('已保存为新版本，正在重新打开编辑…')
+      // 保存后关闭旧副本是为了重新读取新版本；必须清掉“已自动打开”标记，
+      // 否则同一个文件不会再次自动打开，界面就停在了预览态。
+      autoOpenedOffice.current = undefined
       setReloadToken(value => value + 1)
     } catch (failure) {
       setUniverError(errorMessage(failure))
@@ -4871,6 +4874,7 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
     if (!enabled || apiBase === undefined || sessionId === undefined || openingOffice) return
     setOpeningOffice(true)
     setUniverError('')
+    setOfficeNotice('')
     const docId = encodeURIComponent(selection.id)
     const artifactId = encodeURIComponent(selection.artifactId ?? selection.id.replace(/^artifact:/u, ''))
     const path = selection.artifactUrl === undefined ? `docs/${docId}/univer` : `artifacts/${artifactId}/univer`

@@ -196,11 +196,20 @@ export async function handleWikiHttp(
     const input = await body()
     const id = typeof input.id === 'string' && input.id.length > 0 ? input.id : undefined
     const knowledgeBaseId = typeof input.knowledgeBaseId === 'string' && input.knowledgeBaseId.length > 0 ? input.knowledgeBaseId : undefined
-    if (id === undefined && knowledgeBaseId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
+    const rawSelected = Array.isArray(input.entryIds) ? input.entryIds : Array.isArray(input.ids) ? input.ids : []
+    const selectedIds = [...new Set(rawSelected.filter((value: unknown): value is string => typeof value === 'string' && value.trim().length > 0).map((value: string) => value.trim()))].slice(0, 200)
+    if (id === undefined && selectedIds.length === 0 && knowledgeBaseId === undefined) return bad(400, 'wiki build needs id, entryIds or knowledgeBaseId')
     if (deps.provider.buildWikiForEntry === undefined) return bad(501, 'this provider does not support wiki compilation')
 
     const entry = id === undefined ? undefined : await deps.provider.get(id)
-    const kbId = knowledgeBaseId ?? entry?.knowledgeBaseId
+    const selectedEntries = []
+    for (const entryId of selectedIds) {
+      const selected = await deps.provider.get(entryId)
+      if (selected === undefined) return bad(404, `文档 ${entryId} 不存在`)
+      if (selected.status !== 'active') return bad(400, `文档 ${entryId} 已归档，不能编译 Wiki`)
+      selectedEntries.push(selected)
+    }
+    const kbId = knowledgeBaseId ?? entry?.knowledgeBaseId ?? selectedEntries[0]?.knowledgeBaseId
     const route = await resolveBuildRoute(deps, kbId, {
       ...(typeof input.provider === 'string' ? { provider: input.provider } : {}),
       ...(typeof input.model === 'string' ? { model: input.model } : {}),
@@ -227,7 +236,7 @@ export async function handleWikiHttp(
 
     const maxPages = typeof input.maxPages === 'number' ? input.maxPages : undefined
     const budgetTokens = typeof input.budgetTokens === 'number' ? input.budgetTokens : undefined
-    const preferQueue = deps.buildQueue !== undefined && (input.async === true || (id === undefined && input.sync !== true))
+    const preferQueue = deps.buildQueue !== undefined && (input.async === true || (id === undefined && selectedIds.length === 0 && input.sync !== true))
     const mode: 'cot' | 'section' = input.mode === 'cot'
       ? 'cot'
       : input.mode === 'section'
@@ -237,25 +246,18 @@ export async function handleWikiHttp(
           : 'section'
 
     if (preferQueue && deps.buildQueue !== undefined) {
+      let targets = selectedEntries
       if (id !== undefined) {
         const target = entry ?? await deps.provider.get(id)
         if (!target) return bad(404, `文档 ${id} 不存在`)
-        const queued = deps.buildQueue.enqueue({
-          entryId: target.id,
-          kbId: target.knowledgeBaseId,
-          title: target.title,
-          provider: route.provider,
-          model: route.model,
-          mode,
-          ...(maxPages === undefined ? {} : { maxPages }),
-          ...(budgetTokens === undefined ? {} : { budgetTokens }),
-        })
-        return ok({ status: 'queued', queued: 1, tasks: [queued], provider: route.provider, model: route.model })
+        if (target.status !== 'active') return bad(400, `文档 ${id} 已归档，不能编译 Wiki`)
+        targets = [target]
+      } else if (targets.length === 0) {
+        if (kbId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
+        targets = (await deps.provider.list({ knowledgeBaseId: kbId, status: 'active', limit: 50 })).items
       }
-      if (kbId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
-      const entries = await deps.provider.list({ knowledgeBaseId: kbId, status: 'active', limit: 50 })
-      if (entries.items.length === 0) return bad(404, `知识库 ${kbId} 没有可编译的文档`)
-      const tasks = entries.items.map((item) => deps.buildQueue!.enqueue({
+      if (targets.length === 0) return bad(404, `知识库 ${kbId ?? ''} 没有可编译的文档`)
+      const tasks = targets.map((item) => deps.buildQueue!.enqueue({
         entryId: item.id,
         kbId: item.knowledgeBaseId,
         title: item.title,
@@ -269,11 +271,14 @@ export async function handleWikiHttp(
     }
 
     if (id === undefined) {
-      if (kbId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
-      const entries = await deps.provider.list({ knowledgeBaseId: kbId, status: 'active', limit: 20 })
-      if (entries.items.length === 0) return bad(404, `知识库 ${kbId} 没有可编译的文档`)
+      let targets = selectedEntries
+      if (targets.length === 0) {
+        if (kbId === undefined) return bad(400, 'wiki build needs id or knowledgeBaseId')
+        targets = (await deps.provider.list({ knowledgeBaseId: kbId, status: 'active', limit: 20 })).items
+      }
+      if (targets.length === 0) return bad(404, `知识库 ${kbId ?? ''} 没有可编译的文档`)
       const runs = []
-      for (const item of entries.items) {
+      for (const item of targets) {
         const result = await deps.provider.buildWikiForEntry(item.id, { callModel, mode, ...(maxPages === undefined ? {} : { maxPages }), ...(budgetTokens === undefined ? {} : { budgetTokens }) }, signal)
         runs.push({ id: item.id, title: item.title, ...result })
       }

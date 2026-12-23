@@ -109,3 +109,26 @@ test('知识库 writeback 路由可作为默认构建模型', async (t) => {
   assert.equal(built.body.provider, 'kb-provider')
   assert.equal(built.body.model, 'kb-model')
 })
+
+test('POST wiki/build supports selecting explicit entryIds including top-level documents', async (t) => {
+  const f = await fixture(t)
+  const second = await f.provider.create({
+    knowledgeBaseId: f.kbId, group: '上传文件', title: '根目录说明', body: '## 概述\n这是根目录文档。',
+    type: 'procedure', tags: [], scope: { kind: 'global' }, confidence: 0.9,
+  })
+  const unselected = await f.provider.create({
+    knowledgeBaseId: f.kbId, group: '上传文件', title: '不编译文档', body: '## 概述\n不应被编译。',
+    type: 'procedure', tags: [], scope: { kind: 'global' }, confidence: 0.9,
+  })
+  const deps = { provider: f.provider, llm: fakeLlm(wikiReply('')) }
+  const built = await handleWikiHttp(
+    deps, 'POST', ['wiki', 'build'], new URLSearchParams(),
+    async () => ({ knowledgeBaseId: f.kbId, entryIds: [f.entry.id, second.id], provider: 'deepseek', model: 'chat' }),
+  )
+  assert.equal(built.status, 200)
+  assert.equal(built.body.status, 'batch')
+  assert.deepEqual(built.body.runs.map(run => run.id).sort(), [f.entry.id, second.id].sort())
+  assert.equal(built.body.runs.some(run => run.id === unselected.id), false, 'unselected document must not be built')
+  const listed = await handleWikiHttp(deps, 'GET', ['wiki', 'pages'], new URLSearchParams({ knowledgeBaseId: f.kbId }), async () => ({}))
+  assert.ok(listed.body.pages.length >= 1)
+})

@@ -544,6 +544,12 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
   const [graphViewMode, setGraphViewMode] = useState<'auto' | 'community' | 'nodes'>('auto')
   const [activeCommunityId, setActiveCommunityId] = useState<number | null>(null)
   const [buildMode, setBuildMode] = useState<'cot' | 'section'>('cot')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerDocs, setPickerDocs] = useState<Array<{ id: string; title: string; group: string }>>([])
+  const [pickerLoading, setPickerLoading] = useState(false)
+  const [pickerError, setPickerError] = useState('')
+  const [pickerSearch, setPickerSearch] = useState('')
+  const [pickerSelected, setPickerSelected] = useState<Set<string>>(new Set())
   const [colorBy, setColorBy] = useState<'community' | 'type'>('community')
   const [hoveredSlug, setHoveredSlug] = useState<string | null>(null)
   const [highlightSlugs, setHighlightSlugs] = useState<Set<string>>(new Set())
@@ -656,6 +662,47 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
       setNotice(`编译触发失败：${error instanceof Error ? error.message : String(error)}`)
     }
   }, [buildBaseId, buildMode, loadAll, props.apiBase, props.bases])
+
+  const openBuildPicker = useCallback(async () => {
+    const targetKb = buildBaseId || props.bases[0]?.id
+    if (!targetKb) { setNotice('请先选择一个知识库'); return }
+    setPickerOpen(true)
+    setPickerLoading(true)
+    setPickerError('')
+    setPickerSearch('')
+    setPickerSelected(new Set())
+    try {
+      const data = await wikiFetchJson<{ items?: Array<Record<string, unknown>> }>(props.apiBase, `documents?index=1&knowledgeBaseId=${encodeURIComponent(targetKb)}&limit=2000`)
+      const items = Array.isArray(data.items) ? data.items : []
+      setPickerDocs(items.map(item => ({
+        id: typeof item.id === 'string' ? item.id : '',
+        title: typeof item.title === 'string' && item.title.trim() ? item.title : (typeof item.id === 'string' ? item.id : '未命名文档'),
+        group: typeof item.group === 'string' ? item.group : '',
+      })).filter(item => item.id.length > 0))
+    } catch (error) {
+      setPickerDocs([])
+      setPickerError(`读取文件列表失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setPickerLoading(false)
+    }
+  }, [buildBaseId, props.apiBase, props.bases])
+
+  const triggerSelectedBuild = useCallback(async () => {
+    if (pickerSelected.size === 0) return
+    setNotice('正在将选中文件送入 Wiki 编译队列…')
+    try {
+      const res = await wikiFetchJson<{ status?: string; queued?: number; pages?: number }>(props.apiBase, 'wiki/build', {
+        method: 'POST',
+        body: { knowledgeBaseId: buildBaseId || undefined, entryIds: [...pickerSelected], mode: buildMode, async: true },
+      })
+      setNotice(res.status === 'queued' ? `已入队 ${res.queued ?? 0} 条文档（${buildMode === 'cot' ? 'CoT 多层抽取' : '极速分节'}），正在后台并发编译` : `编译完成（${res.pages ?? 0} 页）`)
+      setPickerOpen(false)
+      setTab('queue')
+      await loadAll()
+    } catch (error) {
+      setPickerError(`编译触发失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }, [buildBaseId, buildMode, loadAll, pickerSelected, props.apiBase])
 
   const updateFeatureRoute = useCallback(async (feature: string, raw: string) => {
     setSavingRoute(true)
@@ -854,7 +901,8 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
             <option value="cot">CoT 多层抽取</option>
             <option value="section">极速分节编译</option>
           </select>
-          <button type="button" onClick={() => { void triggerBuild() }} style={{ height: 28, padding: '0 10px', borderRadius: 6, border: 0, background: '#4f46e5', color: '#fff', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>+ 编译 Wiki 入队</button>
+          <button type="button" onClick={() => { void openBuildPicker() }} title="选择部分文件（含根目录/一级目录下的文件）手动编译 Wiki" style={{ height: 28, padding: '0 10px', borderRadius: 6, border: '1px solid #4f46e5', background: 'transparent', color: '#4f46e5', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>选择文件…</button>
+          <button type="button" onClick={() => { void triggerBuild() }} style={{ height: 28, padding: '0 10px', borderRadius: 6, border: 0, background: '#4f46e5', color: '#fff', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>整库编译 Wiki</button>
           <button type="button" onClick={() => { void loadAll() }} style={{ height: 28, padding: '0 8px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>刷新</button>
         </div>
       </header>
@@ -1575,6 +1623,66 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
           )}
         </main>
       </div>
+      {pickerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="选择要编译 Wiki 的文件"
+          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
+          onMouseDown={event => { if (event.target === event.currentTarget) setPickerOpen(false) }}
+        >
+          <div style={{ width: 'min(620px, 94vw)', maxHeight: '80vh', display: 'flex', flexDirection: 'column', background: 'var(--bg, #fff)', color: 'inherit', borderRadius: 12, border: '1px solid var(--border, #e2e8f0)', boxShadow: '0 20px 60px rgba(15,23,42,0.25)', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', borderBottom: '1px solid var(--border, #e2e8f0)' }}>
+              <strong style={{ fontSize: 14, flex: 1 }}>选择文件编译 Wiki</strong>
+              <button type="button" onClick={() => setPickerOpen(false)} aria-label="关闭" style={{ border: 0, background: 'transparent', fontSize: 18, cursor: 'pointer', lineHeight: 1 }}>✕</button>
+            </div>
+            <div style={{ padding: '10px 14px', display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="search"
+                value={pickerSearch}
+                autoFocus
+                placeholder="搜索文件名或目录…"
+                onChange={event => setPickerSearch(event.target.value)}
+                style={{ flex: 1, height: 30, borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', padding: '0 8px', fontSize: 12.5 }}
+              />
+              <button type="button" onClick={() => { void openBuildPicker() }} disabled={pickerLoading} style={{ height: 30, padding: '0 9px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>刷新</button>
+            </div>
+            <div style={{ flex: 1, minHeight: 120, overflowY: 'auto', padding: '0 14px 8px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {pickerLoading && <p style={{ fontSize: 12, opacity: 0.7 }}>正在读取文件…</p>}
+              {pickerError && <p role="alert" style={{ fontSize: 12, color: '#dc2626', margin: 0 }}>{pickerError}</p>}
+              {!pickerLoading && !pickerError && pickerDocs
+                .filter(doc => {
+                  const keyword = pickerSearch.trim().toLowerCase()
+                  return keyword.length === 0 || doc.title.toLowerCase().includes(keyword) || doc.group.toLowerCase().includes(keyword)
+                })
+                .map(doc => (
+                  <label key={doc.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', background: pickerSelected.has(doc.id) ? 'rgba(79,70,229,0.08)' : 'transparent' }}>
+                    <input
+                      type="checkbox"
+                      checked={pickerSelected.has(doc.id)}
+                      onChange={event => setPickerSelected(prev => {
+                        const next = new Set(prev)
+                        if (event.target.checked) next.add(doc.id)
+                        else next.delete(doc.id)
+                        return next
+                      })}
+                    />
+                    <span style={{ flex: 1, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{doc.title}</span>
+                    <span style={{ fontSize: 11, opacity: 0.6, flexShrink: 0 }}>{doc.group || '根目录'}</span>
+                  </label>
+                ))}
+              {!pickerLoading && !pickerError && pickerDocs.length === 0 && <p style={{ fontSize: 12, opacity: 0.7 }}>当前知识库没有可编译的文件。</p>}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 14px', borderTop: '1px solid var(--border, #e2e8f0)' }}>
+              <span style={{ fontSize: 12, opacity: 0.7 }}>已选 {pickerSelected.size} 个文件（包括根目录和各级文件夹）</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" onClick={() => setPickerOpen(false)} style={{ height: 28, padding: '0 10px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'transparent', fontSize: 12, cursor: 'pointer' }}>取消</button>
+                <button type="button" disabled={pickerSelected.size === 0 || pickerLoading} onClick={() => { void triggerSelectedBuild() }} style={{ height: 28, padding: '0 12px', borderRadius: 6, border: 0, background: '#4f46e5', color: '#fff', fontSize: 12, fontWeight: 600, cursor: pickerSelected.size === 0 ? 'default' : 'pointer', opacity: pickerSelected.size === 0 ? 0.45 : 1 }}>编译选中文件</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
