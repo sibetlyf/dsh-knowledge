@@ -2470,6 +2470,21 @@ export function KnowledgeNativeRepo({
           apiBase={apiBase}
           onExit={() => setV14Workbench(false)}
           onOpenWiki={() => { setV14Workbench(false); setWikiView(true); setConfigView(false); setSidebarCollapsed(false) }}
+          onOpenEditor={doc => {
+            const matched = homeDocs.find(item => item.id === doc.id)
+            if (matched) {
+              openDocumentTab(toSelection(matched))
+              return
+            }
+            const fallbackBase = bases.find(b => b.name === '我的资料' || b.name === '我的上传') ?? bases[0]
+            openDocumentTab({
+              id: doc.id,
+              title: doc.title,
+              relPath: doc.originalFilename || `${doc.title}.${doc.format || 'md'}`,
+              knowledgeBaseId: fallbackBase?.id ?? 'default',
+              ...(doc.originalFilename ? { sourcePath: doc.originalFilename } : {}),
+            })
+          }}
           {...(sessionPane ? {
             renderChatPane: doc => sessionPane({
               apiBase,

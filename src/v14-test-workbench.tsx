@@ -270,6 +270,7 @@ export function V14TestWorkbench(props: {
   apiBase: string
   onExit: () => void
   onOpenWiki: () => void
+  onOpenEditor?: ((doc: V14Doc) => void) | undefined
   renderChatPane?: ((doc: V14Doc | undefined) => ReactNode) | undefined
 }): ReactElement {
   const { apiBase } = props
@@ -301,6 +302,10 @@ export function V14TestWorkbench(props: {
   const [activeDoc, setActiveDoc] = useState<V14Doc>()
   const [previewMode, setPreviewMode] = useState<'native' | 'text'>('native')
   const [previewText, setPreviewText] = useState('')
+  const [docVersion, setDocVersion] = useState<number>(1)
+  const [editingDoc, setEditingDoc] = useState(false)
+  const [editDraft, setEditDraft] = useState('')
+  const [savingDoc, setSavingDoc] = useState(false)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string>()
   const [previewHtmlDoc, setPreviewHtmlDoc] = useState<string>()
@@ -411,9 +416,56 @@ export function V14TestWorkbench(props: {
     setRightOpen(true)
     setPreviewMode('native')
     setMdSourceMode(false)
+    setEditingDoc(false)
     setDocSearch('')
     setZoom(100)
     setEditingOcr(false)
+  }
+
+  const startEditDoc = (doc: V14Doc) => {
+    const ext = doc.format.toLowerCase()
+    if (isOfficeFormat(ext)) {
+      if (props.onOpenEditor) {
+        props.onOpenEditor(doc)
+      } else {
+        notify('当前环境未挂载 Office 编辑器')
+      }
+      return
+    }
+    if (['mp3', 'wav', 'm4a', 'aac', 'mp4', 'mov', 'pdf'].includes(ext)) {
+      openPreview(doc)
+      notify('该格式仅支持预览与下载')
+      return
+    }
+    setActiveDoc(doc)
+    setRightTab('preview')
+    setRightOpen(true)
+    setPreviewMode('text')
+    setEditingOcr(false)
+    setEditingDoc(true)
+  }
+
+  const saveEditedDoc = async () => {
+    if (!activeDoc || savingDoc) return
+    setSavingDoc(true)
+    try {
+      const res = await apiJson<{ version: number; body: string }>(apiBase, `docs/${encodeURIComponent(activeDoc.id)}/text`, {
+        method: 'PUT',
+        body: JSON.stringify({ body: editDraft, expectedVersion: docVersion, summary: '在线编辑保存' }),
+      })
+      setPreviewText(res.body)
+      setDocVersion(res.version)
+      setEditingDoc(false)
+      notify(`已保存「${activeDoc.title}」（v${res.version}）`)
+      if (activeDoc.format.toLowerCase() === 'html' || activeDoc.format.toLowerCase() === 'htm') {
+        setPreviewHtmlDoc(res.body)
+      }
+      await reloadAll()
+    } catch (err) {
+      notify(`保存失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setSavingDoc(false)
+    }
   }
 
   const closeRightPanel = () => {
@@ -427,13 +479,16 @@ export function V14TestWorkbench(props: {
     setPreviewText('')
     setPreviewLoading(true)
     void Promise.all([
-      apiJson<{ body?: string }>(apiBase, `docs/${encodeURIComponent(activeDoc.id)}/text`).catch(() => ({ body: '' })),
+      apiJson<{ body?: string; version?: number }>(apiBase, `docs/${encodeURIComponent(activeDoc.id)}/text`).catch(() => ({ body: '', version: 1 })),
       apiJson<{ items: Array<{ id: string; sessionId: string; quoteSnapshot: string; status: string; createdAt: string }> }>(apiBase, `docs/${encodeURIComponent(activeDoc.id)}/citations`).catch(() => ({ items: [] })),
       apiJson<{ items: Array<{ id: string; action: string; actor: string; createdAt: string }> }>(apiBase, `docs/${encodeURIComponent(activeDoc.id)}/audit-logs`).catch(() => ({ items: [] })),
     ]).then(([t, c, a]) => {
       if (cancelled) return
-      setPreviewText(t.body ?? '')
-      setOcrDraft(t.body ?? '')
+      const body = t.body ?? ''
+      setPreviewText(body)
+      setEditDraft(body)
+      setOcrDraft(body)
+      setDocVersion(typeof t.version === 'number' ? t.version : 1)
       setCitations(c.items)
       setAuditLogs(a.items)
       setPreviewLoading(false)
@@ -1110,6 +1165,9 @@ export function V14TestWorkbench(props: {
                           <td style={{ textAlign: 'right' }} onClick={e => e.stopPropagation()}>
                             <div className="dsh-v14-row-actions">
                               <button type="button" className="dsh-v14-icon-btn" onClick={() => openPreview(d)}>预览</button>
+                              {(isOfficeFormat(d.format) || ['md', 'txt', 'html', 'htm'].includes(d.format.toLowerCase())) && (
+                                <button type="button" className="dsh-v14-icon-btn" onClick={() => startEditDoc(d)}>编辑</button>
+                              )}
                               <button type="button" className="dsh-v14-icon-btn" onClick={() => { void renameDocPrompt(d) }}>重命名</button>
                               <button type="button" className="dsh-v14-icon-btn" onClick={() => setMoveModal({ ids: [d.id], label: `《${d.title}》`, targetFolderId: d.folderId })}>移动</button>
                               <a className="dsh-v14-icon-btn" href={`${apiBase}/docs/${encodeURIComponent(d.id)}/file?download=1`} target="_blank" rel="noreferrer">下载</a>
@@ -1140,6 +1198,33 @@ export function V14TestWorkbench(props: {
               </div>
               {activeDoc && rightTab === 'preview' && (
                 <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  {isOffice && props.onOpenEditor && (
+                    <button type="button" className="dsh-v14-btn is-sm is-primary" onClick={() => props.onOpenEditor?.(activeDoc)}>✎ Univer 编辑</button>
+                  )}
+                  {!isOffice && !isPdf && !isAudio && !isVideo && !isImage && (
+                    <>
+                      <button
+                        type="button"
+                        className={`dsh-v14-btn is-sm${editingDoc ? ' is-primary' : ''}`}
+                        onClick={() => {
+                          if (editingDoc) {
+                            setEditingDoc(false)
+                          } else {
+                            setEditDraft(previewText)
+                            setPreviewMode('text')
+                            setEditingDoc(true)
+                          }
+                        }}
+                      >
+                        {editingDoc ? '退出编辑' : '✎ 编辑'}
+                      </button>
+                      {props.onOpenEditor && (
+                        <button type="button" className="dsh-v14-btn is-sm" onClick={() => props.onOpenEditor?.(activeDoc)} title="打开 BlockNote 富文本编辑器与修改树">
+                          完整编辑器
+                        </button>
+                      )}
+                    </>
+                  )}
                   <a className="dsh-v14-btn is-sm" href={`${apiBase}/docs/${encodeURIComponent(activeDoc.id)}/file?download=1`} target="_blank" rel="noreferrer">下载</a>
                   <button type="button" className="dsh-v14-btn is-sm" onClick={() => { void renameDocPrompt(activeDoc) }}>重命名</button>
                   <button type="button" className="dsh-v14-btn is-sm" onClick={() => setMoveModal({ ids: [activeDoc.id], label: `《${activeDoc.title}》`, targetFolderId: activeDoc.folderId })}>移动</button>
@@ -1339,7 +1424,31 @@ export function V14TestWorkbench(props: {
                           </button>
                         </div>
                       </div>
-                      {editingOcr ? (
+                      {editingDoc ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                          <textarea
+                            rows={18}
+                            value={editDraft}
+                            onChange={e => setEditDraft(e.target.value)}
+                            onKeyDown={e => {
+                              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                                e.preventDefault()
+                                void saveEditedDoc()
+                              }
+                            }}
+                            style={{ width: '100%', padding: 12, borderRadius: 8, border: '1px solid var(--knowledge-border, #cbd5e1)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 13, lineHeight: 1.65, background: 'var(--knowledge-surface-1, #fff)', color: 'inherit', resize: 'vertical' }}
+                          />
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span style={{ fontSize: 11.5, color: '#94a3b8' }}>按 Ctrl+S 快捷保存（当前版本 v{docVersion}，保存后自动记录到修改树）</span>
+                            <div style={{ display: 'flex', gap: 8 }}>
+                              <button type="button" className="dsh-v14-btn is-sm" disabled={savingDoc} onClick={() => setEditingDoc(false)}>取消</button>
+                              <button type="button" className="dsh-v14-btn is-sm is-primary" disabled={savingDoc} onClick={() => { void saveEditedDoc() }}>
+                                {savingDoc ? '保存中…' : '保存修改'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : editingOcr ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                           <textarea
                             rows={10}
@@ -1431,6 +1540,14 @@ export function V14TestWorkbench(props: {
           {ctxMenu.kind === 'doc' && (
             <>
               <button type="button" className="dsh-v14-ctx-item" onClick={() => { const d = ctxMenu.doc; setCtxMenu(undefined); openPreview(d) }}>📄 预览资料</button>
+              {(isOfficeFormat(ctxMenu.doc.format) || ['md', 'txt', 'html', 'htm'].includes(ctxMenu.doc.format.toLowerCase())) && (
+                <button type="button" className="dsh-v14-ctx-item" onClick={() => { const d = ctxMenu.doc; setCtxMenu(undefined); startEditDoc(d) }}>
+                  {isOfficeFormat(ctxMenu.doc.format) ? '✎ Univer 在线编辑' : '✎ 在线编辑'}
+                </button>
+              )}
+              {props.onOpenEditor && !isOfficeFormat(ctxMenu.doc.format) && ['md', 'txt', 'html', 'htm'].includes(ctxMenu.doc.format.toLowerCase()) && (
+                <button type="button" className="dsh-v14-ctx-item" onClick={() => { const d = ctxMenu.doc; setCtxMenu(undefined); props.onOpenEditor?.(d) }}>📝 在完整编辑器打开（BlockNote / 修改树）</button>
+              )}
               <button type="button" className="dsh-v14-ctx-item" onClick={() => { const d = ctxMenu.doc; setCtxMenu(undefined); setActiveDoc(d); setRightTab('chat'); setRightOpen(true); setPreviewFullscreen(false) }}>💬 围绕此资料对话</button>
               <div className="dsh-v14-ctx-sep" />
               <button type="button" className="dsh-v14-ctx-item" onClick={async () => {
