@@ -196,7 +196,8 @@
 ### 3.4 资料列表、筛选、排序与归档闭环
 | 方法与路径 | 功能说明 | 关键参数 / 返回 |
 |---|---|---|
-| `GET /documents/v14` | v1.4 主列表（组合筛选 + 排序 + 分页） | Query：`archived=0\|1`、`folderId`（`uncategorized` 查未分类）、`query`、`source`（`upload\|generated\|web_clip\|chat_note`）、`format`、`tag`、`parseStatus`（`uploading\|parsing\|ready\|failed`）、`updatedAfter`、`updatedBefore`、`sortBy`（`updatedAt\|title\|sizeBytes\|createdAt`）、`sortOrder`（`asc\|desc`）、`page`、`pageSize`<br>返回 `{ items: V14Doc[], total, page, pageSize }`（含 `citationCount`、`suggestArchive`、`parseStatus/Progress/Error`、`isOcr/ocrQuality`、`updatedBy`） |
+| `GET /documents/v14` | v1.4 主列表（组合筛选 + 排序 + 分页） | Query：`archived=0\|1`、`folderId`（`uncategorized` 查未分类）、`query`、`source`（`upload\|generated\|web_clip\|chat_note`）、`format`、`tag`、`parseStatus`（`uploading\|parsing\|ready\|failed`）、`updatedAfter`、`updatedBefore`、`sortBy`（`updatedAt\|title\|sizeBytes\|createdAt`）、`sortOrder`（`asc\|desc`）、`page`、`pageSize`<br>返回 `{ items: V14Doc[], total, page, pageSize }`（含 `filePath` 本地物理路径、`folderPath` 目录路径、`citationCount`、`suggestArchive`、`parseStatus/Progress/Error`、`isOcr/ocrQuality`、`updatedBy`） |
+| `POST /documents/:id/reveal` | 在本机资源管理器定位文件 | 自动打开原件或归档副本所在目录并选中文件 |
 | `GET /documents/:id` | 获取单条资料元数据 | 返回文档详情（含归档原件大小与真实格式补全） |
 | `POST /documents/:id/rename` | 重命名资料 | Body `{ title }` |
 | `POST /documents/:id/archive` | 归档单条资料 | 移出默认列表与默认搜索索引，仍计容量 |

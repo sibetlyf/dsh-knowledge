@@ -46,6 +46,7 @@ interface V14Doc {
   citationCount: number
   suggestArchive: boolean
   archived: boolean
+  filePath?: string
   updatedAt: string
   updatedBy: string
 }
@@ -405,12 +406,15 @@ export function V14TestWorkbench(props: {
     }
   }, [activeFolderId, apiBase, formatFilter, isArchivedView, query, sortBy, sortOrder, sourceFilter, statusFilter, tagFilter])
 
+  const reloadAllRef = useRef(reloadAll)
+  reloadAllRef.current = reloadAll
+
   useEffect(() => {
     const timer = window.setTimeout(() => { void reloadAll() }, 160)
     return () => window.clearTimeout(timer)
   }, [reloadAll])
 
-  // 订阅后端全局 SSE 实时推送（GET /events）：实时同步解析进度、编辑更新、引用与 Wiki 状态
+  // 订阅后端全局 SSE 实时推送（GET /events）：保持单一长连接，实时同步解析进度、编辑更新、引用与 Wiki 状态
   useEffect(() => {
     if (typeof EventSource === 'undefined') return
     let es: EventSource | undefined
@@ -419,8 +423,8 @@ export function V14TestWorkbench(props: {
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined
-        void reloadAll()
-      }, 280)
+        void reloadAllRef.current()
+      }, 220)
     }
     try {
       es = new EventSource(`${apiBase}/events`, { withCredentials: true })
@@ -445,12 +449,12 @@ export function V14TestWorkbench(props: {
       for (const evtName of ['doc.created', 'doc.updated', 'doc.deleted', 'doc.cited', 'folder.updated', 'tag.updated', 'wiki.updated']) {
         es.addEventListener(evtName, () => scheduleRefresh())
       }
-    } catch { /* SSE 不可用时静默降级为手动/操作后刷新 */ }
+    } catch { /* SSE 不可用时由上传轮询兜底 */ }
     return () => {
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       es?.close()
     }
-  }, [apiBase, reloadAll])
+  }, [apiBase])
 
   const openPreview = (doc: V14Doc) => {
     setActiveDoc(doc)
@@ -635,14 +639,30 @@ export function V14TestWorkbench(props: {
           headers: { ...CLIENT_HEADERS, 'content-type': 'application/octet-stream' },
           body: await file.arrayBuffer(),
         })
-        const payload = await res.json().catch(() => ({})) as { error?: string; message?: string }
+        const payload = await res.json().catch(() => ({})) as { error?: string; message?: string; jobId?: string }
         if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`)
-        notify(payload.message || `已上传「${file.name}」`)
+        notify(payload.message || `已上传「${file.name}」，正在自动解析…`)
+        // 立刻刷新一次让占位/解析中条目秒显，同时轮询 jobId 直到解析完成（与 SSE 双保险）
+        void reloadAllRef.current()
+        if (payload.jobId) {
+          const jid = payload.jobId
+          void (async () => {
+            for (let attempt = 0; attempt < 40; attempt++) {
+              await new Promise(r => window.setTimeout(r, 650))
+              const st = await apiJson<{ status?: string; error?: string }>(apiBase, `documents/upload/${encodeURIComponent(jid)}`).catch(() => undefined)
+              if (!st || st.status === 'completed' || st.status === 'failed') {
+                void reloadAllRef.current()
+                if (st?.status === 'failed' && st.error) notify(`「${file.name}」解析失败：${st.error}`)
+                break
+              }
+            }
+          })()
+        }
       } catch (err) {
         notify(`上传失败：${err instanceof Error ? err.message : String(err)}`)
       }
     }
-    window.setTimeout(() => { void reloadAll() }, 600)
+    void reloadAllRef.current()
   }
 
   const createFolderPrompt = async (parentId = '') => {
@@ -1531,11 +1551,26 @@ export function V14TestWorkbench(props: {
                     <summary>资料详细信息</summary>
                     <div className="dsh-v14-meta-grid" style={{ marginTop: 10 }}>
                       <span>原文件名：{activeDoc.originalFilename || activeDoc.title}</span>
+                      <span>目录位置：{activeDoc.folderPath || '未分类'}</span>
                       <span>更新时间：{activeDoc.updatedAt.slice(0, 16).replace('T', ' ')}</span>
                       <span>更新人：{activeDoc.updatedBy}</span>
                       <span>字数 / 页数：{activeDoc.pageCount ? `${activeDoc.pageCount} 页` : activeDoc.charCount ? `${activeDoc.charCount} 字` : '—'}</span>
                       <span>标签：{activeDoc.tags.length > 0 ? activeDoc.tags.map(t => `#${t}`).join(' ') : '无'}</span>
                       <span>状态：{activeDoc.parseStatus === 'ready' ? '可用' : activeDoc.parseStatus}{activeDoc.parseError ? `（${activeDoc.parseError}）` : ''}</span>
+                    </div>
+                    <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--knowledge-border, #eef0f3)', fontSize: 12, color: 'var(--knowledge-text-secondary, #475569)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 600, flexShrink: 0 }}>文件位置：</span>
+                      <code style={{ flex: '1 1 200px', wordBreak: 'break-all', fontSize: 11.5, padding: '2px 6px', borderRadius: 5, background: 'var(--knowledge-surface-2, #f1f5f9)' }}>
+                        {activeDoc.filePath || '仅存储在数据库（纯文本 / 对话沉淀 / 网页剪藏）'}
+                      </code>
+                      {activeDoc.filePath && (
+                        <>
+                          <button type="button" className="dsh-v14-btn is-sm" onClick={() => { void navigator.clipboard?.writeText(activeDoc.filePath!); notify('已复制文件路径') }}>复制路径</button>
+                          <button type="button" className="dsh-v14-btn is-sm" onClick={async () => {
+                            try { await apiJson(apiBase, `documents/${encodeURIComponent(activeDoc.id)}/reveal`, { method: 'POST' }) } catch (err) { notify(err instanceof Error ? err.message : String(err)) }
+                          }}>定位文件</button>
+                        </>
+                      )}
                     </div>
                   </details>
 

@@ -479,6 +479,7 @@ async function queryFilteredV14Docs(
     citationCount: number
     suggestArchive: boolean
     archived: boolean
+    filePath: string
     sourcePath?: string
     sourceSessionId?: string
     createdAt: string
@@ -547,6 +548,7 @@ async function queryFilteredV14Docs(
       citationCount,
       suggestArchive: !archived && (meta?.suggestArchive ?? false),
       archived,
+      filePath: e.sourcePath || art?.blobPath || '',
       ...(sourcePath ? { sourcePath } : {}),
       ...(e.sourceSessionId ? { sourceSessionId: e.sourceSessionId } : {}),
       createdAt: e.createdAt,
