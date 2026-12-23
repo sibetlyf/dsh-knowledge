@@ -165,3 +165,12 @@ test('threshold confidence combines lexical/wiki confidence with final RRF score
   const lower = hybridConfidence({ score: MAX_RRF_SCORE / 4, confidence: 0.5 })
   assert.ok(top > lower)
 })
+
+test('natural exhaustive query strips intent words before strict keyword matching', async () => {
+  const { tool, exec } = makeTools(makePages(12))
+  const out = await tool.execute({ query: '列出所有 PPT 模板', mode: 'compact', limit: 10 }, exec)
+  assert.equal(out.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 10)
+  assert.match(out, /PPT 模板 01\.pptx/)
+  const ownership = await tool.execute({ query: '列出所有 所有权', mode: 'compact', limit: 10 }, exec)
+  assert.match(ownership, /未在知识库中找到相关内容/)
+})

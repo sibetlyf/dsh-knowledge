@@ -10,6 +10,7 @@ import { migrateKnowledgeDatabase } from './storage/migrations.js'
 import { FileRevisionTreeStore } from './revision-tree.js'
 import { RemoteSourceStore } from './connectors.js'
 import { documentTitleQuery } from './search-query.js'
+import { buildTwoStageFtsQueries, tokenizeForFts } from './retrieval/adaptive-search.js'
 import { noteExcerptMarkdown, type NoteExcerptRequest } from './note-excerpt.js'
 import {
   contentHash,
@@ -167,6 +168,8 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
     this.db.exec('CREATE TABLE IF NOT EXISTS note_excerpt_receipts (request_id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, knowledge_id TEXT NOT NULL);')
     this.db.exec('CREATE TABLE IF NOT EXISTS writeback_receipts (source_key TEXT NOT NULL, proposal_hash TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(source_key, proposal_hash));')
+    this.db.exec('CREATE TABLE IF NOT EXISTS knowledge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);')
+    this.ensureCjkFtsIndex()
     this.backfillArtifactSources()
     this.documentsReady = this.enqueueDocumentSync(() => this.syncAllDocuments())
     if (this.dbPath !== ':memory:') this.scheduleLinkedOcr(1500)
@@ -841,25 +844,41 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         LIMIT ?
       `).all(...scopeArgs, ...filterArgs, offset + limit) as SqlRow[]
     } else {
-      const ftsQuery = toFtsQuery(text)
-      try {
-        rows = this.db.prepare(`
-          SELECT ${JOINED_ENTRY_COLUMNS}, bm25(knowledge_fts, 0.0, 4.0, 1.0, 0.5) AS rank
-          FROM knowledge_fts
-          JOIN knowledge_entries e ON e.id = knowledge_fts.knowledge_id
-          WHERE knowledge_fts MATCH ? AND e.status = 'active' AND ${scopeSql}${filterSql}
-          ORDER BY CASE WHEN e.scope_kind = 'project' THEN 0 ELSE 1 END, rank, e.updated_at DESC
-          LIMIT ?
-        `).all(ftsQuery, ...scopeArgs, ...filterArgs, candidateLimit) as SqlRow[]
-      } catch {
-        rows = []
+      const twoStage = buildTwoStageFtsQueries(text)
+      const runFts = (ftsQuery: string, cap: number): SqlRow[] => {
+        if (!ftsQuery || cap <= 0) return []
+        try {
+          return this.db.prepare(`
+            SELECT ${JOINED_ENTRY_COLUMNS}, bm25(knowledge_fts, 0.0, 4.0, 1.0, 0.8) AS rank
+            FROM knowledge_fts
+            JOIN knowledge_entries e ON e.id = knowledge_fts.knowledge_id
+            WHERE knowledge_fts MATCH ? AND e.status = 'active' AND ${scopeSql}${filterSql}
+            ORDER BY CASE WHEN e.scope_kind = 'project' THEN 0 ELSE 1 END, rank, e.updated_at DESC
+            LIMIT ?
+          `).all(ftsQuery, ...scopeArgs, ...filterArgs, cap) as SqlRow[]
+        } catch {
+          return []
+        }
+      }
+      // 两级 FTS5 召回：先严格 AND（精准高相关），不足再用宽松 OR 补充，避免单泛词挤占候选池
+      rows = runFts(twoStage.strictAnd, candidateLimit)
+      if (rows.length < candidateLimit && twoStage.relaxedOr && twoStage.relaxedOr !== twoStage.strictAnd) {
+        const seenIds = new Set(rows.map(row => String(row.id)))
+        const relaxed = runFts(twoStage.relaxedOr, candidateLimit)
+        for (const row of relaxed) {
+          const rid = String(row.id)
+          if (seenIds.has(rid)) continue
+          seenIds.add(rid)
+          rows.push(row)
+          if (rows.length >= candidateLimit) break
+        }
       }
       // Preserve exact document-name matches before a crowded content pool is capped.
       // Apply precisely the same project/base/tag restrictions as full-text search.
       const titleQuery = documentTitleQuery(text)
       if (titleQuery.length <= 200) {
         const named = this.db.prepare(`
-          SELECT ${ENTRY_COLUMNS}, 0.0 AS rank FROM knowledge_entries e
+          SELECT ${ENTRY_COLUMNS}, -50.0 AS rank FROM knowledge_entries e
           WHERE e.status = 'active' AND ${scopeSql}${filterSql} AND lower(trim(e.title)) = lower(?)
           ORDER BY e.updated_at DESC, e.id LIMIT ?
         `).all(...scopeArgs, ...filterArgs, titleQuery, candidateLimit) as SqlRow[]
@@ -874,7 +893,14 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
     const hits = rows.map(row => {
       const entry = rowToEntry(row)
-      return { entry, score: relevanceScore(entry, text) }
+      const lexScore = relevanceScore(entry, text)
+      const rawRank = typeof row.rank === 'number' && Number.isFinite(row.rank) ? row.rank : 0
+      // SQLite bm25 返回负值（越小越相关），转为 0..1 与字面精确分融合，保留 TF-IDF 区分力
+      const bm25Signal = rawRank < 0 ? 1 - Math.exp(-Math.min(50, -rawRank) / 6) : 0
+      const score = text
+        ? (lexScore >= 0.97 ? lexScore : Math.min(0.96, Math.max(lexScore, lexScore * 0.65 + bm25Signal * 0.35)))
+        : lexScore
+      return { entry, score }
     })
     return (text ? this.recallRanking.boost(hits) : hits.sort((a, b) => b.entry.updatedAt.localeCompare(a.entry.updatedAt)))
       .slice(offset, offset + limit).map(hit => request.includePassage ? { ...hit, ...this.retrievalIndex.passage(hit.entry, text) } : hit)
@@ -3325,11 +3351,53 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       .run(newId(), entry.id, entry.version, JSON.stringify(snapshot), changeKind, nowIso())
   }
 
+  /** 一次性将旧库 FTS5 索引升级为中文预分词（bigram + 原词），显著提升中文检索速度与召回率。 */
+  private ensureCjkFtsIndex(): void {
+    const VERSION = 'cjk_bigram_v1'
+    try {
+      const current = this.db.prepare("SELECT value FROM knowledge_meta WHERE key='fts_tokenizer_version'").get() as SqlRow | undefined
+      if (current?.value === VERSION) return
+      const rows = this.db.prepare("SELECT id, title, body, tags_json, document_group FROM knowledge_entries WHERE status='active'").all() as SqlRow[]
+      this.db.exec('BEGIN')
+      try {
+        this.db.exec('DELETE FROM knowledge_fts')
+        const insert = this.db.prepare('INSERT INTO knowledge_fts(knowledge_id,title,body,tags) VALUES(?,?,?,?)')
+        for (const row of rows) {
+          let tagsText = ''
+          try {
+            const parsed = JSON.parse(String(row.tags_json ?? '[]')) as unknown
+            if (Array.isArray(parsed)) tagsText = parsed.map(String).join(' ')
+          } catch {}
+          const groupText = String(row.document_group ?? '').trim()
+          const titleText = String(row.title ?? '')
+          const bodyText = groupText ? `${groupText}\n${String(row.body ?? '')}` : String(row.body ?? '')
+          insert.run(
+            String(row.id),
+            tokenizeForFts(titleText, 4_000),
+            tokenizeForFts(bodyText, 60_000),
+            tokenizeForFts(tagsText, 2_000),
+          )
+        }
+        this.db.prepare("INSERT OR REPLACE INTO knowledge_meta(key,value) VALUES('fts_tokenizer_version',?)").run(VERSION)
+        this.db.exec('COMMIT')
+      } catch (err) {
+        try { this.db.exec('ROLLBACK') } catch {}
+        throw err
+      }
+    } catch { /* 索引重建失败不阻塞数据库打开 */ }
+  }
+
   private upsertFts(entry: KnowledgeEntry): void {
     this.db.prepare('DELETE FROM knowledge_fts WHERE knowledge_id = ?').run(entry.id)
     if (entry.status === 'active') {
+      const bodyWithGroup = entry.group ? `${entry.group}\n${entry.body}` : entry.body
       this.db.prepare('INSERT INTO knowledge_fts(knowledge_id,title,body,tags) VALUES(?,?,?,?)')
-        .run(entry.id, entry.title, entry.body, entry.tags.join(' '))
+        .run(
+          entry.id,
+          tokenizeForFts(entry.title, 4_000),
+          tokenizeForFts(bodyWithGroup, 60_000),
+          tokenizeForFts(entry.tags.join(' '), 2_000),
+        )
     }
   }
 

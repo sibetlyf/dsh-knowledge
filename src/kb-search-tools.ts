@@ -27,6 +27,7 @@ import {
   type LexiconStorageAdapter,
   type QueryFilterAnalysis,
 } from './retrieval-filter-lexicon.js'
+import { adaptiveCutoff, isExhaustiveQuery, stripExhaustiveIntent } from './retrieval/adaptive-search.js'
 
 const textOutput = {
   schema: { type: 'string' },
@@ -40,6 +41,9 @@ function asRecord(raw: unknown): Record<string, unknown> {
 type KbSearchMode = 'full' | 'compact'
 const FULL_MAX_LIMIT = 10
 const COMPACT_MAX_LIMIT = 50
+const ADAPTIVE_MAX_DEFAULT = 25
+const ADAPTIVE_MAX_EXHAUSTIVE = 50
+const ADAPTIVE_DETAIL_LIMIT = 6
 const CONFIDENCE_AUTO_MAX_FULL = 50
 const CONFIDENCE_AUTO_MAX_COMPACT = 100
 const MAX_OFFSET = 2000
@@ -64,13 +68,30 @@ function parseMinConfidence(raw: unknown): number | undefined {
   return Math.max(0, Math.min(1, raw))
 }
 
-/** 指定 minConfidence 但未传 limit 时按阈值取全部合格结果（只留安全上限，不再按默认 5 条截断）。 */
-function resolveSearchLimit(raw: unknown, mode: KbSearchMode, minConfidence: number | undefined): { limit: number; autoByConfidence: boolean } {
+/**
+ * 解析返回条数策略：
+ * 1. 显式传 limit → 尊重调用方指定的条数；
+ * 2. 未传 limit 但传了 minConfidence → 按置信度门槛取全部合格结果（安全上限 50/100）；
+ * 3. 都未传且 offset === 0 → 开启 Adaptive-k 动态数量截断（普通查询上限 25、汇总盘点类上限 50），不再死卡 5 条。
+ */
+function resolveSearchLimit(
+  raw: unknown,
+  mode: KbSearchMode,
+  minConfidence: number | undefined,
+  offset: number,
+  exhaustive: boolean,
+): { limit: number; autoByConfidence: boolean; adaptive: boolean; exhaustive: boolean } {
   const explicit = typeof raw === 'number' && Number.isFinite(raw)
   if (!explicit && minConfidence !== undefined) {
-    return { limit: mode === 'compact' ? CONFIDENCE_AUTO_MAX_COMPACT : CONFIDENCE_AUTO_MAX_FULL, autoByConfidence: true }
+    return { limit: mode === 'compact' ? CONFIDENCE_AUTO_MAX_COMPACT : CONFIDENCE_AUTO_MAX_FULL, autoByConfidence: true, adaptive: false, exhaustive }
   }
-  return { limit: clampLimit(raw, mode), autoByConfidence: false }
+  if (!explicit && offset === 0) {
+    const cap = mode === 'compact'
+      ? COMPACT_MAX_LIMIT
+      : (exhaustive ? ADAPTIVE_MAX_EXHAUSTIVE : ADAPTIVE_MAX_DEFAULT)
+    return { limit: cap, autoByConfidence: false, adaptive: true, exhaustive }
+  }
+  return { limit: clampLimit(raw, mode), autoByConfidence: false, adaptive: false, exhaustive }
 }
 
 /** 关键词原始分 → 0..1 的平滑置信度（仅用于筛选/展示，不参与 RRF 主体）。 */
@@ -337,12 +358,15 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
     isConcurrencySafe: () => true,
     async execute(raw: unknown, exec: ToolRunContextLike): Promise<string> {
       const args = asRecord(raw)
-      const query = typeof args.query === 'string' ? args.query.trim() : ''
-      if (query.length === 0) throw new Error('query 不能为空')
+      const rawQuery = typeof args.query === 'string' ? args.query.trim() : ''
+      if (rawQuery.length === 0) throw new Error('query 不能为空')
+      const exhaustive = isExhaustiveQuery(rawQuery)
+      const cleanedQuery = exhaustive ? stripExhaustiveIntent(rawQuery) : rawQuery
+      const query = cleanedQuery.length > 0 ? cleanedQuery : rawQuery
       const searchMode = parseMode(args.mode)
       const offset = parseOffset(args.offset)
       const minConfidence = parseMinConfidence(args.minConfidence)
-      const { limit, autoByConfidence } = resolveSearchLimit(args.limit, searchMode, minConfidence)
+      const { limit, autoByConfidence, adaptive } = resolveSearchLimit(args.limit, searchMode, minConfidence, offset, exhaustive)
       const bases = (await provider.listKnowledgeBases(exec.signal)).filter(base => base.status === 'active')
       const baseNameById = new Map(bases.map(base => [base.id, base.name]))
 
@@ -390,22 +414,53 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         return { ...withKeyword, hybridConfidence: hybridConfidence(withKeyword) }
       }
       // minConfidence 使用混合置信度（关键词/Wiki 置信度 0.6 + 最终 RRF/图谱得分归一化 0.4）。
-      const eligible = fused
-        .map(withHybridConfidence)
+      const scoredFused = fused.map(withHybridConfidence)
+      const eligible = scoredFused
         .filter(ref => minConfidence === undefined || (ref.hybridConfidence ?? 0) >= minConfidence)
-      const directPage = eligible.slice(offset, offset + limit)
+
+      // Adaptive-k 动态数量截断：有几篇真相关就返几篇（普通查询上限 25，汇总盘点上限 50），不再死卡 5 条。
+      // 必须先按 hybridConfidence 降序排列，否则 RRF 名次顺序与置信度顺序不一致会误判“断崖”。
+      const adaptiveOptions = adaptive
+        ? {
+          minAbsoluteScore: exhaustive ? 0.18 : 0.24,
+          minRelativeRatio: exhaustive ? 0.30 : 0.42,
+          minKeep: 1,
+          maxKeep: limit,
+          buffer: exhaustive ? 2 : 1,
+          minDropRatio: exhaustive ? 0.25 : 0.18,
+        }
+        : undefined
+      const adaptiveEligible = adaptive
+        ? [...eligible].sort((left, right) => (right.hybridConfidence ?? 0) - (left.hybridConfidence ?? 0))
+        : eligible
+      const adaptiveCut = adaptiveOptions !== undefined
+        ? adaptiveCutoff(adaptiveEligible, ref => ref.hybridConfidence ?? 0, adaptiveOptions)
+        : undefined
+      const effectiveLimit = adaptiveCut !== undefined ? Math.max(1, adaptiveCut.items.length) : limit
+      const directPage = adaptiveCut !== undefined ? adaptiveCut.items : eligible.slice(offset, offset + limit)
       // 图谱扩展只用于默认首屏 full 检索；分页/批量/置信度过滤只使用直接关键词命中，
       // 避免关联邻居混进批量清单或导致翻页顺序漂移。
       const useGraph = searchMode === 'full' && offset === 0 && minConfidence === undefined
-      const graphResult = useGraph ? blendGraphNeighbors(pages, fused, limit) : undefined
-      const references = graphResult === undefined
+      const graphBase = adaptiveCut !== undefined ? adaptiveCut.items : fused
+      const graphResult = useGraph && graphBase.length > 0 ? blendGraphNeighbors(pages, graphBase, effectiveLimit) : undefined
+      let references = graphResult === undefined
         ? directPage
         : graphResult.references.map(withHybridConfidence)
-      const graphHits = graphResult?.graphHits ?? 0
+      let graphHits = graphResult?.graphHits ?? 0
+      if (graphResult !== undefined && adaptiveCut !== undefined && adaptiveOptions !== undefined) {
+        // 自适应模式不允许低置信度图谱邻居顶掉已经过断崖筛选的直接命中。
+        const floor = Math.max(adaptiveOptions.minAbsoluteScore, adaptiveCut.topScore * adaptiveOptions.minRelativeRatio)
+        const directIds = new Set(directPage.map(ref => ref.id))
+        const keptGraph = references.filter(ref => !directIds.has(ref.id) && (ref.hybridConfidence ?? 0) >= floor)
+        references = [...directPage, ...keptGraph].slice(0, limit)
+        graphHits = references.filter(ref => ref.channels.includes('graph')).length
+      }
       const mode: RetrievalSnapshot['mode'] = graphHits > 0 ? 'hybrid' : 'keyword'
-      const hasMore = graphResult === undefined
-        ? eligible.length > offset + references.length
-        : fused.length > references.length
+      const hasMore = adaptiveCut !== undefined
+        ? adaptiveCut.totalQualified > references.length || eligible.length > references.length
+        : graphResult === undefined
+          ? eligible.length > offset + references.length
+          : fused.length > references.length
       const counts: RetrievalCounts = {
         tokenHits: wikiKeyword.length,
         sourceHits: sourceKeyword.length,
@@ -422,6 +477,7 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         mode, counts, startIndex: offset, hasMore, compact: searchMode === 'compact',
         ...(minConfidence === undefined ? {} : { minConfidence }),
         ...(autoByConfidence ? { autoByConfidence: true, autoLimit: limit } : {}),
+        ...(adaptive ? { adaptive: true, detailLimit: ADAPTIVE_DETAIL_LIMIT, totalQualified: adaptiveCut?.totalQualified ?? eligible.length } : {}),
       })
     },
   }

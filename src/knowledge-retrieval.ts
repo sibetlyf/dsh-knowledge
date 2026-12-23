@@ -11,6 +11,7 @@
  *    自适应名额混入图谱邻居（无向量命中时占 30%）。
  */
 import type { WikiPageRecord } from './wiki/store.js'
+import { runPersonalizedPageRank } from './retrieval/adaptive-search.js'
 import { passesTermCooccurrence, wikiTokens } from './wiki/search.js'
 import {
   analyzeQueryFilters,
@@ -949,9 +950,10 @@ export function graphResultQuota(limit: number, vectorHits: number): number {
 }
 
 /**
- * llm_wiki blend_graph_results 的无向量版本：RRF 排序完成后，取前 20 个命中里
- * 的 Wiki 页作种子，给一跳邻居按 1/(seed rank+1) 累加；无向量命中时保留 30%
- * 名额给邻居，未用满的名额自动还给原排序。
+ * 图谱关联扩展（轻量 Personalized PageRank，HippoRAG 思路）：
+ * 从前 20 个命中里的 Wiki 页出发跑局部 12 步阻尼迭代（α=0.85），
+ * 同时发现强 1 跳与强 2 跳多跳关联页；无向量命中时动态预留 30% 名额给关联页，
+ * 未用满的名额自动还给原排序。
  */
 export function blendGraphNeighbors(
   pages: readonly WikiPageRecord[],
@@ -962,36 +964,44 @@ export function blendGraphNeighbors(
     return { references: ranked.slice(0, Math.max(0, limit)), graphHits: 0 }
   }
   const graph = buildWikiGraph(pages)
-  const titleById = new Map<string, string>()
-  for (const [id, page] of graph.pages) titleById.set(id, page.title)
   const top = ranked.slice(0, Math.min(limit, MAX_GRAPH_SEEDS))
-  const seedIds = new Set(top.filter(ref => graph.pages.has(ref.id)).map(ref => ref.id))
-  const candidateScores = new Map<string, number>()
-  const candidateSeeds = new Map<string, Set<string>>()
+  const seeds: Array<{ id: string; weight: number }> = []
+  const seedIds = new Set<string>()
   top.forEach((ref, index) => {
-    if (!seedIds.has(ref.id)) return
-    const seedPage = graph.pages.get(ref.id)!
-    for (const neighborId of graph.adjacency.get(ref.id) ?? []) {
-      if (seedIds.has(neighborId)) continue
-      candidateScores.set(neighborId, (candidateScores.get(neighborId) ?? 0) + 1 / (index + 1))
-      const seeds = candidateSeeds.get(neighborId) ?? new Set<string>()
-      seeds.add(seedPage.title)
-      candidateSeeds.set(neighborId, seeds)
-    }
+    if (!graph.pages.has(ref.id) || seedIds.has(ref.id)) return
+    seedIds.add(ref.id)
+    seeds.push({ id: ref.id, weight: 1 / (index + 1) })
   })
-  const quota = graphResultQuota(limit, 0)
-  const candidates = [...candidateScores.entries()]
-    .sort(([idA, scoreA], [idB, scoreB]) => (scoreB - scoreA) || idA.localeCompare(idB))
-    .slice(0, quota)
-  if (candidates.length === 0) return { references: ranked.slice(0, limit), graphHits: 0 }
+  if (seeds.length === 0) return { references: ranked.slice(0, limit), graphHits: 0 }
 
-  const selectedIds = new Set(candidates.map(([id]) => id))
+  const quota = graphResultQuota(limit, 0)
+  const pprHits = runPersonalizedPageRank(graph.adjacency, seeds, { damping: 0.85, iterations: 12, limit: quota })
+  if (pprHits.length === 0) return { references: ranked.slice(0, limit), graphHits: 0 }
+
+  // 同时收集直接关联的种子标题用于解释关系边
+  const directSeedTitles = new Map<string, Set<string>>()
+  for (const seed of seeds) {
+    const seedPage = graph.pages.get(seed.id)
+    if (!seedPage) continue
+    for (const neighborId of graph.adjacency.get(seed.id) ?? []) {
+      if (seedIds.has(neighborId)) continue
+      const set = directSeedTitles.get(neighborId) ?? new Set<string>()
+      set.add(seedPage.title)
+      directSeedTitles.set(neighborId, set)
+    }
+  }
+
+  const selectedIds = new Set(pprHits.map(hit => hit.id))
   const byId = new Map(ranked.map(ref => [ref.id, ref]))
-  const base = ranked.filter(ref => !selectedIds.has(ref.id)).slice(0, limit - candidates.length)
+  const base = ranked.filter(ref => !selectedIds.has(ref.id)).slice(0, limit - pprHits.length)
   const appended: RetrievalReference[] = []
-  for (const [id, score] of candidates) {
-    const seedTitles = [...(candidateSeeds.get(id) ?? [])]
-    const existing = byId.get(id)
+  for (const hit of pprHits) {
+    const viaTitle = graph.pages.get(hit.viaSeedId)?.title
+    const directSet = directSeedTitles.get(hit.id)
+    const seedTitles = directSet && directSet.size > 0
+      ? [...directSet]
+      : (viaTitle ? [hit.hop === 2 ? `${viaTitle}（2跳关联）` : viaTitle] : [])
+    const existing = byId.get(hit.id)
     if (existing !== undefined) {
       appended.push({
         ...existing,
@@ -1001,13 +1011,13 @@ export function blendGraphNeighbors(
       })
       continue
     }
-    const page = graph.pages.get(id)
+    const page = graph.pages.get(hit.id)
     if (page === undefined) continue
     appended.push(wikiReference(page, {
       source: 'Graph',
       channels: ['graph'],
       relation: 'neighbor',
-      score: score / (RRF_K + 1),
+      score: Math.min(1 / (RRF_K + 1), hit.score),
       snippet: page.summary?.trim() || buildSnippet(page.contentMd ?? '', seedTitles[0] ?? ''),
       graphRelations: seedTitles,
     }))
@@ -1100,7 +1110,7 @@ export function buildRelationStructure(
   return { nodes: [...nodes.values()], edges: [...edges.values()] }
 }
 
-/** 给工具文本输出用的统一引用编号列表。 */
+/** 给工具文本输出用的统一引用编号列表（支持 L1 核心详情 + L0 紧凑目录分层返回）。 */
 export function formatReferences(
   references: readonly RetrievalReference[],
   meta: {
@@ -1112,10 +1122,15 @@ export function formatReferences(
     minConfidence?: number
     autoByConfidence?: boolean
     autoLimit?: number
+    /** 自适应分层披露：前 detailLimit 条给完整摘要片段，超出部分自动用紧凑单行目录展示，防爆上下文且不漏命中。 */
+    detailLimit?: number
+    adaptive?: boolean
+    totalQualified?: number
   },
 ): string {
   if (references.length === 0) return '未在知识库中找到相关内容。'
   const lines: string[] = []
+  const detailLimit = meta.compact === true ? 0 : (meta.detailLimit ?? references.length)
   for (const [index, ref] of references.entries()) {
     const where = ref.kind === 'wiki' ? 'Wiki' : '原始资料'
     const relations = ref.graphRelations && ref.graphRelations.length > 0 ? `\n   关系: ${ref.graphRelations.join('、')}` : ''
@@ -1123,12 +1138,17 @@ export function formatReferences(
     const start = (meta.startIndex ?? 0) + index + 1
     const primaryConfidence = ref.hybridConfidence ?? ref.confidence
     const confidence = primaryConfidence === undefined ? '' : ` | 置信度: ${primaryConfidence.toFixed(2)}${ref.hybridConfidence !== undefined && ref.confidence !== undefined && Math.abs(ref.hybridConfidence - ref.confidence) >= 0.005 ? `（关键词 ${ref.confidence.toFixed(2)}）` : ''}`
-    lines.push(meta.compact === true
+    const isCompactRow = meta.compact === true || index >= detailLimit
+    lines.push(isCompactRow
       ? `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}`
       : `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}\n    ${snippet}`)
   }
   const paging = [
     (meta.startIndex ?? 0) > 0 ? `从第 ${(meta.startIndex ?? 0) + 1} 条开始` : '',
+    meta.adaptive === true && references.length > detailLimit && detailLimit > 0
+      ? `自适应返回（前 ${detailLimit} 篇含摘要片段，其余 ${references.length - detailLimit} 篇为紧凑目录）`
+      : meta.adaptive === true ? '自适应动态条数（按得分断崖截断）' : '',
+    meta.totalQualified !== undefined && meta.totalQualified > references.length ? `共 ${meta.totalQualified} 篇合格` : '',
     meta.hasMore === true ? '还有更多，可用 mode="compact" + offset 继续翻页' : '',
     meta.compact === true ? 'compact 紧凑清单（无摘要，需要全文请 kb_read）' : '',
     meta.minConfidence === undefined ? '' : `置信度门槛 ${meta.minConfidence}`,

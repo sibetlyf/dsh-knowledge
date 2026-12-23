@@ -1095,7 +1095,7 @@ async function dispatch(
       ...excludeTags.length === 0 ? {} : { excludeTags },
       ...types.length === 0 ? {} : { types },
       limit: integerParam(url, 'limit', 10, 1, 100),
-      offset: integerParam(url, 'offset', 0, 0, 2000),
+      ...(integerParam(url, 'offset', 0, 0, 2000) > 0 ? { offset: integerParam(url, 'offset', 0, 0, 2000) } : {}),
     })
     return sendJson(res, 200, result)
   }

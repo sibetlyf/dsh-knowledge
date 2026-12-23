@@ -803,7 +803,7 @@ export class ArtifactArchiver {
         } else {
           await this.options.provider.create({
             knowledgeBaseId: entry.knowledgeBaseId,
-            group: entry.group || '上传文件/OCR',
+            group: entry.group || '上传文件',
             title: mdTitle,
             body: mdBody,
             type: 'fact',
