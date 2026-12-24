@@ -131,6 +131,8 @@ export interface V14EntryMeta {
   linkedArtifactIds: string[]
   lastAccessedAt: string
   suggestArchive: boolean
+  updatedBy: string
+  sourceUrl: string
   updatedAt: string
 }
 
@@ -252,6 +254,8 @@ export class KnowledgeV14Store {
         chat_message_id TEXT NOT NULL DEFAULT '',
         linked_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
         last_accessed_at TEXT NOT NULL DEFAULT '',
+        updated_by TEXT NOT NULL DEFAULT '当前账号',
+        source_url TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_entry_meta_folder ON knowledge_entry_meta(folder_id);
@@ -285,6 +289,9 @@ export class KnowledgeV14Store {
       );
       CREATE INDEX IF NOT EXISTS idx_citation_entry ON knowledge_citation_records(entry_id, created_at DESC);
     `)
+    // 兼容存量库：无痛补充 updated_by 与 source_url 两列
+    try { this.db.exec("ALTER TABLE knowledge_entry_meta ADD COLUMN updated_by TEXT NOT NULL DEFAULT '当前账号'") } catch {}
+    try { this.db.exec("ALTER TABLE knowledge_entry_meta ADD COLUMN source_url TEXT NOT NULL DEFAULT ''") } catch {}
   }
 
   // ==================== 1. 独立 3 级文件夹树 ====================
@@ -717,6 +724,8 @@ export class KnowledgeV14Store {
       linkedArtifactIds: linked,
       lastAccessedAt,
       suggestArchive,
+      updatedBy: String(row.updated_by ?? '') || '当前账号',
+      sourceUrl: String(row.source_url ?? ''),
       updatedAt: String(row.updated_at ?? ''),
     }
   }
@@ -738,6 +747,8 @@ export class KnowledgeV14Store {
     chatMessageId: string
     linkedArtifactIds: string[]
     lastAccessedAt: string
+    updatedBy: string
+    sourceUrl: string
   }>): V14EntryMeta {
     const cur = this.getEntryMeta(entryId)
     const now = nowIso()
@@ -758,13 +769,15 @@ export class KnowledgeV14Store {
       chatMessageId: patch.chatMessageId ?? cur?.chatMessageId ?? '',
       linkedArtifactIdsJson: JSON.stringify(patch.linkedArtifactIds ?? cur?.linkedArtifactIds ?? []),
       lastAccessedAt: patch.lastAccessedAt ?? cur?.lastAccessedAt ?? now,
+      updatedBy: patch.updatedBy ?? cur?.updatedBy ?? '当前账号',
+      sourceUrl: patch.sourceUrl ?? cur?.sourceUrl ?? '',
     }
     this.db.prepare(`
       INSERT INTO knowledge_entry_meta (
         entry_id, folder_id, original_folder_id, parse_status, parse_stage, parse_progress, parse_error,
         page_count, char_count, ocr_quality, is_ocr, source_kind, original_filename, content_sha256,
-        chat_message_id, linked_artifact_ids_json, last_accessed_at, updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        chat_message_id, linked_artifact_ids_json, last_accessed_at, updated_by, source_url, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(entry_id) DO UPDATE SET
         folder_id=excluded.folder_id, original_folder_id=excluded.original_folder_id,
         parse_status=excluded.parse_status, parse_stage=excluded.parse_stage,
@@ -774,11 +787,12 @@ export class KnowledgeV14Store {
         source_kind=excluded.source_kind, original_filename=excluded.original_filename,
         content_sha256=excluded.content_sha256, chat_message_id=excluded.chat_message_id,
         linked_artifact_ids_json=excluded.linked_artifact_ids_json,
-        last_accessed_at=excluded.last_accessed_at, updated_at=excluded.updated_at
+        last_accessed_at=excluded.last_accessed_at,
+        updated_by=excluded.updated_by, source_url=excluded.source_url, updated_at=excluded.updated_at
     `).run(
       entryId, next.folderId, next.originalFolderId, next.parseStatus, next.parseStage, next.parseProgress, next.parseError,
       next.pageCount, next.charCount, next.ocrQuality, next.isOcr, next.sourceKind, next.originalFilename, next.contentSha256,
-      next.chatMessageId, next.linkedArtifactIdsJson, next.lastAccessedAt, now,
+      next.chatMessageId, next.linkedArtifactIdsJson, next.lastAccessedAt, next.updatedBy, next.sourceUrl, now,
     )
     return this.getEntryMeta(entryId)!
   }

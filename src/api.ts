@@ -1631,13 +1631,37 @@ async function dispatch(
       }
     }
     if (options.webClip === undefined) throw httpError(501, '网页抓取未启用')
-    return sendJson(res, 201, await options.webClip({
+    const clipped = await options.webClip({
       url: clipUrl,
       ...(typeof body.knowledgeBaseId === 'string' && body.knowledgeBaseId.trim() ? { knowledgeBaseId: body.knowledgeBaseId.trim() } : {}),
       ...(typeof body.knowledgeBaseName === 'string' && body.knowledgeBaseName.trim() ? { knowledgeBaseName: body.knowledgeBaseName.trim() } : {}),
       ...(typeof body.group === 'string' && body.group.trim() ? { group: body.group.trim() } : {}),
       ...(appendTo ? { appendTo } : {}),
-    }))
+    })
+    const clipRecord = clipped && typeof clipped === 'object' ? clipped as Record<string, unknown> : undefined
+    const clippedId = typeof clipRecord?.id === 'string'
+      ? clipRecord.id
+      : (typeof clipRecord?.entryId === 'string' ? clipRecord.entryId : '')
+    if (clippedId) {
+      const folderId = typeof body.folderId === 'string' ? body.folderId.trim() : ''
+      provider.v14.upsertEntryMeta(clippedId, {
+        ...(folderId ? { folderId } : {}),
+        parseStatus: 'ready',
+        parseStage: '已完成',
+        parseProgress: 100,
+        parseError: '',
+        sourceKind: 'web_clip',
+        sourceUrl: clipUrl,
+        updatedBy: '当前账号',
+      })
+      provider.v14.appendAuditLog({
+        entryId: clippedId,
+        action: 'web_clip',
+        after: { url: clipUrl },
+      })
+      options.eventBus?.publish('doc.created', { entryId: clippedId, sourceKind: 'web_clip', url: clipUrl })
+    }
+    return sendJson(res, 201, clipped)
   }
   if (segments[0] === 'folders' && segments[1] === 'import-as-base' && method === 'POST') {
     requirePermission(actor.permissions, 'write')

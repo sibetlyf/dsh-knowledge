@@ -480,6 +480,7 @@ async function queryFilteredV14Docs(
     suggestArchive: boolean
     archived: boolean
     filePath: string
+    sourceUrl: string
     sourcePath?: string
     sourceSessionId?: string
     createdAt: string
@@ -549,11 +550,12 @@ async function queryFilteredV14Docs(
       suggestArchive: !archived && (meta?.suggestArchive ?? false),
       archived,
       filePath: e.sourcePath || art?.blobPath || '',
+      sourceUrl: meta?.sourceUrl ?? '',
       ...(sourcePath ? { sourcePath } : {}),
       ...(e.sourceSessionId ? { sourceSessionId: e.sourceSessionId } : {}),
       createdAt: e.createdAt,
       updatedAt: e.updatedAt,
-      updatedBy: '当前账号',
+      updatedBy: meta?.updatedBy || (sourceKind === 'generated' ? 'AI 助手' : '当前账号'),
     }
   })
 

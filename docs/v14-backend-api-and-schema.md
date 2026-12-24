@@ -106,6 +106,8 @@
 | `chat_message_id` | `TEXT` | `NOT NULL DEFAULT ''` | 对话沉淀幂等去重键 |
 | `linked_artifact_ids_json` | `TEXT` | `NOT NULL DEFAULT '[]'` | 关联已入库产物 ID 列表（不重复计容量） |
 | `last_accessed_at` | `TEXT` | `NOT NULL DEFAULT ''` | 最近访问时间（超 180 天触发 `suggestArchive`） |
+| `updated_by` | `TEXT` | `NOT NULL DEFAULT '当前账号'` | 最近更新人（`当前账号` / `AI 助手` / 团队成员名） |
+| `source_url` | `TEXT` | `NOT NULL DEFAULT ''` | 网页剪藏 / 外链文档的原始 URL |
 | `updated_at` | `TEXT` | `NOT NULL` | 更新时间 |
 
 ### 2.5 `knowledge_document_sources`（外链与原件磁盘映射）

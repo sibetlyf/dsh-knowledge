@@ -234,6 +234,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       ...(input.sourceKind !== undefined ? { sourceKind: input.sourceKind } : {}),
       ...(input.originalFilename !== undefined ? { originalFilename: input.originalFilename } : {}),
       ...(input.sha256 !== undefined ? { contentSha256: input.sha256 } : {}),
+      updatedBy: input.sourceKind === 'generated' ? 'AI 助手' : '当前账号',
     })
   }
 
