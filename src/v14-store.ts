@@ -35,13 +35,13 @@ export type V14SourceKind = 'upload' | 'generated' | 'web_clip' | 'chat_note'
 export type V14OcrQuality = 'high' | 'medium' | 'low' | ''
 export type V14ConflictPolicy = 'ask' | 'replace' | 'keep_both' | 'cancel'
 
-const DOC_EXTS = new Set(['doc', 'docx', 'md', 'txt'])
-const PPT_EXTS = new Set(['ppt', 'pptx'])
+const DOC_EXTS = new Set(['doc', 'docx', 'md', 'markdown', 'txt', 'html', 'htm', 'rtf', 'odt', 'json', 'yaml', 'yml', 'xml'])
+const PPT_EXTS = new Set(['ppt', 'pptx', 'odp'])
 const PDF_EXTS = new Set(['pdf'])
-const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv'])
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'])
-const AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'aac'])
-const VIDEO_EXTS = new Set(['mp4', 'mov'])
+const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv', 'ods'])
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'tif', 'tiff', 'ico'])
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'wma'])
+const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'])
 const ARCHIVE_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2'])
 
 export const ALL_ALLOWED_V14_EXTS = new Set([
@@ -87,8 +87,21 @@ export function mediaTypeForV14File(name: string): string {
     wav: 'audio/wav',
     m4a: 'audio/mp4',
     aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    flac: 'audio/flac',
+    opus: 'audio/opus',
+    wma: 'audio/x-ms-wma',
     mp4: 'video/mp4',
     mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+    avi: 'video/x-msvideo',
+    m4v: 'video/x-m4v',
+    svg: 'image/svg+xml',
+    json: 'application/json; charset=utf-8',
+    yaml: 'text/yaml; charset=utf-8',
+    yml: 'text/yaml; charset=utf-8',
+    xml: 'application/xml; charset=utf-8',
   }
   return map[ext] ?? 'application/octet-stream'
 }
@@ -927,7 +940,7 @@ export class KnowledgeV14Store {
       return { allowed: false, code: 'archive_not_supported', message: '请解压后上传其中的文件', quota: { usedBytes: quota.totalBytes, quotaBytes: quota.quotaBytes, remainingBytes: quota.remainingBytes } }
     }
     if (!ALL_ALLOWED_V14_EXTS.has(ext)) {
-      return { allowed: false, code: 'unsupported_format', message: '暂不支持该格式', quota: { usedBytes: quota.totalBytes, quotaBytes: quota.quotaBytes, remainingBytes: quota.remainingBytes } }
+      return { allowed: false, code: 'unsupported_format', message: ext ? `暂不支持 .${ext} 格式` : '暂不支持无扩展名文件', quota: { usedBytes: quota.totalBytes, quotaBytes: quota.quotaBytes, remainingBytes: quota.remainingBytes } }
     }
     const maxBytes = IMAGE_EXTS.has(ext) ? MAX_IMAGE_BYTES : isAudioVideoExt(ext) ? MAX_AV_BYTES : MAX_DOC_BYTES
     if (input.sizeBytes > maxBytes) {

@@ -89,9 +89,9 @@ function formatBadge(format: string): { label: string; bg: string; color: string
   if (ext === 'doc' || ext === 'docx') return { label: 'W', bg: '#dbeafe', color: '#2563eb' }
   if (ext === 'ppt' || ext === 'pptx') return { label: 'P', bg: '#ffedd5', color: '#ea580c' }
   if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return { label: 'X', bg: '#d1fae5', color: '#059669' }
-  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(ext)) return { label: '图', bg: '#cffafe', color: '#0891b2' }
-  if (['mp3', 'wav', 'm4a', 'aac'].includes(ext)) return { label: '音', bg: '#f3e8ff', color: '#7c3aed' }
-  if (['mp4', 'mov'].includes(ext)) return { label: '视', bg: '#fae8ff', color: '#c026d3' }
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(ext)) return { label: '图', bg: '#cffafe', color: '#0891b2' }
+  if (['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'wma'].includes(ext)) return { label: '音', bg: '#f3e8ff', color: '#7c3aed' }
+  if (['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'].includes(ext)) return { label: '视', bg: '#fae8ff', color: '#c026d3' }
   if (ext === 'html' || ext === 'htm') return { label: 'H', bg: '#e0e7ff', color: '#4f46e5' }
   return { label: 'M', bg: '#e0f2fe', color: '#0284c7' }
 }
@@ -850,9 +850,9 @@ export function V14TestWorkbench(props: {
   }
 
   const fmt = activeDoc?.format.toLowerCase() ?? ''
-  const isAudio = ['mp3', 'wav', 'm4a', 'aac'].includes(fmt)
-  const isVideo = ['mp4', 'mov'].includes(fmt)
-  const isImage = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(fmt)
+  const isAudio = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'wma'].includes(fmt)
+  const isVideo = ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'].includes(fmt)
+  const isImage = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(fmt)
   const isPdf = fmt === 'pdf'
   const isOffice = isOfficeFormat(fmt)
   const isHtml = fmt === 'html' || fmt === 'htm'
