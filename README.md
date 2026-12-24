@@ -109,81 +109,79 @@ AI 回写不再需要“先打开目标文档”才能看到：
 
 需要 Node.js **>=24.9.0**。不按 DSH 版本号限制安装或加载；兼容性测试作为历史记录保留，见[宿主兼容策略](docs/host-compatibility-policy.md)。
 
-### 方式一：预构建包（推荐）
+> 包名统一为 **`@cmjt/dsh-knowledge`**（`package.json` 的 `name` 必须与安装命令一致）。当前发布线是 `feat/native-repo`；GitHub 默认分支 `main` 还是 2.22 定制线，别装错。
 
-仓库不再提交 10 MB 级 tarball，安装走已构建好的包（私有源见下一节）；只有源码时也可以自己打包，`lib/` 会随包带上，不需要 `prepare`：
+### 方式一：moma 私有源（推荐）
 
-```bash
-npm ci
-npm pack
-dsh plugin --profile web add .\dsh-knowledge-2.62.1.tgz
-```
-
-旧包名迁移（曾用 `@lemoncat7/dsh-knowledge` 或 `@lyf/dsh-knowledge` 的先移除）：
+moma 是团队 npm 镜像：`http://36.138.53.195:4873/`，它上面的包名与源码一致：
 
 ```bash
-dsh plugin --profile web remove @lemoncat7/dsh-knowledge
-dsh plugin --profile web remove @lyf/dsh-knowledge
+dsh plugin --profile web add @cmjt/dsh-knowledge --registry http://36.138.53.195:4873/
 ```
 
-新包名是：
+需要固定版本时写 `@cmjt/dsh-knowledge@2.62.1`（当前最新 `2.62.1`）。
 
-```text
-@cmjt/dsh-knowledge
-```
+> 配置说明：仓库根目录的 `.npmrc` 已把 `@cmjt` 作用域指向 moma，`package.json` 的 `publishConfig` 也声明了同一 registry + `access: public`；但 `dsh plugin add` 是在 DSH Profile 目录下执行的，读不到仓库的 `.npmrc`，所以命令里仍要显式带 `--registry`（或在 Profile 的 `.npmrc` 里配置 `@cmjt:registry` 与 `_authToken`）。
 
-### 从私有源（moma）安装
-
-私有镜像 `http://36.138.53.195:4873/` 上的包名与源码一致，统一为 **`@cmjt/dsh-knowledge`**：
-
-```bash
-dsh plugin --profile web add @cmjt/dsh-knowledge@2.62.1 --registry http://36.138.53.195:4873/
-```
-
-> 早期曾以 `@lyf/dsh-knowledge` 发布过，该名称已从私有源删除；如仍装着旧名，先 `dsh plugin --profile web remove @lyf/dsh-knowledge` 再按上面命令安装。包名与 `package.json` 的 `name` 必须一致，否则 DSH 启动会报 `failed to import`。
-
-安装后确认版本：
+安装后确认版本并重启对应 Profile：
 
 ```bash
 dsh plugin --profile web list
 ```
 
-必须显示 `2.62.1`，而不是 `2.18.1`；然后重启对应 Profile，在「设置 → 插件 → 云端同步」查看。
+输出里必须有 `@cmjt/dsh-knowledge`，版本号为刚安装的版本（例如 `2.62.1`）。重启后打开侧栏「知识库」创建知识库，在「项目与会话挂载」选择使用范围和写入模式。
 
-### 方式二：本地构建
+#### 从旧包名迁移
 
-如果 tarball 下载受网络限制，可以本地构建：
+历史上用过这些包名：`@lemoncat7/dsh-knowledge`、`@lyf/dsh-knowledge`、`@sibetlyf/dsh-knowledge`。先移除旧包，再按上面的 moma 命令安装新包：
+
+```bash
+dsh plugin --profile web remove @lemoncat7/dsh-knowledge
+dsh plugin --profile web remove @lyf/dsh-knowledge
+dsh plugin --profile web remove @sibetlyf/dsh-knowledge
+```
+
+> `@lyf/dsh-knowledge` 已从私有源删除；`@sibetlyf/dsh-knowledge` 是旧的 2.22 定制线。新旧包名并存时 DSH 可能加载到旧版，或报 `failed to import`。
+
+### 方式二：本地预构建包（tgz）
+
+网络受限装不了私有源时，可以在本地打包再装。仓库不再提交 tarball，`npm pack` 会先自动跑 `prepare`（`clean` + `tsc` + 客户端打包），所以包里自带 `lib/`：
 
 ```bash
 git clone https://github.com/sibetlyf/dsh-knowledge.git
 cd dsh-knowledge
+git checkout feat/native-repo      # 不切则会停在旧的 main（2.22 线）
 npm ci
-npm pack
-dsh plugin --profile web add .\dsh-knowledge-*.tgz
+npm pack                           # 生成 cmjt-dsh-knowledge-2.62.1.tgz
+dsh plugin --profile web add .\cmjt-dsh-knowledge-2.62.1.tgz
 ```
 
-> 如果你直接安装 GitHub 的 `archive/refs/heads/main.tar.gz`，那只是源码，不是预构建包；没有 `lib/client.js` 时，DSH 不会出现「云端同步」等新客户端功能。
+注意 tarball 文件名是 **`cmjt-dsh-knowledge-<version>.tgz`**（包名带 `@cmjt/` 作用域），不是旧文档里的 `dsh-knowledge-<version>.tgz`。用通配符安装也可以：
 
-> **安装后验证**：如果 DSH 报 `Cannot find module ...\@sibetlyf\dsh-knowledge\lib\index.js`，说明安装的是源码，`lib/` 没有构建出来。执行上面的 `npm ci && npm pack` 后，先确认 tarball 内存在：
->
-> ```powershell
-> tar -tzf .\dsh-knowledge-2.62.1.tgz |
->   Select-String 'package/lib/index.js'
-> ```
->
-> 有输出才安装；没有输出说明 `prepare/build` 失败或没有包含 `lib`。
+```bash
+dsh plugin --profile web add .\cmjt-dsh-knowledge-*.tgz
+```
 
-> 安装日志里的 `@cmjt/dsh-knowledge@2.62.1` 是 `package.json` 的包名和版本，不是第二个插件。
+如果 DSH 报 `Cannot find module ...\@cmjt\dsh-knowledge\lib\index.js`（或报在旧的 `@sibetlyf` 路径下），说明装到的是没有 `lib/` 的源码。重新 `npm ci && npm pack` 后先确认 tarball 里有产物：
+
+```powershell
+tar -tzf .\cmjt-dsh-knowledge-2.62.1.tgz |
+  Select-String 'package/lib/index.js'
+```
+
+有输出才安装。
 
 ### 方式三：GitHub 源码
 
 ```bash
-dsh plugin --profile web add github:sibetlyf/dsh-knowledge
+dsh plugin --profile web add github:sibetlyf/dsh-knowledge#feat/native-repo
 ```
+
+必须带分支：默认分支 `main` 是 2.22 定制线（包名还是 `@sibetlyf/dsh-knowledge`），不是 moma 上发布的 2.62 线。
 
 GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.62.1`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
 
-### 修复 pnpm-workspace.yaml
+### 修复 pnpm-workspace.yaml（源码安装构建被拦截时）
 
 文件位置：
 
@@ -216,17 +214,15 @@ allowBuilds:
 
 如果 pnpm 日志打印了其他精确 key，以日志中的 key 为准。修改后重新运行安装命令。
 
+### 本地开发（link 依赖）
+
 本地开发时，Profile 使用 link 依赖：
 
 ```json
 "dsh-knowledge": "link:plugins/dsh-knowledge"
 ```
 
-`plugins/dsh-knowledge` 指向当前仓库。
-
-安装或升级后重启对应的 DSH Profile；`web` 请按实际使用的 Profile 调整。
-
-打开侧栏「知识库」创建知识库，在「项目与会话挂载」选择使用范围和写入模式。笔记不需要先挂载知识库；工作日报在「工作记录」中单独开启采集。
+`plugins/dsh-knowledge` 指向当前仓库。改完 `src/` 需要 `npm run build`，然后重启对应 DSH Profile（`web` 请按实际使用的 Profile 调整）；Client 热重载不等于 Host 已更新。
 
 ## 检索评测
 
