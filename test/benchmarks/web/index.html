@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH · 检索评测</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><div class="brand"><span class="mark"><i></i><i></i><i></i></span>DSH <span class="divider"></span>检索评测</div><div class="server"><button id="report" disabled>评测图表</button><button id="export" disabled>导出记录</button></div></header>
+<main>
+<div class="toolbar">
+<label>数据集<select id="dataset">
+<optgroup label="办公场景">
+<option value="enterprise">EnterpriseRAG · 企业知识库</option>
+<option value="qmsum">QMSum · 会议纪要</option>
+<option value="cuad">CUAD · 合同审阅</option>
+<option value="finance">FinanceBench · 财报查询</option>
+</optgroup>
+<optgroup label="其他场景">
+<option value="dolphin">DolphinBench · 工作与生活记忆</option>
+<option value="qasper">QASPER · 论文阅读</option>
+</optgroup>
+</select></label>
+<label>查询方式<select id="input"><option value="original">原始问题</option></select></label>
+<label>评测范围<select id="scope"><option value="all">全部题目</option><option value="10">前 10 题</option><option value="50">前 50 题</option><option value="filtered">当前筛选</option></select></label>
+<button id="settings"><span class="gear">⚙</span><span id="modelLabel">模型关闭</span></button>
+<button class="primary" id="start">▶　开始评测</button>
+</div>
+<div id="notice" role="status"></div>
+<section class="summary">
+<div class="stat"><span id="metric">Recall@10</span><strong id="score">—</strong><div class="meter"><i id="bar"></i></div></div>
+<div class="stat"><span>完整命中</span><strong id="complete">—</strong><small id="completeRatio"></small></div>
+<div class="stat"><span>空返回</span><strong id="empty">—</strong><small id="emptyRatio"></small></div>
+<div class="stat"><span>检索延迟 P50</span><strong id="p50">—</strong><small id="p95"></small></div>
+<div class="stat"><span>评测进度</span><strong id="progress">—</strong><small id="state"></small></div>
+</section>
+<div class="workspace">
+<section class="panel listPanel">
+<div class="panelHeader"><h2>题目列表 <span id="count"></span></h2><select id="history" aria-label="评测记录"></select></div>
+<div class="filters"><input id="search" type="search" placeholder="搜索题目或 ID" aria-label="搜索题目或 ID"><select id="scenario" aria-label="办公场景"></select><select id="filter" aria-label="按结果过滤"><option value="all">全部结果</option><option value="full">完整命中</option><option value="partial">部分命中</option><option value="miss">未命中</option><option value="empty">空返回</option></select></div>
+<div class="tableHead"><span>题目</span><span>命中</span><span id="metricHead">得分</span><span>耗时</span></div>
+<div id="list"></div>
+</section>
+<section class="panel detailPanel">
+<div class="panelHeader"><h2>逐题追踪</h2><button id="retry">重测此题</button></div>
+<div id="detail"></div>
+</section>
+</div>
+</main>
+<dialog id="charts">
+<div class="panelHeader"><h2>评测图表</h2><button id="closeCharts">关闭</button></div>
+<p id="chartSummary"></p>
+<div id="plots"></div>
+</dialog>
+<dialog id="config">
+<form id="modelForm">
+<div class="panelHeader"><h2>模型配置</h2><button type="button" id="close">关闭</button></div>
+<label>模型用途<select id="mode"><option value="off">关闭 · 仅检索</option><option value="rewrite">改写检索词</option><option value="answer">生成答案</option><option value="both">改写检索词并生成答案</option></select></label>
+<div id="credentials">
+<label>OpenAI 兼容 API 地址<input id="url" type="url" placeholder="https://api.openai.com/v1" value="https://api.openai.com/v1"></label>
+<label>模型名称<input id="model" placeholder="填写服务提供的模型 ID"></label>
+<label>API Key<input id="key" type="password" autocomplete="new-password" placeholder="本地无鉴权服务可留空"></label>
+<p>改写会发送题目，生成答案还会发送检索片段。密钥仅在当前页面和请求内存中使用。测试连接会发送一条简短请求。</p>
+</div>
+<div id="connection" role="status"></div>
+<div class="actions"><button id="test" type="button">测试连接</button><button class="primary" type="submit">应用配置</button></div>
+</form>
+</dialog>
+</body>
+</html>

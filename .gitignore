@@ -6,3 +6,13 @@ cloud-data/
 *.log
 .env
 .DS_Store
+.qasper-cache/
+.qasper-results/
+.dolphinbench-cache/
+.dolphinbench-results/
+.enterpriserag-cache/
+.enterpriserag-results/
+.benchmark-results/
+.office-cache/
+.office-results/
+__pycache__/

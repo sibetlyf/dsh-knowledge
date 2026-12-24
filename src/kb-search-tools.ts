@@ -268,6 +268,20 @@ function entryToLexiconDocument(entry: KnowledgeEntry): LexiconCorpusDocument {
 }
 
 export interface KbSearchToolsOptions {
+  /** Optional local diagnostics, including searches with no returned references. */
+  onSearchTrace?: (trace: {
+    snapshot: RetrievalSnapshot
+    analysis: QueryFilterAnalysis
+    candidateDepth: number
+    sourceEntries: readonly KnowledgeEntry[]
+    wiki: readonly RetrievalReference[]
+    source: readonly RetrievalReference[]
+    ranked: readonly RetrievalReference[]
+    direct: readonly RetrievalReference[]
+    limit: number
+    adaptiveOptions?: Parameters<typeof adaptiveCutoff>[2]
+    cutoff?: { cutoffReason: string; topScore: number; totalQualified: number }
+  }) => void
   showAiKnowledgeBase?: () => boolean
   /** 过滤词典 JSON 路径；缺省从本地 provider 数据库位置推导，未指定且无法推导时仅用内存词典。 */
   lexiconPath?: string
@@ -472,6 +486,16 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       const snapshot = {
         ...newSnapshot('kb_search', exec, query, mode, counts, references, relations),
         offset, hasMore, searchMode,
+      }
+      if (options.onSearchTrace) {
+        const { cutoffReason, topScore, totalQualified } = adaptiveCut ?? {}
+        options.onSearchTrace({
+          snapshot, analysis, candidateDepth, sourceEntries, wiki: wikiKeyword, source: sourceKeyword,
+          ranked: adaptiveEligible, direct: directPage, limit,
+          ...(adaptiveOptions && { adaptiveOptions }),
+          ...(cutoffReason !== undefined && topScore !== undefined && totalQualified !== undefined
+            && { cutoff: { cutoffReason, topScore, totalQualified } }),
+        })
       }
       recordSnapshot(provider, exec, snapshot)
       return formatReferences(references, {

@@ -19,7 +19,7 @@ function makePages(count) {
   })
 }
 
-function makeTools(pages, entries = []) {
+function makeTools(pages, entries = [], options = {}) {
   const recorded = []
   const provider = {
     trinity: { recordRetrievalSnapshot: (sessionId, snapshot) => recorded.push({ sessionId, snapshot }) },
@@ -27,7 +27,7 @@ function makeTools(pages, entries = []) {
     listWikiPages: () => pages,
     search: async () => entries.map(entry => ({ entry, score: 1 })),
   }
-  const tools = createKbSearchTools({}, provider)
+  const tools = createKbSearchTools({}, provider, options)
   const tool = new Map(tools.map(item => [item.name, item])).get('kb_search')
   const exec = {
     callId: 'call-page',
@@ -36,6 +36,19 @@ function makeTools(pages, entries = []) {
   }
   return { tool, exec, recorded }
 }
+
+test('optional diagnostics keep candidates and empty searches without changing retrieval snapshots', async () => {
+  const traces = []
+  const { tool, exec, recorded } = makeTools(makePages(12), [], { onSearchTrace: trace => traces.push(trace) })
+  await tool.execute({ query: 'PPT 模板', limit: 2 }, exec)
+  assert.equal(traces[0].ranked.length, 12)
+  assert.equal(traces[0].direct.length, 2)
+  assert.deepEqual(traces[0].snapshot, recorded[0].snapshot)
+  await tool.execute({ query: '不存在的项目名称' }, exec)
+  assert.equal(traces[1].snapshot.counts.returned, 0)
+  assert.equal(traces[1].cutoff.cutoffReason, 'empty')
+  assert.equal(recorded.length, 1)
+})
 
 test('kb_search compact mode pages through 40+ precise results with stable numbering', async () => {
   const { tool, exec, recorded } = makeTools(makePages(60))

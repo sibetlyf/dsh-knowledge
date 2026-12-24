@@ -228,6 +228,14 @@ allowBuilds:
 
 打开侧栏「知识库」创建知识库，在「项目与会话挂载」选择使用范围和写入模式。笔记不需要先挂载知识库；工作日报在「工作记录」中单独开启采集。
 
+## 检索评测
+
+[评测工作台](test/benchmarks/README.md) 支持逐题追踪、图表和记录导出。
+
+本地检索评测可运行 `npm run eval:qasper`，自动下载 QASPER、解析并建立隔离知识库，再生成无模型抽取式 Wiki 和 `kb_search` 测评报告。具体参数和计分口径见 [QASPER 评测说明](test/benchmarks/qasper-evaluation.md)。
+
+`npm run eval:qasper:official` 使用原始 QASPER 评分脚本测量论文内 Evidence F1；`npm run eval:dolphinbench` 基于 DolphinBench 人工标注执行无模型历史消息检索诊断，详见 [DolphinBench 评测说明](test/benchmarks/dolphinbench-evaluation.md)。
+
 ## 使用边界
 
 未挂载知识库不召回、不回写。笔记默认不参与知识自动回写，引用笔记不授予修改或删除权限；修改按工具确认流程执行。日报采集默认关闭，不补采历史会话。远程模式不做隐式双向同步；公开访问应配置认证，升级前备份数据。
