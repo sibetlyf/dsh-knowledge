@@ -7,14 +7,20 @@
 
 ## 一、后端架构与存储目录
 
-### 1.1 物理存储路径定位
+### 1.1 物理存储路径与全来源统一管理模型
 后端启动时按以下顺序定位磁盘目录（[config.ts](../src/config.ts)、[index.ts](../src/index.ts)）：
 1. **数据库文件路径**：优先读取配置项 `config.databasePath`（如 `G:\dsh-knowledge\knowledge.sqlite`）；未配置时由 `defaultKnowledgeDirectory()` 回退到 DSH 默认数据目录。
-2. **同级派生目录**（以 `dataDir = dirname(databasePath)` 为根目录）：
-   - `artifacts/`（归档原件目录）：保存 `index.json` 与按 SHA-256 分桶的 `blobs/xx/<sha>.<ext>` 原始文件副本。
+2. **统一文件管理（手动上传 / 对话上传附件 / 对话最终制品 / 外链文件）**：
+   - 所有托管文件（前端手动上传、对话中用户上传的附件、对话最终制品 `present`）统一按 SHA-256 归档到 `artifacts/blobs/<sha前2位>/<sha>.<ext>`，并**同步写入 SQLite 三张表**作为单一事实源：
+     - `knowledge_entries`：标题、提取后的正文、状态、标签与版本；
+     - `knowledge_document_sources`：`storage_mode = 'managed'`（外链文件为 `'linked'`）、真实磁盘绝对路径 `source_path`、字节大小 `source_size`、SHA-256 与扩展名；
+     - `knowledge_entry_meta`：文件夹归属 `folder_id`、来源分类 `source_kind`（`upload` / `generated` / `web_clip` / `chat_note`）、解析状态与页数/字数/OCR 指标。
+   - 历史已归档文件会在启动时由 `backfillArtifactSources()` 自动回填至上述 SQLite 表；新入库的对话附件与最终制品同样通过 `GET /events`（SSE）实时推送前端刷新。
+3. **同级派生目录**（以 `dataDir = dirname(databasePath)` 为根目录）：
+   - `artifacts/`：托管原件归档目录（`blobs/` 与兼容索引 `index.json`）。
    - `office-preview/`：Office（Word / Excel / PPT）转 PDF 预览缓存目录。
    - `git-sync/`、`ocr/` 等功能子目录。
-3. **数据库引擎**：基于 Node 内置 `node:sqlite`（`DatabaseSync`）管理单库 SQLite（WAL 模式）及 FTS5 全文检索虚拟表。
+4. **数据库引擎**：基于 Node 内置 `node:sqlite`（`DatabaseSync`）管理单库 SQLite（WAL 模式）及 FTS5 全文检索虚拟表。
 
 ### 1.2 前端接入与鉴权约定
 - **动态基地址（兼容反向代理子路径）**：启动时使用 `withBrowserBasePath()`（[base-path.ts](../src/base-path.ts)）兼容云端反代前缀（如 `/moma-3/`），请求 `GET <basePath>/knowledge-control/v1/connection` 获取实际 `apiBase`。

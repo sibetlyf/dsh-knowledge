@@ -390,6 +390,9 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     managementProvider.onDocumentsChanged = ids => hierarchyIndex?.enqueue(ids)
   }
 
+  const eventBus = new KnowledgeEventBus()
+  runtime.effect(() => () => eventBus.closeAll(), 'dsh-knowledge.event-bus')
+
   const artifactArchiver = resolved.artifactArchiveEnabled && resolved.databasePath !== undefined && resolved.databasePath !== ':memory:'
     ? new ArtifactArchiver({        root: resolved.artifactArchivePath ?? join(dirname(resolved.databasePath), 'artifacts'),
         provider,
@@ -469,6 +472,14 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             sourceFileName: input.sourceFileName,
             rawText: input.rawText,
             ...(callModel ? { callModel } : {}),
+          })
+        },
+        onArchived: event => {
+          eventBus.publish(event.action === 'updated' ? 'doc.updated' : 'doc.created', {
+            entryId: event.documentId,
+            title: event.title,
+            action: event.action,
+            sessionId: event.sessionId,
           })
         },
         logger: runtime.logger,
@@ -931,9 +942,6 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   })
 
   // Wiki 持久化多并发编译队列（落盘防崩溃 + 默认 3 并发 + 3 次重试 + 实时同步到左侧「后台任务」面板）
-  const eventBus = new KnowledgeEventBus()
-  runtime.effect(() => () => eventBus.closeAll(), 'dsh-knowledge.event-bus')
-
   const wikiBuildQueue = managementProvider === undefined
     ? undefined
     : new WikiBuildQueue({

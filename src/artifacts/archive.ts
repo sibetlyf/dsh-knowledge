@@ -669,9 +669,39 @@ export class ArtifactArchiver {
       })
     }
     if (recognition !== undefined) this.queueRecognition({ ...recognition, entryId: entry.id, blob })
-    const ocrQuality = recognition !== undefined
+    const ocrQuality: '' | 'high' | 'medium' | 'low' = recognition !== undefined
       ? (textLength >= 300 ? 'high' : textLength >= 60 ? 'medium' : 'low')
       : ''
+    // 统一将所有托管文件（手动上传 / 对话上传附件 / 最终制品）的路径与元信息写入 SQLite 单一事实源
+    const managedPath = join(this.options.root, blob)
+    const providerWithManaged = this.options.provider as unknown as {
+      registerManagedFileSource?: (data: {
+        entryId: string
+        sourcePath: string
+        sha256?: string
+        sizeBytes?: number
+        extension?: string
+        originalFilename?: string
+        sourceKind?: 'upload' | 'generated' | 'web_clip' | 'chat_note'
+        pageCount?: number
+        charCount?: number
+        isOcr?: boolean
+        ocrQuality?: '' | 'high' | 'medium' | 'low'
+      }) => void
+    }
+    providerWithManaged.registerManagedFileSource?.({
+      entryId: entry.id,
+      sourcePath: managedPath,
+      sha256,
+      sizeBytes: input.bytes.length,
+      extension: input.extension,
+      originalFilename: input.display,
+      sourceKind: input.source === 'upload' ? 'upload' : 'generated',
+      ...(pdfPages > 0 ? { pageCount: pdfPages } : {}),
+      charCount: content.text.length,
+      isOcr: recognition !== undefined,
+      ocrQuality,
+    })
     return item(action, entry.id, {
       ...this.itemDetails(input, baseId, draft, paper),
       ...(pdfPages > 0 ? { pageCount: pdfPages } : {}),

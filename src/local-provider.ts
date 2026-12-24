@@ -178,7 +178,66 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (this.dbPath !== ':memory:') this.scheduleLinkedOcr(1500)
   }
 
-  /** Artifact docs already carry entryId; expose their original/blob path as a managed source. */
+  /** 将托管文件（手动上传 / 对话上传附件 / 对话最终制品）统一落库至 knowledge_document_sources 与 knowledge_entry_meta。 */
+  registerManagedFileSource(input: {
+    entryId: string
+    sourcePath: string
+    sha256?: string
+    sizeBytes?: number
+    extension?: string
+    originalFilename?: string
+    sourceKind?: 'upload' | 'generated' | 'web_clip' | 'chat_note'
+    pageCount?: number
+    charCount?: number
+    isOcr?: boolean
+    ocrQuality?: '' | 'high' | 'medium' | 'low'
+    folderId?: string
+  }): void {
+    this.assertOpen()
+    let size = input.sizeBytes ?? 0
+    let mtime = 0
+    try {
+      if (input.sourcePath && existsSync(input.sourcePath)) {
+        const info = statSync(input.sourcePath)
+        size = info.size
+        mtime = Math.trunc(info.mtimeMs)
+      }
+    } catch {}
+    const ext = (input.extension ?? '').replace(/^\./u, '').toLowerCase()
+    this.db.prepare(`
+      INSERT INTO knowledge_document_sources(
+        entry_id,storage_mode,source_path,source_sha256,source_mtime_ms,source_size,
+        extension,fuel_role,locator_map_json,table_schema_json,last_parsed_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(entry_id) DO UPDATE SET
+        storage_mode='managed',
+        source_path=excluded.source_path,
+        source_sha256=excluded.source_sha256,
+        source_mtime_ms=excluded.source_mtime_ms,
+        source_size=excluded.source_size,
+        extension=excluded.extension,
+        last_parsed_at=excluded.last_parsed_at
+    `).run(
+      input.entryId, 'managed', input.sourcePath, input.sha256 ?? '', mtime, size,
+      ext, 'none', '[]', null, nowIso(),
+    )
+    this.v14.upsertEntryMeta(input.entryId, {
+      ...(input.folderId !== undefined ? { folderId: input.folderId } : {}),
+      parseStatus: 'ready',
+      parseStage: '已完成',
+      parseProgress: 100,
+      parseError: '',
+      ...(input.pageCount !== undefined && input.pageCount > 0 ? { pageCount: input.pageCount } : {}),
+      ...(input.charCount !== undefined ? { charCount: input.charCount } : {}),
+      ...(input.isOcr !== undefined ? { isOcr: input.isOcr } : {}),
+      ...(input.ocrQuality !== undefined ? { ocrQuality: input.ocrQuality } : {}),
+      ...(input.sourceKind !== undefined ? { sourceKind: input.sourceKind } : {}),
+      ...(input.originalFilename !== undefined ? { originalFilename: input.originalFilename } : {}),
+      ...(input.sha256 !== undefined ? { contentSha256: input.sha256 } : {}),
+    })
+  }
+
+  /** Artifact docs already carry entryId; expose their managed archive path and v1.4 metadata uniformly in SQLite. */
   private backfillArtifactSources(): void {
     if (this.dbPath === ':memory:') return
     const root = join(dirname(this.dbPath), 'artifacts')
@@ -200,15 +259,37 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const blob = typeof record.blob === 'string' ? record.blob : ''
       if (entryId.length === 0) continue
       const original = typeof record.path === 'string' ? record.path : ''
-      const source = original.length > 0 && existsSync(original) ? original : blob.length > 0 ? join(root, blob) : ''
-      if (source.length === 0 || !existsSync(source)) continue
+      // 优先使用稳定的托管归档副本路径，确保所有上传/对话附件/最终制品统一由资料库管理
+      const blobFull = blob.length > 0 ? join(root, blob) : ''
+      const source = blobFull.length > 0 && existsSync(blobFull)
+        ? blobFull
+        : (original.length > 0 && existsSync(original) ? original : '')
+      if (source.length === 0) continue
       let size = Number(record.size ?? 0)
       let mtime = 0
       try { const info = statSync(source); size = info.size; mtime = Math.trunc(info.mtimeMs) } catch {}
+      const sha256 = String(record.sha256 ?? '')
+      const ext = String(record.extension ?? '').replace(/^\./u, '').toLowerCase()
       insert.run(
-        entryId, 'managed', source, String(record.sha256 ?? ''), mtime, size,
-        String(record.extension ?? ''), 'none', '[]', null, nowIso(),
+        entryId, 'managed', source, sha256, mtime, size,
+        ext, 'none', '[]', null, nowIso(),
       )
+      // 仅对尚未建立 v1.4 元数据的历史条目回填，不覆盖用户已设置的目录/状态
+      if (!this.v14.getEntryMeta(entryId)) {
+        const rawSrc = typeof record.source === 'string' ? record.source : ''
+        const sourceKind: 'upload' | 'generated' = rawSrc === 'upload' ? 'upload' : 'generated'
+        const display = typeof record.display === 'string' ? record.display : ''
+        const textChars = Number(record.textChars ?? 0)
+        this.v14.upsertEntryMeta(entryId, {
+          parseStatus: 'ready',
+          parseStage: '已完成',
+          parseProgress: 100,
+          sourceKind,
+          originalFilename: display,
+          contentSha256: sha256,
+          ...(textChars > 0 ? { charCount: textChars } : {}),
+        })
+      }
     }
   }
 
