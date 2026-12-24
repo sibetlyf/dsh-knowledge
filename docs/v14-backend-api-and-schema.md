@@ -224,7 +224,7 @@
 | `DELETE /documents/upload/:jobId` | 取消上传任务 | 返回 `{ cancelled, jobId }` |
 | `POST /docs/:id/reparse` | 解析失败手动重试 | 返回 `{ ok, status }` |
 | `POST /web-clip` | 粘贴链接网页剪藏 | Body `{ url, knowledgeBaseId?, group? }` |
-| `POST /documents/from-chat` | 对话沉淀（整条回答 / 圈选文字） | Body `{ mode: 'full_reply'\|'selection', content, title?, sessionId?, chatMessageId?, folderId?, linkedArtifactIds?: string[] }`；支持 `chatMessageId` 幂等防重与已入库产物关联去重 |
+| `POST /documents/from-chat` | 对话沉淀（整条回答 / 圈选文字，支持 AI 自动命名） | Body `{ mode: 'full_reply'\|'selection', content, title?, sessionId?, chatMessageId?, folderId?, linkedArtifactIds?: string[] }`；未传 `title` 时自动调用默认模型生成简明标题（5s 超时自动回退正文截取），支持 `chatMessageId` 幂等防重与已入库产物关联去重 |
 
 ### 3.6 预览、在线编辑、OCR 更正、引用反查、审计与导出
 | 方法与路径 | 功能说明 | 关键参数 / 返回 |

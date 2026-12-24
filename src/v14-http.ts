@@ -81,6 +81,7 @@ export interface V14HttpDeps {
   artifactsTotalBytes?: () => Promise<number>
   cancelUploadJob?: (jobId: string) => boolean
   reparseDocument?: (entryId: string) => Promise<{ ok: boolean; status: string; message?: string }>
+  generateChatNoteTitle?: (input: { content: string; mode: 'full_reply' | 'selection' }) => Promise<string | undefined>
   eventBus?: KnowledgeEventBus
 }
 
@@ -266,9 +267,20 @@ export async function handleV14Http(
         }
         const folderId = typeof body.folderId === 'string' ? body.folderId.trim() : ''
         const folder = folderId ? v14.getFolder(folderId) : undefined
-        const rawTitle = typeof body.title === 'string' && body.title.trim().length > 0
+        let rawTitle = typeof body.title === 'string' && body.title.trim().length > 0
           ? body.title.trim().slice(0, 80)
-          : content.replace(/^#+\s*/u, '').replace(/\s+/gu, ' ').slice(0, 36) || '对话沉淀'
+          : ''
+        if (!rawTitle && deps.generateChatNoteTitle) {
+          try {
+            const generated = await deps.generateChatNoteTitle({ content, mode })
+            if (generated && generated.trim().length > 0) {
+              rawTitle = generated.trim().replace(/^["'《「【]+|["'》」】]+$/gu, '').slice(0, 40)
+            }
+          } catch { /* 模型命名失败时静默回退到正文截取 */ }
+        }
+        if (!rawTitle) {
+          rawTitle = content.replace(/^#+\s*/u, '').replace(/\s+/gu, ' ').slice(0, 36) || '对话沉淀'
+        }
         const uniqueTitle = v14.resolveAutoUniqueTitle(rawTitle, folder?.id ?? '')
         const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
         const linkedArtifactIds = Array.isArray(body.linkedArtifactIds)
@@ -302,6 +314,7 @@ export async function handleV14Http(
           sourceKind: 'chat_note',
           chatMessageId: mode === 'full_reply' ? chatMessageId : '',
           linkedArtifactIds,
+          updatedBy: '当前账号',
         })
         v14.appendAuditLog({
           entryId: created.id,

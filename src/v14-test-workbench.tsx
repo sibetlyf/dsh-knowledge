@@ -47,6 +47,8 @@ interface V14Doc {
   suggestArchive: boolean
   archived: boolean
   filePath?: string
+  sourceUrl?: string
+  sourceSessionId?: string
   updatedAt: string
   updatedBy: string
 }
@@ -272,7 +274,7 @@ export function V14TestWorkbench(props: {
   onExit: () => void
   onOpenWiki: () => void
   onOpenEditor?: ((doc: V14Doc) => void) | undefined
-  renderChatPane?: ((doc: V14Doc | undefined) => ReactNode) | undefined
+  renderChatPane?: ((doc: V14Doc | undefined, overrideSessionId?: string) => ReactNode) | undefined
 }): ReactElement {
   const { apiBase } = props
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -282,8 +284,11 @@ export function V14TestWorkbench(props: {
   const [quota, setQuota] = useState<StorageQuota>()
   const [docs, setDocs] = useState<V14Doc[]>([])
   const [loading, setLoading] = useState(false)
-  const [toast, setToast] = useState('')
+  const [toast, setToast] = useState<{ text: string; actionLabel?: string; onAction?: () => void }>()
   const [dragOver, setDragOver] = useState(false)
+  const [chatSessionOverride, setChatSessionOverride] = useState<string | undefined>()
+  const [chatSelectionPop, setChatSelectionPop] = useState<{ text: string; x: number; y: number }>()
+  const chatWrapRef = useRef<HTMLDivElement>(null)
 
   // 导航与筛选状态
   const [nav, setNav] = useState<'all' | 'uncategorized' | 'archived' | `folder:${string}`>('all')
@@ -357,9 +362,44 @@ export function V14TestWorkbench(props: {
     return () => window.removeEventListener('keydown', onKey)
   }, [ctxMenu])
 
-  const notify = (msg: string) => {
-    setToast(msg)
-    window.setTimeout(() => setToast(cur => (cur === msg ? '' : cur)), 3200)
+  const notify = (msg: string, action?: { label: string; onClick: () => void }) => {
+    const next = action ? { text: msg, actionLabel: action.label, onAction: action.onClick } : { text: msg }
+    setToast(next)
+    window.setTimeout(() => setToast(cur => (cur === next ? undefined : cur)), action ? 5500 : 3200)
+  }
+
+  const openEntryById = async (entryId: string) => {
+    await reloadAllRef.current()
+    setDocs(cur => {
+      const hit = cur.find(d => d.id === entryId)
+      if (hit) openPreview(hit)
+      return cur
+    })
+  }
+
+  const saveFromChat = async (mode: 'full_reply' | 'selection', content: string, chatMessageId = '') => {
+    const text = content.trim()
+    if (!text) { notify('未检测到可沉淀的对话文字'); return }
+    try {
+      const r = await apiJson<{ deduplicated?: boolean; entryId: string; title: string; message: string }>(apiBase, 'documents/from-chat', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode,
+          content: text,
+          folderId: activeFolderId === 'uncategorized' ? '' : activeFolderId,
+          ...(chatSessionOverride || activeDoc?.sourceSessionId ? { sessionId: chatSessionOverride || activeDoc?.sourceSessionId } : {}),
+          ...(chatMessageId ? { chatMessageId } : {}),
+        }),
+      })
+      setChatSelectionPop(undefined)
+      await reloadAllRef.current()
+      notify(r.deduplicated ? `已加入资料库《${r.title}》` : `已加入资料库《${r.title}》`, {
+        label: '查看',
+        onClick: () => { void openEntryById(r.entryId) },
+      })
+    } catch (err) {
+      notify(`沉淀失败：${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   const activeFolderId = nav.startsWith('folder:') ? nav.slice(7) : nav === 'uncategorized' ? 'uncategorized' : ''
@@ -829,7 +869,20 @@ export function V14TestWorkbench(props: {
 
   return (
     <div className="dsh-v14-shell" onClick={() => { if (moreMenuOpen) setMoreMenuOpen(false); if (newMenuOpen) setNewMenuOpen(false); if (ctxMenu) setCtxMenu(undefined) }}>
-      {toast && <div className="dsh-v14-toast" role="status">{toast}</div>}
+      {toast && (
+        <div className="dsh-v14-toast" role="status" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span>{toast.text}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              style={{ border: 0, borderRadius: 6, background: 'rgba(255,255,255,0.2)', color: '#fff', padding: '2px 9px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+              onClick={() => { const fn = toast.onAction; setToast(undefined); fn?.() }}
+            >
+              {toast.actionLabel}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 顶栏 */}
       <header className="dsh-v14-topbar">
@@ -1300,18 +1353,76 @@ export function V14TestWorkbench(props: {
             </div>
 
             {rightTab === 'chat' ? (
-              <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                {activeDoc && (
-                  <div style={{ padding: '8px 14px', background: 'rgba(79,70,229,0.06)', borderBottom: '1px solid var(--knowledge-border, #e2e8f0)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span>📎 已引用当前资料《<strong>{activeDoc.title}</strong>》</span>
-                    <button type="button" className="dsh-v14-micro-btn" title="移除引用" onClick={() => setActiveDoc(undefined)}>×</button>
-                  </div>
-                )}
-                <div style={{ flex: 1, minHeight: 0 }}>
-                  {props.renderChatPane ? props.renderChatPane(activeDoc) : (
+              <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+                <div style={{ padding: '7px 14px', background: 'rgba(79,70,229,0.06)', borderBottom: '1px solid var(--knowledge-border, #e2e8f0)', fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {activeDoc ? (
+                    <>
+                      <span>📎 已引用当前资料《<strong>{activeDoc.title}</strong>》</span>
+                      <button type="button" className="dsh-v14-micro-btn" title="移除引用" onClick={() => setActiveDoc(undefined)}>×</button>
+                    </>
+                  ) : (
+                    <span style={{ color: '#64748b' }}>选中对话文字可浮出「加入资料库」，或点右侧保存最新回答</span>
+                  )}
+                  <button
+                    type="button"
+                    className="dsh-v14-btn is-sm"
+                    style={{ marginLeft: 'auto' }}
+                    title="将当前对话中最新一条 AI 回答沉淀入资料库（自动命名、防重）"
+                    onClick={() => {
+                      const root = chatWrapRef.current
+                      const sel = window.getSelection()?.toString().trim() ?? ''
+                      if (sel.length >= 4 && root?.contains(window.getSelection()?.anchorNode ?? null)) {
+                        void saveFromChat('selection', sel)
+                        return
+                      }
+                      // 提取对话容器内最后一条回复文本
+                      const nodes = root ? Array.from(root.querySelectorAll('[data-role="assistant"], .markdown-body, article, [class*="assistant"], [class*="message"]')) : []
+                      const lastText = nodes.reverse().map(n => (n.textContent ?? '').trim()).find(t => t.length >= 8)
+                      if (lastText) {
+                        const msgKey = `chat:${lastText.slice(0, 64)}:${lastText.length}`
+                        void saveFromChat('full_reply', lastText, msgKey)
+                        return
+                      }
+                      const manual = window.prompt('未识别到回答气泡，可粘贴回答内容沉淀入资料库：')
+                      if (manual?.trim()) void saveFromChat('full_reply', manual.trim())
+                    }}
+                  >
+                    📥 加入资料库
+                  </button>
+                </div>
+                <div
+                  ref={chatWrapRef}
+                  style={{ flex: 1, minHeight: 0, position: 'relative' }}
+                  onMouseUp={() => {
+                    const sel = window.getSelection()
+                    const text = sel?.toString().trim() ?? ''
+                    if (text.length >= 4 && sel && sel.rangeCount > 0 && chatWrapRef.current?.contains(sel.anchorNode)) {
+                      const rect = sel.getRangeAt(0).getBoundingClientRect()
+                      setChatSelectionPop({
+                        text,
+                        x: Math.min(Math.max(12, rect.left + rect.width / 2 - 70), window.innerWidth - 170),
+                        y: Math.max(56, rect.top - 38),
+                      })
+                    } else if (chatSelectionPop) {
+                      setChatSelectionPop(undefined)
+                    }
+                  }}
+                >
+                  {props.renderChatPane ? props.renderChatPane(activeDoc, chatSessionOverride) : (
                     <div className="dsh-v14-empty">点击左侧资料即可自动带入当前对话上下文</div>
                   )}
                 </div>
+                {chatSelectionPop && (
+                  <button
+                    type="button"
+                    className="dsh-v14-btn is-primary is-sm"
+                    style={{ position: 'fixed', left: chatSelectionPop.x, top: chatSelectionPop.y, zIndex: 1600, boxShadow: '0 6px 18px rgba(15,23,42,0.22)' }}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => { void saveFromChat('selection', chatSelectionPop.text) }}
+                  >
+                    📥 圈选加入资料库
+                  </button>
+                )}
               </div>
             ) : !activeDoc ? (
               <div className="dsh-v14-empty">
@@ -1373,6 +1484,20 @@ export function V14TestWorkbench(props: {
                     <span>格式：{activeDoc.format.toUpperCase()} · {fmtBytes(activeDoc.sizeBytes)}</span>
                     <span>目录：{activeDoc.folderPath || '未分类'}</span>
                     <span>被引用：<strong>{citations.length}</strong> 次</span>
+                    {activeDoc.sourceSessionId && activeDoc.sourceSessionId !== 'manual-upload' && (
+                      <button
+                        type="button"
+                        className="dsh-v14-btn is-sm is-ghost"
+                        style={{ height: 22, padding: '0 7px', color: '#4f46e5' }}
+                        onClick={() => {
+                          setChatSessionOverride(activeDoc.sourceSessionId)
+                          setRightTab('chat')
+                          setPreviewFullscreen(false)
+                        }}
+                      >
+                        🔗 回到来源对话
+                      </button>
+                    )}
                     {activeDoc.isOcr && (
                       <span style={{ padding: '1px 6px', borderRadius: 4, background: activeDoc.ocrQuality === 'low' ? '#fef2f2' : '#eef2ff', color: activeDoc.ocrQuality === 'low' ? '#dc2626' : '#4338ca' }}>
                         文字识别 · {activeDoc.ocrQuality === 'high' ? '高' : activeDoc.ocrQuality === 'low' ? '低（建议核对）' : '中'}

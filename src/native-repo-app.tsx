@@ -2486,8 +2486,9 @@ export function KnowledgeNativeRepo({
             })
           }}
           {...(sessionPane ? {
-            renderChatPane: doc => sessionPane({
+            renderChatPane: (doc, overrideSessionId) => sessionPane({
               apiBase,
+              ...(overrideSessionId ? { sourceSessionId: overrideSessionId } : doc?.sourceSessionId ? { sourceSessionId: doc.sourceSessionId } : {}),
               file: doc ? {
                 id: doc.id,
                 name: doc.title,

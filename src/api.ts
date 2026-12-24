@@ -361,6 +361,38 @@ async function dispatch(
       ...(options.storageStats ? { artifactsTotalBytes: async () => (await options.storageStats!()).totalBytes } : {}),
       ...(options.cancelUploadJob ? { cancelUploadJob: options.cancelUploadJob } : {}),
       ...(options.reparseDocument ? { reparseDocument: options.reparseDocument } : {}),
+      ...(options.wikiLlm && options.resolveWikiDefaultRoute ? {
+        generateChatNoteTitle: async ({ content, mode }: { content: string; mode: 'full_reply' | 'selection' }) => {
+          const route = await options.resolveWikiDefaultRoute!().catch(() => undefined)
+          if (!route) return undefined
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), 5000)
+          try {
+            let out = ''
+            for await (const chunk of options.wikiLlm!.stream({
+              provider: route.provider,
+              model: route.model,
+              system: '你是资料库命名助手。根据用户提供的对话内容，生成一个简明精准的中文资料标题（8~22字），不要加引号、书名号、序号或解释，只输出标题本身。',
+              messages: [{
+                id: randomUUID(),
+                role: 'user',
+                content: [{ type: 'text', text: `请为以下${mode === 'selection' ? '圈选片段' : '对话回答'}拟一个资料标题：\n\n${content.slice(0, 1200)}` }],
+                source: { kind: 'plugin', plugin: 'dsh-knowledge:chat-note-title' },
+              }],
+              maxTokens: 48,
+              temperature: 0.1,
+              signal: controller.signal,
+            })) {
+              if (chunk.type === 'text-delta' && typeof (chunk as { text?: string }).text === 'string') {
+                out += (chunk as { text: string }).text
+              }
+            }
+            return out.trim().split(/\r?\n/u)[0]?.trim() || undefined
+          } finally {
+            clearTimeout(timer)
+          }
+        },
+      } : {}),
       ...(options.eventBus ? { eventBus: options.eventBus } : {}),
     },
     method,
