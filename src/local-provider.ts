@@ -178,6 +178,13 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     if (this.dbPath !== ':memory:') this.scheduleLinkedOcr(1500)
   }
 
+  /** 从 FTS5 与中文预分词索引中移除指定条目（用于解析失败或归档隔离）。 */
+  removeEntryFromFts(entryId: string): void {
+    this.assertOpen()
+    try { this.db.prepare('DELETE FROM knowledge_fts WHERE knowledge_id=?').run(entryId) } catch {}
+    try { this.db.prepare('DELETE FROM knowledge_cjk_fts WHERE knowledge_id=?').run(entryId) } catch {}
+  }
+
   /** 将托管文件（手动上传 / 对话上传附件 / 对话最终制品）统一落库至 knowledge_document_sources 与 knowledge_entry_meta。 */
   registerManagedFileSource(input: {
     entryId: string

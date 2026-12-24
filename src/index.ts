@@ -1768,8 +1768,18 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                     const errMsg = error instanceof Error ? error.message : String(error)
                     job.status = 'failed'
                     job.error = errMsg
-                    // 失败留档：保留占位条目并标记 failed，支持预览/下载原件及点击「重试解析」
+                    // 失败留档：保留占位条目与原件路径，标记 failed 并移出搜索索引，支持下载原件与点击「重试解析」
                     if (placeholderId) {
+                      managementProvider.registerManagedFileSource({
+                        entryId: placeholderId,
+                        sourcePath: path,
+                        sha256,
+                        sizeBytes: input.bytes.byteLength,
+                        extension: extLower,
+                        originalFilename: input.name,
+                        sourceKind: 'upload',
+                        folderId,
+                      })
                       managementProvider.v14.upsertEntryMeta(placeholderId, {
                         folderId,
                         parseStatus: 'failed',
@@ -1780,6 +1790,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                         originalFilename: input.name,
                         contentSha256: sha256,
                       })
+                      managementProvider.removeEntryFromFts(placeholderId)
                       eventBus.publish('doc.progress', {
                         entryId: placeholderId,
                         parseStatus: 'failed',
