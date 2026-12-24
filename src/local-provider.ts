@@ -941,7 +941,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         if (!ftsQuery || cap <= 0) return []
         try {
           return this.db.prepare(`
-            SELECT ${JOINED_ENTRY_COLUMNS}, bm25(knowledge_fts, 0.0, 4.0, 1.0, 0.8) AS rank
+            SELECT ${JOINED_ENTRY_COLUMNS}, bm25(knowledge_fts, 0.0, 4.0, 1.0, 0.8) AS rank, 1 AS from_fts
             FROM knowledge_fts
             JOIN knowledge_entries e ON e.id = knowledge_fts.knowledge_id
             WHERE knowledge_fts MATCH ? AND e.status = 'active' AND ${scopeSql}${filterSql}
@@ -992,7 +992,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const score = text
         ? (lexScore >= 0.97 ? lexScore : Math.min(0.96, Math.max(lexScore, lexScore * 0.65 + bm25Signal * 0.35)))
         : lexScore
-      return { entry, score }
+      return { entry, score, ...(row.from_fts === 1 && rawRank < 0 ? { bm25Score: -rawRank } : {}) }
     })
     return (text ? this.recallRanking.boost(hits) : hits.sort((a, b) => b.entry.updatedAt.localeCompare(a.entry.updatedAt)))
       .slice(offset, offset + limit).map(hit => request.includePassage ? { ...hit, ...this.retrievalIndex.passage(hit.entry, text) } : hit)

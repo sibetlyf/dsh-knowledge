@@ -252,6 +252,8 @@ export interface SearchRequest {
 export interface SearchHit {
   entry: KnowledgeEntry
   score: number
+  /** Positive magnitude of SQLite BM25, when measured by the full-text index. */
+  bm25Score?: number
   passage?: import('./retrieval-passages.js').KnowledgePassage
   retrieval?: { source: 'index' | 'fallback'; indexVersion: number; documentVersion: number }
   /** Bounded re-ranking only; never used for relevance admission. */

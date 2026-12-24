@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { createKbSearchTools } from '../lib/kb-search-tools.js'
+import { registerMinimalKbTools } from '../lib/kb-tools.js'
 import { KNOWLEDGE_ACTIVITY_PATH, registerKnowledgeActivityControl } from '../lib/activity-control.js'
 import { hybridConfidence, MAX_RRF_SCORE, searchWikiKeyword } from '../lib/knowledge-retrieval.js'
 
@@ -177,6 +178,8 @@ test('threshold confidence combines lexical/wiki confidence with final RRF score
   const top = hybridConfidence({ score: MAX_RRF_SCORE, confidence: 0.5 })
   const lower = hybridConfidence({ score: MAX_RRF_SCORE / 4, confidence: 0.5 })
   assert.ok(top > lower)
+  assert.ok(hybridConfidence({ score: MAX_RRF_SCORE / 2, keywordScore: 3, channels: ['source'] }) > 0.24)
+  assert.equal(hybridConfidence({ score: MAX_RRF_SCORE, confidence: 0.2, channels: ['source', 'wiki'] }), 0.52)
 })
 
 test('natural exhaustive query strips intent words before strict keyword matching', async () => {
@@ -186,4 +189,26 @@ test('natural exhaustive query strips intent words before strict keyword matchin
   assert.match(out, /PPT 模板 01\.pptx/)
   const ownership = await tool.execute({ query: '列出所有 所有权', mode: 'compact', limit: 10 }, exec)
   assert.match(ownership, /未在知识库中找到相关内容/)
+})
+
+test('adaptive broad queries stay bounded while explicit pagination remains available', async () => {
+  const pages = makePages(40).map((page, index) => ({ ...page, title: `Retrieval study ${index}`, summary: 'Retrieval evidence', contentMd: 'Retrieval experiment and evaluation results' }))
+  const { tool, exec } = makeTools(pages)
+  const adaptive = await tool.execute({ query: 'retrieval' }, exec)
+  assert.equal(adaptive.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 6)
+  const compact = await tool.execute({ query: 'retrieval', mode: 'compact', limit: 30 }, exec)
+  assert.equal(compact.split('\n').filter(line => /^\[\d+\] /.test(line)).length, 30)
+})
+
+test('kb_read can follow a Unicode evidence offset', async () => {
+  const registered = new Map()
+  const body = '😀'.repeat(120) + 'Evidence starts here. ' + 'filler '.repeat(100)
+  const provider = { get: async id => id === 'doc1' ? { id, title: 'Document', body, updatedAt: 'today' } : undefined, getWikiPage: async () => undefined }
+  const dispose = registerMinimalKbTools({ tools: { register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name) } } }, provider)
+  try {
+    const result = await registered.get('kb_read').execute({ id: 'doc1', offset: 120, maxChars: 500 }, { signal: new AbortController().signal })
+    assert.match(result, /正文范围 120–620/)
+    assert.match(result, /Evidence starts here/)
+    assert.doesNotMatch(result, /😀/)
+  } finally { dispose() }
 })

@@ -2,17 +2,19 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isAiKnowledgeBaseName } from './default-bases.js'
-import type { KnowledgeEntry } from './domain.js'
+import type { KnowledgeEntry, SearchHit } from './domain.js'
 import type { KnowledgeProvider } from './provider.js'
 import type { RuntimeContextLike, ToolDefinitionLike, ToolRunContextLike } from './runtime.js'
 import type { WikiPageRecord } from './wiki/store.js'
 import {
   RetrievalDocumentCache,
+  WikiGraphCache,
   blendGraphNeighbors,
   buildRelationStructure,
   formatReferences,
   hybridConfidence,
   rrfFuse,
+  sourceCopyFusionKeys,
   searchSourceKeyword,
   searchWikiKeyword,
   type RetrievalCounts,
@@ -28,6 +30,7 @@ import {
   type QueryFilterAnalysis,
 } from './retrieval-filter-lexicon.js'
 import { adaptiveCutoff, isExhaustiveQuery, stripExhaustiveIntent } from './retrieval/adaptive-search.js'
+import { selectKnowledgePassages } from './retrieval-passages.js'
 
 const textOutput = {
   schema: { type: 'string' },
@@ -41,7 +44,7 @@ function asRecord(raw: unknown): Record<string, unknown> {
 type KbSearchMode = 'full' | 'compact'
 const FULL_MAX_LIMIT = 10
 const COMPACT_MAX_LIMIT = 50
-const ADAPTIVE_MAX_DEFAULT = 25
+const ADAPTIVE_MAX_DEFAULT = 32
 const ADAPTIVE_MAX_EXHAUSTIVE = 50
 const ADAPTIVE_DETAIL_LIMIT = 6
 const CONFIDENCE_AUTO_MAX_FULL = 50
@@ -72,7 +75,7 @@ function parseMinConfidence(raw: unknown): number | undefined {
  * 解析返回条数策略：
  * 1. 显式传 limit → 尊重调用方指定的条数；
  * 2. 未传 limit 但传了 minConfidence → 按置信度门槛取全部合格结果（安全上限 50/100）；
- * 3. 都未传且 offset === 0 → 开启 Adaptive-k 动态数量截断（普通查询上限 25、汇总盘点类上限 50），不再死卡 5 条。
+ * 3. 都未传且 offset === 0 → 开启 Adaptive-k 动态数量截断（普通查询上限 32、宽泛单词上限 12、汇总盘点类上限 50），不再死卡 5 条。
  */
 function resolveSearchLimit(
   raw: unknown,
@@ -166,7 +169,7 @@ interface SearchContext {
   pages: WikiPageRecord[]
 }
 
-async function sourceEntriesFor(ctx: SearchContext, analysis: QueryFilterAnalysis, depth = 100): Promise<KnowledgeEntry[]> {
+async function sourceEntriesFor(ctx: SearchContext, analysis: QueryFilterAnalysis, depth = 100): Promise<Array<KnowledgeEntry & { bm25Score?: number; providerScore?: number }>> {
   const projectId = projectIdOf(ctx.exec)
   const knowledgeBaseIds = ctx.bases.filter(base => base.status === undefined || base.status === 'active').map(base => base.id)
   // 类型过滤词（PPT/PDF/表格…）不参与原文检索：用剩下的实质词找候选；
@@ -174,18 +177,18 @@ async function sourceEntriesFor(ctx: SearchContext, analysis: QueryFilterAnalysi
   const substantive = analysis.substantiveTerms.join(' ')
   const text = substantive.length > 0 ? substantive : (analysis.hasFilters ? '' : ctx.query)
   const target = Math.max(100, Math.min(300, Math.trunc(depth)))
-  const run = (queryText: string, offset: number): Promise<Array<{ entry: KnowledgeEntry }>> => ctx.provider.search({
+  const run = (queryText: string, offset: number): Promise<SearchHit[]> => ctx.provider.search({
     text: queryText,
     limit: 100,
     offset,
     knowledgeBaseIds,
     ...(projectId === undefined ? {} : { projectId }),
   }, ctx.exec.signal)
-  const attempt = async (queryText: string, offset: number): Promise<Array<{ entry: KnowledgeEntry }>> => {
+  const attempt = async (queryText: string, offset: number): Promise<SearchHit[]> => {
     try { return await run(queryText, offset) } catch { return [] }
   }
-  const collect = async (queryText: string): Promise<KnowledgeEntry[]> => {
-    const entries: KnowledgeEntry[] = []
+  const collect = async (queryText: string): Promise<Array<KnowledgeEntry & { bm25Score?: number; providerScore?: number }>> => {
+    const entries: Array<KnowledgeEntry & { bm25Score?: number; providerScore?: number }> = []
     const seen = new Set<string>()
     let offset = 0
     while (entries.length < target && offset <= MAX_OFFSET) {
@@ -195,7 +198,7 @@ async function sourceEntriesFor(ctx: SearchContext, analysis: QueryFilterAnalysi
       for (const hit of batch) {
         if (seen.has(hit.entry.id)) continue
         seen.add(hit.entry.id)
-        entries.push(hit.entry)
+        entries.push({ ...hit.entry, ...(typeof hit.bm25Score === 'number' ? { bm25Score: hit.bm25Score } : {}), ...(typeof hit.score === 'number' ? { providerScore: hit.score } : {}) })
         added += 1
         if (entries.length >= target) break
       }
@@ -320,6 +323,8 @@ function newSnapshot(
 export function createKbSearchTools(ctx: RuntimeContextLike, provider: KnowledgeProvider, options: KbSearchToolsOptions = {}): ToolDefinitionLike[] {
   const now = options.now ?? (() => Date.now())
   const documentCache = new RetrievalDocumentCache({ now })
+  const graphCache = new WikiGraphCache()
+  const sourceCopyCache: NonNullable<Parameters<typeof sourceCopyFusionKeys>[2]> = new Map()
   const lexiconFile = options.lexiconPath !== undefined && options.lexiconPath.trim().length > 0
     ? options.lexiconPath
     : providerLexiconPath(provider)
@@ -355,13 +360,13 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
 
   const kbSearch: ToolDefinitionLike = {
     name: 'kb_search',
-    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图扩展；返回带编号的引用（id、来源、摘要、关系、置信度）。原始资料与关系图是内部通道，不需要也不应分开调用。query 只放用户原话里的关键名词/动作词，不要加用户没提到的命名实体，也不要塞整段背景；工具会要求所有实质关键词同时命中，模板（模板文件）按元数据过滤，不会命中只在正文提到“模板”的普通文档。示例问法：查财报用 {"query":"中国移动 2026 财报 股息"}；找论文用 {"query":"论文 Agent 缓存"}；盘点用 {"query":"列出所有 PPT 模板","mode":"compact","limit":10}；阈值筛选用 {"query":"论文","mode":"compact","minConfidence":0.5}。传 query="目录" 看总览；需要分页时用 mode="compact" + offset；minConfidence 可过滤低置信度。',
+    description: '检索用户资料库的唯一入口：内部自动执行 Wiki 关键词 + 原始资料关键词（标题/文件名/正文整句加权）打分，按 RRF（k=60）融合成统一排序，再按原项目机制做关系图扩展；返回带编号的引用（id、来源、摘要、段落证据位置、关系、置信度）。原始资料与关系图是内部通道，不需要也不应分开调用。query 只放用户原话里的关键名词/动作词，不要加用户没提到的命名实体，也不要塞整段背景；中文及文件类型限定保留严格主体匹配，英文信息查询支持词形与部分关键词召回，模板（模板文件）按元数据过滤，不会命中只在正文提到“模板”的普通文档。示例问法：查财报用 {"query":"中国移动 2026 财报 股息"}；找论文用 {"query":"论文 Agent 缓存"}；盘点用 {"query":"列出所有 PPT 模板","mode":"compact","limit":10}；阈值筛选用 {"query":"论文","mode":"compact","minConfidence":0.5}。传 query="目录" 看总览；需要分页时用 mode="compact" + offset；minConfidence 可过滤低置信度。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        query: { type: 'string', description: '用户原话中的关键名词/动作词组合（主题 + 限定词，例如 "中国移动 2026 财报 股息"；不要写整句问题，不要附加用户没提到的人名/项目名）；所有实质关键词会同时命中。模板按元数据过滤；传 "目录" 查看全部资料库与最近文件。' },
-        limit: { type: 'integer', description: '返回条数：full 模式默认 5、最大 10；compact 批量模式最大 50（仍默认 5）。若同时传了 minConfidence 但省略 limit，则按置信度阈值返回全部合格结果（full 安全上限 50、compact 100），不再按默认 5 条硬截断。' },
+        query: { type: 'string', description: '用户原话中的关键名词/动作词组合（主题 + 限定词，例如 "中国移动 2026 财报 股息"；不要写整句问题，不要附加用户没提到的人名/项目名）；中文及文件类型限定使用严格主体匹配，英文信息查询支持合理的词形与部分关键词匹配。模板按元数据过滤；传 "目录" 查看全部资料库与最近文件。' },
+        limit: { type: 'integer', description: '返回条数：显式 limit 时 full 最大 10、compact 最大 50；省略 limit 时按置信度自适应返回。若同时传了 minConfidence 但省略 limit，则按置信度阈值返回全部合格结果（full 安全上限 50、compact 100），不再按默认 5 条硬截断。' },
         offset: { type: 'integer', description: '分页偏移，默认 0；同一 query 下用 0、10、20… 取后续结果；分页/批量时建议用 compact。' },
         mode: { type: 'string', enum: ['full', 'compact'], description: 'full（默认，带摘要）或 compact（紧凑批量清单，不带摘要）。' },
         minConfidence: { type: 'number', description: '可选 0..1 混合置信度门槛；低于门槛的结果会被过滤（阈值模式不混入图谱邻居）。只传它不传 limit 时按阈值取全部合格结果（有安全上限）。置信度 = 0.6×关键词/Wiki 置信度 + 0.4×最终 RRF/图谱得分归一化值；关键词基础分为 1-exp(-keywordScore/60)。' },
@@ -412,36 +417,50 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       const analysis = lexiconStore.analyze(query)
       const searchCtx: SearchContext = { provider, exec, query, limit, bases, pages }
       const searchOptions = { lexicon: lexiconStore.data, analysis, cache: documentCache }
-      const requestedDepth = autoByConfidence ? 300 : offset + limit
+      // Broad single-term questions are intrinsically underspecified. Keep their
+      // output compact while giving multi-term/exhaustive queries more candidates.
+      const broadAdaptive = adaptive && !exhaustive && !analysis.hasFilters && analysis.substantiveTerms.length <= 1
+      const englishInformationQuery = !analysis.hasFilters && analysis.substantiveTerms.length > 0
+        && analysis.substantiveTerms.every(term => /^[a-z0-9][a-z0-9_-]*$/u.test(term))
+      const adaptiveLimit = broadAdaptive ? Math.min(limit, englishInformationQuery ? 6 : 12) : limit
+      const requestedDepth = autoByConfidence ? 300 : offset + (broadAdaptive ? 25 : limit)
       const candidateDepth = Math.min(300, Math.max(requestedDepth * 4, 30))
       const wikiKeyword = searchWikiKeyword(pages, query, candidateDepth, searchOptions)
       const sourceEntries = await sourceEntriesFor(searchCtx, analysis, Math.min(300, Math.max(100, requestedDepth * 4)))
       const sourceKeyword = searchSourceKeyword(sourceEntries, query, candidateDepth, searchOptions)
+      const wikiHitIds = new Set(wikiKeyword.map(ref => ref.wikiSlug))
+      const fusionKeys = sourceCopyFusionKeys(pages.filter(page => wikiHitIds.has(page.slug)), sourceEntries, sourceCopyCache)
       // RRF（k=60）：Wiki 关键词排名 + 原始资料关键词排名各贡献 1/(60+rank)。
       const fused = rrfFuse([
         { channel: 'wiki', refs: wikiKeyword },
         { channel: 'source', refs: sourceKeyword },
-      ])
+      ], undefined, fusionKeys)
       const withHybridConfidence = (ref: RetrievalReference): RetrievalReference => {
         const keywordConfidence = confidenceOfReference(ref)
         const withKeyword = { ...ref, confidence: keywordConfidence }
-        return { ...withKeyword, hybridConfidence: hybridConfidence(withKeyword) }
+        const score = hybridConfidence(withKeyword)
+        const terms = analysis.substantiveTerms
+        const relaxedEnglish = adaptive && !exhaustive && !analysis.hasFilters && terms.length > 1 && terms.every(term => /^[a-z0-9][a-z0-9_-]*$/u.test(term))
+        const coverage = relaxedEnglish ? Math.min(1, (ref.matchedTerms?.length ?? 0) / terms.length) : 1
+        // Preserve partial matches as candidates but avoid letting one generic
+        // match receive the same ranking confidence as a complete query match.
+        return { ...withKeyword, hybridConfidence: Math.round(score * (0.65 + 0.35 * coverage) * 1_000) / 1_000 }
       }
       // minConfidence 使用混合置信度（关键词/Wiki 置信度 0.6 + 最终 RRF/图谱得分归一化 0.4）。
       const scoredFused = fused.map(withHybridConfidence)
       const eligible = scoredFused
         .filter(ref => minConfidence === undefined || (ref.hybridConfidence ?? 0) >= minConfidence)
 
-      // Adaptive-k 动态数量截断：有几篇真相关就返几篇（普通查询上限 25，汇总盘点上限 50），不再死卡 5 条。
+      // Adaptive-k 动态数量截断：有几篇真相关就返几篇（普通查询上限 32，宽泛单词上限 12，汇总盘点上限 50），不再死卡 5 条。
       // 必须先按 hybridConfidence 降序排列，否则 RRF 名次顺序与置信度顺序不一致会误判“断崖”。
       const adaptiveOptions = adaptive
         ? {
           minAbsoluteScore: exhaustive ? 0.18 : 0.24,
-          minRelativeRatio: exhaustive ? 0.30 : 0.42,
-          minKeep: 1,
-          maxKeep: limit,
+          minRelativeRatio: exhaustive ? 0.30 : (englishInformationQuery ? 0.75 : 0.58),
+          minKeep: exhaustive ? 1 : 6,
+          maxKeep: adaptiveLimit,
           buffer: exhaustive ? 2 : 1,
-          minDropRatio: exhaustive ? 0.25 : 0.18,
+          minDropRatio: exhaustive ? 0.25 : 0.30,
         }
         : undefined
       const adaptiveEligible = adaptive
@@ -456,7 +475,8 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
       // 避免关联邻居混进批量清单或导致翻页顺序漂移。
       const useGraph = searchMode === 'full' && offset === 0 && minConfidence === undefined
       const graphBase = adaptiveCut !== undefined ? adaptiveCut.items : fused
-      const graphResult = useGraph && graphBase.length > 0 ? blendGraphNeighbors(pages, graphBase, effectiveLimit) : undefined
+      const graph = graphBase.length > 0 ? graphCache.get(pages) : undefined
+      const graphResult = useGraph && graphBase.length > 0 ? blendGraphNeighbors(pages, graphBase, effectiveLimit, graph) : undefined
       let references = graphResult === undefined
         ? directPage
         : graphResult.references.map(withHybridConfidence)
@@ -466,8 +486,24 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         const floor = Math.max(adaptiveOptions.minAbsoluteScore, adaptiveCut.topScore * adaptiveOptions.minRelativeRatio)
         const directIds = new Set(directPage.map(ref => ref.id))
         const keptGraph = references.filter(ref => !directIds.has(ref.id) && (ref.hybridConfidence ?? 0) >= floor)
-        references = [...directPage, ...keptGraph].slice(0, limit)
+        references = [...directPage, ...keptGraph].slice(0, adaptiveLimit)
         graphHits = references.filter(ref => ref.channels.includes('graph')).length
+      }
+      if (searchMode === 'full') {
+        const detailLimit = adaptive ? ADAPTIVE_DETAIL_LIMIT : references.length
+        const sourcesById = new Map(sourceEntries.map(entry => [entry.id, entry]))
+        const pagesBySlug = new Map(pages.map(page => [page.slug, page]))
+        references = references.map((ref, index) => {
+          if (index >= detailLimit) return ref
+          const source = sourcesById.get(ref.sourceReadId ?? ref.readId)
+          const page = ref.wikiSlug === undefined ? undefined : pagesBySlug.get(ref.wikiSlug)
+          const body = source?.body ?? page?.contentMd
+          if (!body) return ref
+          const readId = source?.id ?? ref.readId
+          const passages = selectKnowledgePassages(body, query).map(passage => ({ ...passage, readId }))
+          if (passages.length === 0) return ref
+          return { ...ref, snippet: passages[0]!.text, evidencePassages: passages }
+        })
       }
       const mode: RetrievalSnapshot['mode'] = graphHits > 0 ? 'hybrid' : 'keyword'
       const hasMore = adaptiveCut !== undefined
@@ -482,7 +518,7 @@ export function createKbSearchTools(ctx: RuntimeContextLike, provider: Knowledge
         returned: references.length,
       }
       // compact / 分页 / 阈值模式也保留关系结构卡片（只用于展示，不增加引用）。
-      const relations = references.length > 0 ? buildRelationStructure(pages, references) : undefined
+      const relations = references.length > 0 ? buildRelationStructure(pages, references, undefined, graph) : undefined
       const snapshot = {
         ...newSnapshot('kb_search', exec, query, mode, counts, references, relations),
         offset, hasMore, searchMode,

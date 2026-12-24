@@ -6,12 +6,14 @@ import { join } from 'node:path'
 import test from 'node:test'
 import {
   RetrievalDocumentCache,
+  WikiGraphCache,
   blendGraphNeighbors,
   buildSnippet,
   countOccurrences,
   indexKeywordFields,
   planKeywordQuery,
   rrfFuse,
+  sourceCopyFusionKeys,
   scoreIndexedKeywordFields,
   scoreKeywordFields,
   searchSourceKeyword,
@@ -111,6 +113,55 @@ test('RRF only uses ranks and adds shared-channel contributions', () => {
   assert.deepEqual(byId.get('shared').channels, ['wiki', 'source'])
   assert.ok(byId.get('shared').score > byId.get('w1').score, 'item ranked in both lists rises')
   assert.equal(byId.get('s1').score, 1 / 62)
+})
+
+test('RRF merges a proven full-source Wiki copy but preserves a different or ambiguous source', () => {
+  const summary = 'This document explains a complete retrieval experiment with an explicit source.'
+  const finalParagraph = 'The last paragraph records the final observations and the evidence needed to reproduce the test.'
+  const entry = { id: 'source-id', knowledgeBaseId: 'kb', title: 'Retrieval, revised', body: `${summary}\n\n${finalParagraph}` }
+  const page = { kbId: 'kb', slug: 'wiki-copy', title: entry.title, summary, contentMd: `---\nsources: [${entry.title}]\n---\n## Content\n${entry.body}` }
+  const keys = sourceCopyFusionKeys([page], [entry])
+  const wiki = searchWikiKeyword([page], 'retrieval', 5)
+  const source = searchSourceKeyword([entry], 'retrieval', 5)
+  const fused = rrfFuse([{ channel: 'wiki', refs: wiki }, { channel: 'source', refs: source }], undefined, keys)
+  assert.equal(fused.length, 1)
+  assert.deepEqual(fused[0].channels, ['wiki', 'source'])
+  assert.equal(fused[0].sourceReadId, entry.id)
+  assert.equal(sourceCopyFusionKeys([page], [entry, { ...entry, id: 'other' }]).size, 0)
+  assert.equal(sourceCopyFusionKeys([{ ...page, contentMd: page.contentMd.replace(finalParagraph, 'Unrelated text') }], [entry]).size, 0)
+  const proofCache = new Map()
+  assert.equal(sourceCopyFusionKeys([page], [entry], proofCache).size, 1)
+  assert.equal(sourceCopyFusionKeys([{ ...page, contentMd: page.contentMd.replace(finalParagraph, 'Unrelated text') }], [entry], proofCache).size, 0)
+})
+
+test('English informational queries admit inflections and partial coverage while preferring all terms', () => {
+  const entries = [
+    { id: 'full', title: 'Study', body: 'A dataset for evaluating the system metrics.', knowledgeBaseId: 'kb' },
+    { id: 'partial', title: 'Study', body: 'A dataset of conversations.', knowledgeBaseId: 'kb' },
+    { id: 'none', title: 'Study', body: 'A discussion of unrelated methods.', knowledgeBaseId: 'kb' },
+  ]
+  const hits = searchSourceKeyword(entries, 'datasets metrics', 10)
+  assert.deepEqual(hits.map(hit => hit.readId), ['full', 'partial'])
+  assert.ok(hits[0].keywordScore > hits[1].keywordScore)
+  assert.equal(searchSourceKeyword(entries, 'datasets', 10).length, 2)
+})
+
+test('source reranking uses measured BM25 to distinguish identical lexical scores', () => {
+  const same = { title: 'Study', body: 'These metrics describe the evaluation.', knowledgeBaseId: 'kb', providerScore: 0.8 }
+  const hits = searchSourceKeyword([{ ...same, id: 'a', bm25Score: 1 }, { ...same, id: 'b', bm25Score: 4 }], 'metrics', 10)
+  assert.deepEqual(hits.map(hit => hit.readId), ['b', 'a'])
+  assert.equal(hits[0].keywordScore, hits[1].keywordScore)
+})
+
+test('Wiki graph cache reuses identical pages and invalidates on a same-timestamp link edit', () => {
+  const first = { ...pages[0], contentMd: 'plain' }
+  const second = { ...pages[1], contentMd: 'plain' }
+  const cache = new WikiGraphCache()
+  const before = cache.get([first, second])
+  assert.equal(cache.get([{ ...first }, { ...second }]), before)
+  const edited = cache.get([{ ...first, contentMd: `[[${second.slug}]]` }, second])
+  assert.notEqual(edited, before)
+  assert.ok(edited.adjacency.get(wikiReferenceId(first))?.has(wikiReferenceId(second)))
 })
 
 test('graph search: matched page first, one-hop neighbor with related_to seed', () => {

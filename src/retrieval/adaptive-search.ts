@@ -63,6 +63,37 @@ function escapeFtsTerm(term: string): string {
   return `"${term.replaceAll('"', '""')}"`
 }
 
+/** Conservative English inflections; keep short acronyms, compounds and CJK literal. */
+const englishVariantCache = new Map<string, readonly string[]>()
+
+export function englishWordVariants(term: string): readonly string[] {
+  if (!/^[a-z]{4,}$/u.test(term)) return [term]
+  const cached = englishVariantCache.get(term)
+  if (cached) return cached
+  const variants = new Set([term])
+  if (/ies$/u.test(term)) variants.add(`${term.slice(0, -3)}y`)
+  if (/es$/u.test(term)) variants.add(term.slice(0, -2))
+  if (/s$/u.test(term) && !/(?:ss|us|is)$/u.test(term)) variants.add(term.slice(0, -1))
+  if (term.length >= 6 && /(?:ing|ed)$/u.test(term)) {
+    const stem = term.replace(/(?:ing|ed)$/u, '')
+    if (stem.length >= 3) {
+      variants.add(stem)
+      variants.add(`${stem}e`)
+      if (/([^aeiou])\1$/u.test(stem)) variants.add(stem.slice(0, -1))
+    }
+  } else if (!/s$/u.test(term)) {
+    variants.add(`${term}s`)
+    if (/(?:sh|ch|x|z)$/u.test(term)) variants.add(`${term}es`)
+    if (/[^aeiou]y$/u.test(term)) variants.add(`${term.slice(0, -1)}ies`)
+    variants.add(term.endsWith('e') ? `${term}d` : `${term}ed`)
+    variants.add(`${term.endsWith('e') ? term.slice(0, -1) : term}ing`)
+  }
+  const result = [...variants]
+  englishVariantCache.set(term, result)
+  if (englishVariantCache.size > 2_000) englishVariantCache.delete(englishVariantCache.keys().next().value!)
+  return result
+}
+
 /** 为 SQLite FTS5 构建两级查询（严格 AND 优先 + 宽松 OR 补充）。 */
 export function buildTwoStageFtsQueries(rawQuery: string): TwoStageFtsQueries {
   const cleaned = String(rawQuery ?? '').trim().toLowerCase()
@@ -115,13 +146,16 @@ export function buildTwoStageFtsQueries(rawQuery: string): TwoStageFtsQueries {
 
   // 严格 AND：每个实质词组内用 AND（确保完整中文词组全部 bigram 命中），词组间用 AND；最多取前 6 组避免 FTS5 过长
   const strictGroups = substantiveGroups.slice(0, 6).map(group => {
-    const terms = group.slice(0, 4).map(escapeFtsTerm)
+    const terms = group.slice(0, 4).map(token => {
+      const variants = englishWordVariants(token).map(escapeFtsTerm)
+      return variants.length === 1 ? variants[0]! : `(${variants.join(' OR ')})`
+    })
     return terms.length === 1 ? terms[0]! : `(${terms.join(' AND ')})`
   })
   const strictAnd = strictGroups.join(' AND ')
 
   // 宽松 OR：所有 token 用 OR 拼接（上限 24 个 token）
-  const relaxedOr = [...allTokens].slice(0, 24).map(escapeFtsTerm).join(' OR ')
+  const relaxedOr = [...new Set([...allTokens].slice(0, 24).flatMap(englishWordVariants))].map(escapeFtsTerm).join(' OR ')
 
   return { strictAnd, relaxedOr, substantiveGroups }
 }

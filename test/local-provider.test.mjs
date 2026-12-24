@@ -521,12 +521,15 @@ test('audit approval merges a same-topic candidate into its document', async (t)
 
   await provider.close()
   const reopened = new LocalKnowledgeProvider(join(provider.fixtureRoot, 'knowledge.sqlite'))
-  t.after(() => reopened.close())
-  const afterRestart = await reopened.get(existing.id)
-  assert.equal(afterRestart?.version, 3)
-  assert.match(afterRestart?.body || '', /## 兼容性风险/)
-  assert.equal((await reopened.search({ text: '旧版配置兼容性风险', limit: 10 }))[0]?.entry.id, existing.id)
-  assert.equal((await reopened.listDocuments('default')).length, 1)
+  try {
+    const afterRestart = await reopened.get(existing.id)
+    assert.equal(afterRestart?.version, 3)
+    assert.match(afterRestart?.body || '', /## 兼容性风险/)
+    assert.equal((await reopened.search({ text: '旧版配置兼容性风险', limit: 10 }))[0]?.entry.id, existing.id)
+    assert.equal((await reopened.listDocuments('default')).length, 1)
+  } finally {
+    await reopened.close()
+  }
 })
 
 test('concurrent review treats distinct document sections as compatible additions', async (t) => {

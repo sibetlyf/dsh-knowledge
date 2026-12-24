@@ -4,7 +4,7 @@ import { ToolMap } from './fixtures/tool-map.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { selectKnowledgePassage } from '../lib/retrieval-passages.js'
+import { selectKnowledgePassage, selectKnowledgePassages } from '../lib/retrieval-passages.js'
 import { LocalKnowledgeProvider } from '../lib/local-provider.js'
 import { KnowledgeHandleCodec, searchMountedKnowledge, formatSearchResults, formatAutomaticRecall, formatKnowledgeEntry } from '../lib/retrieval.js'
 import { KnowledgeNoteHandleCodec } from '../lib/note-reference-handle.js'
@@ -21,6 +21,16 @@ test('retrieval selects the matching late paragraph with exact Unicode offsets a
   assert.equal(p.truncated, true)
   assert.equal(p.matched, true)
   assert.ok(Array.from(p.text).length <= 420)
+})
+
+test('multi-passage retrieval selects distinct relevant sections with original Unicode locators', () => {
+  const body = '# Background\n\n😀 Unrelated introduction.\n\n## Dataset\n\nThe training dataset contains three corpora.\n\n## Evaluation\n\nWe evaluate the datasets with accuracy metrics.\n\n## Notes\n\nUnrelated notes.'
+  const results = selectKnowledgePassages(body, 'datasets evaluation', 2, 150)
+  assert.equal(results.length, 2)
+  assert.equal(new Set(results.map(p => p.heading)).size, 2)
+  for (const passage of results) assert.equal(Array.from(body).slice(passage.offset, passage.endOffset).join(''), passage.text)
+  assert.ok(results.some(passage => passage.text.includes('three corpora')))
+  assert.ok(results.some(passage => passage.text.includes('accuracy metrics')))
 })
 
 test('long single paragraphs and fenced blocks expose truncation without breaking code-point offsets', () => {

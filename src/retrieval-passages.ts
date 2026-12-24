@@ -1,4 +1,5 @@
 import { buildSearchQuery } from './search-query.js'
+import { englishWordVariants } from './retrieval/adaptive-search.js'
 
 export interface KnowledgePassage {
   text: string
@@ -24,7 +25,7 @@ export function selectKnowledgePassage(body: string, query: string, maxChars = 4
   const exact = query.trim().toLocaleLowerCase('zh-CN')
   const score = (text: string) => {
     const lower = text.toLocaleLowerCase('zh-CN')
-    return terms.reduce((sum, term) => sum + (lower.includes(term) ? 1 : 0), 0)
+    return terms.reduce((sum, term) => sum + (englishWordVariants(term).some(variant => lower.includes(variant)) ? 1 : 0), 0)
       + (exact.length >= 2 && lower.includes(exact) ? Math.max(2, terms.length) : 0)
   }
   const prepared = structure ?? buildPassageStructure(body)
@@ -79,6 +80,36 @@ export function selectKnowledgePassage(body: string, query: string, maxChars = 4
     truncated: offset > 0 || endOffset < totalChars,
     matched: score(text) > 0,
   }
+}
+
+/** Rank real paragraph blocks, returning diverse, addressable verbatim excerpts. */
+export function selectKnowledgePassages(body: string, query: string, limit = 3, maxChars = 650): KnowledgePassage[] {
+  const terms = buildSearchQuery(query).toLowerCase().split(/\s+/u).filter(Boolean)
+  if (terms.length === 0 || limit <= 0) return []
+  const groups = terms.map(englishWordVariants)
+  const exact = query.trim().toLowerCase()
+  const structure = buildPassageStructure(body)
+  const coverage = (text: string) => groups.filter(variants => variants.some(variant => text.includes(variant))).length
+  const ranked = structure.blocks.map(block => {
+    const text = body.slice(block.start, block.end).toLowerCase()
+    const matches = coverage(text)
+    const score = matches * 10 + (exact.length >= 2 && text.includes(exact) ? 5 : 0)
+      + coverage(block.heading.toLowerCase()) * 0.75 + matches / Math.log2(2 + text.length / 180)
+    return { block, matches, score }
+  }).filter(item => item.matches > 0).sort((a, b) => b.score - a.score || a.block.start - b.block.start)
+  const selected: PassageBlock[] = []
+  const usedSections = new Set<number | null>()
+  for (const { block } of ranked) {
+    if (selected.length >= limit) break
+    if (usedSections.has(block.sectionId)) continue
+    usedSections.add(block.sectionId)
+    selected.push(block)
+  }
+  for (const { block } of ranked) {
+    if (selected.length >= limit) break
+    if (!selected.includes(block)) selected.push(block)
+  }
+  return selected.map(block => selectKnowledgePassage(body, query, maxChars, { ...structure, blocks: [block] }))
 }
 
 /** Fence-aware paragraphs and ATX heading paths; no Markdown rendering or mutation. */

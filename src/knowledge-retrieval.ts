@@ -11,8 +11,9 @@
  *    自适应名额混入图谱邻居（无向量命中时占 30%）。
  */
 import type { WikiPageRecord } from './wiki/store.js'
-import { runPersonalizedPageRank } from './retrieval/adaptive-search.js'
+import { englishWordVariants, runPersonalizedPageRank } from './retrieval/adaptive-search.js'
 import { passesTermCooccurrence, wikiTokens } from './wiki/search.js'
+import type { KnowledgePassage } from './retrieval-passages.js'
 import {
   analyzeQueryFilters,
   compileFilterLexicon,
@@ -65,6 +66,10 @@ export interface RetrievalReference {
   hybridConfidence?: number
   knowledgeBaseId?: string
   wikiSlug?: string
+  /** Proven one-to-one source copy merged into this Wiki reference. */
+  sourceReadId?: string
+  /** Verbatim paragraph excerpts, each addressed to the document actually read. */
+  evidencePassages?: Array<KnowledgePassage & { readId: string }>
   /** 关系图中连接的种子标题（来自图谱扩展/图谱搜索） */
   graphRelations?: string[]
   relation?: 'matched' | 'neighbor'
@@ -148,6 +153,8 @@ export interface IndexedKeywordFields {
   stem: string
   /** title / fileName / content 的 CJK 二元组、单字与 ASCII 词集合 */
   tokenSet: ReadonlySet<string>
+  titleWords: ReadonlySet<string>
+  contentWords: ReadonlySet<string>
 }
 
 export interface KeywordQueryPlan {
@@ -201,6 +208,8 @@ export interface SourceKeywordEntry {
   extension?: string
   contentKind?: string
   mime?: string
+  bm25Score?: number
+  providerScore?: number
 }
 
 export interface RetrievalSearchOptions {
@@ -216,7 +225,7 @@ const STOP_WORDS = new Set([
   'the', 'is', 'a', 'an', 'what', 'how', 'are', 'was', 'were',
   'do', 'does', 'did', 'be', 'been', 'being', 'have', 'has', 'had',
   'it', 'its', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by',
-  'this', 'that', 'these', 'those',
+  'this', 'that', 'these', 'those', 'which', 'who', 'when', 'where', 'why', 'and', 'or',
 ])
 const CJK_RE = /[\u3400-\u9fff]/
 const SEPARATOR_PUNCT = new Set('，。！？、；：“”‘’（）·～…'.split(''))
@@ -259,13 +268,20 @@ export function tokenizeQuery(query: string): string[] {
 }
 
 function indexedContainsToken(indexed: IndexedKeywordFields, token: string): boolean {
-  if (indexed.tokenSet.has(token)) return true
+  if (englishWordVariants(token).some(variant => indexed.tokenSet.has(variant))) return true
   // tokenSet 覆盖全部 CJK 单字与二元组；短 CJK 词不在集合里就一定不在正文里。
   if (token.length <= 2 && CJK_RE.test(token)) return false
   return indexed.combinedLower.includes(token)
 }
 
+function relaxedEnglishTerms(analysis: QueryFilterAnalysis): string[] | undefined {
+  if (analysis.hasFilters || !analysis.substantiveTerms.every(term => /^[a-z0-9][a-z0-9_-]*$/u.test(term))) return undefined
+  const meaningful = analysis.substantiveTerms.filter(term => !isStopWord(term))
+  return meaningful.length > 0 ? meaningful : undefined
+}
+
 function termMatchedForGate(raw: string, textLower: string, indexed?: IndexedKeywordFields): boolean {
+  if (indexed && /^[a-z0-9]{2,}$/u.test(raw) && englishWordVariants(raw).some(variant => indexed.tokenSet.has(variant))) return true
   if (textLower.includes(raw)) return true
   const tokens = wikiTokens(raw)
   if (tokens.length === 0) return false
@@ -283,6 +299,11 @@ function termMatchedForGate(raw: string, textLower: string, indexed?: IndexedKey
  */
 function passesSubstantiveGate(analysis: QueryFilterAnalysis, textLower: string, indexed?: IndexedKeywordFields): boolean {
   if (analysis.substantiveTerms.length === 0) return true
+  const english = relaxedEnglishTerms(analysis)
+  if (english) {
+    const hits = english.filter(term => termMatchedForGate(term, textLower, indexed)).length
+    return hits >= (english.length <= 2 ? 1 : Math.ceil(english.length * 0.6))
+  }
   if (!passesTermCooccurrence(analysis.residualQuery || analysis.query, textLower)) return false
   for (const term of analysis.substantiveTerms) {
     if (!termMatchedForGate(term, textLower, indexed)) return false
@@ -359,7 +380,9 @@ export function indexKeywordFields(input: KeywordFields, fingerprint = fingerpri
   const combinedLower = `${titleLower}\n${contentLower}`
   const stem = fileName.trimEnd().replace(/\.[^.]+$/u, '').toLowerCase()
   const tokenSet = new Set<string>()
-  for (const text of [titleLower, fileNameLower, contentLower]) {
+  const titleWords = new Set<string>()
+  const contentWords = new Set<string>()
+  for (const [text, fieldWords] of [[titleLower, titleWords], [fileNameLower, titleWords], [contentLower, contentWords]] as const) {
     const runs = text.match(/[\u3400-\u9fff]+|[a-z0-9]+(?:[_\-][a-z0-9]+)*/g) ?? []
     for (const run of runs) {
       if (CJK_RE.test(run)) {
@@ -367,7 +390,8 @@ export function indexKeywordFields(input: KeywordFields, fingerprint = fingerpri
         for (let i = 0; i + 1 < run.length; i += 1) tokenSet.add(run.slice(i, i + 2))
       } else {
         tokenSet.add(run)
-        for (const part of run.split(/[_\-]+/u)) if (part.length >= 2) tokenSet.add(part)
+        fieldWords.add(run)
+        for (const part of run.split(/[_\-]+/u)) if (part.length >= 2) { tokenSet.add(part); fieldWords.add(part) }
       }
     }
   }
@@ -386,6 +410,8 @@ export function indexKeywordFields(input: KeywordFields, fingerprint = fingerpri
     combinedLower,
     stem,
     tokenSet,
+    titleWords,
+    contentWords,
   }
 }
 
@@ -412,8 +438,9 @@ export function scoreIndexedKeywordFields(indexed: IndexedKeywordFields, plan: K
   let titleTokenScore = 0
   let contentTokenScore = 0
   for (const token of tokens) {
-    if (titleLower.includes(token)) titleTokenScore += 1
-    if (indexed.contentLower.includes(token)) contentTokenScore += 1
+    const variants = englishWordVariants(token)
+    if (variants.some(variant => indexed.titleWords.has(variant)) || titleLower.includes(token)) titleTokenScore += 1
+    if (variants.some(variant => indexed.contentWords.has(variant)) || indexed.contentLower.includes(token)) contentTokenScore += 1
   }
   if (!filenameExact && !titleHasPhrase && contentPhraseOcc === 0 && titleTokenScore === 0 && contentTokenScore === 0) return undefined
   const score = (filenameExact ? FILENAME_EXACT_BONUS : 0)
@@ -465,11 +492,10 @@ export class RetrievalDocumentCache {
 
   get(key: string, input: KeywordFields): IndexedKeywordFields {
     const now = this.now()
-    const fingerprint = fingerprintKeywordFields(input)
     const cached = this.entries.get(key)
     if (cached !== undefined) {
       const freshByTime = this.ttlMs <= 0 || now - cached.storedAt < this.ttlMs
-      if (cached.indexed.fingerprint === fingerprint && freshByTime) {
+      if (freshByTime && cached.indexed.title === String(input.title ?? '') && cached.indexed.fileName === String(input.fileName ?? '') && cached.indexed.content === String(input.content ?? '')) {
         this.hits += 1
         // 刷新 LRU 顺序
         this.entries.delete(key)
@@ -479,7 +505,7 @@ export class RetrievalDocumentCache {
       this.entries.delete(key)
     }
     this.misses += 1
-    const indexed = indexKeywordFields(input, fingerprint)
+    const indexed = indexKeywordFields(input)
     this.entries.set(key, { indexed, storedAt: now })
     while (this.entries.size > this.maxDocuments) {
       const oldest = this.entries.keys().next().value as string | undefined
@@ -569,6 +595,15 @@ function buildSearchPlan(query: string, options: RetrievalSearchOptions): WikiSe
   return { analysis, compiled, plan: planKeywordQuery(scoringQuery) }
 }
 
+function coverageAdjustedScore(score: number, analysis: QueryFilterAnalysis, indexed: IndexedKeywordFields): number {
+  const terms = relaxedEnglishTerms(analysis)
+  if (!terms) return score
+  const matches = terms.filter(term => termMatchedForGate(term, indexed.combinedLower, indexed)).length
+  return score * (matches / terms.length) ** 2
+}
+
+const UNFILTERED_TYPE_MATCH = { matched: true, matchedTypes: [] as string[], metadataMatchedTypes: [] as string[] }
+
 /** Wiki 页关键词检索：类型过滤词走元数据过滤，其余实质词按 llm_wiki 的 score_file 打分。 */
 export function searchWikiKeyword(
   pages: readonly WikiKeywordPage[],
@@ -590,7 +625,7 @@ export function searchWikiKeyword(
     const indexed = cache === undefined
       ? indexKeywordFields(fields)
       : cache.get(`wiki:${page.kbId}:${page.slug}`, fields)
-    const profile = describeDocumentTypes({
+    const typeGate = analysis.hasFilters ? matchTypeFilter(analysis, describeDocumentTypes({
       title: page.title,
       slug: page.slug,
       relPath: page.relPath,
@@ -600,8 +635,7 @@ export function searchWikiKeyword(
       contentKind: page.contentKind,
       citationsJson: page.citationsJson,
       sources: extractFrontmatterSourceRefs(contentMd),
-    }, compiled)
-    const typeGate = matchTypeFilter(analysis, profile, compiled, indexed.combinedLower)
+    }, compiled), compiled, indexed.combinedLower) : UNFILTERED_TYPE_MATCH
     if (!typeGate.matched) continue
     if (!passesSubstantiveGate(analysis, indexed.combinedLower, indexed)) continue
     let hit = scoreIndexedKeywordFields(indexed, plan)
@@ -614,7 +648,7 @@ export function searchWikiKeyword(
         snippet: summary.trim() || buildSnippet(contentMd, analysis.filters[0]?.alias ?? ''),
       }
     }
-    const keywordScore = hit.score + typeGate.metadataMatchedTypes.length * TYPE_FILTER_MATCH_BOOST
+    const keywordScore = coverageAdjustedScore(hit.score, analysis, indexed) + typeGate.metadataMatchedTypes.length * TYPE_FILTER_MATCH_BOOST
     const matchedTerms = analysis.substantiveTerms.filter(term => termMatchedForGate(term, indexed.combinedLower, indexed))
     out.push(wikiReference(page, {
       keywordScore,
@@ -667,12 +701,14 @@ export function searchSourceKeyword(
   const { analysis, compiled, plan } = buildSearchPlan(query, options)
   const cache = options.cache
   const out: RetrievalReference[] = []
+  const maxBm25 = entries.reduce((max, entry) => Math.max(max, entry.bm25Score ?? 0), 0)
+  const hasProviderScore = analysis.substantiveTerms.length > 0 && entries.some(entry => typeof entry.providerScore === 'number')
   for (const entry of entries) {
     const fields: KeywordFields = { title: entry.title, fileName: entry.title, content: entry.body }
     const indexed = cache === undefined
       ? indexKeywordFields(fields)
       : cache.get(`doc:${entry.id}`, fields)
-    const profile = describeDocumentTypes({
+    const typeGate = analysis.hasFilters ? matchTypeFilter(analysis, describeDocumentTypes({
       title: entry.title,
       tags: entry.tags,
       group: entry.group,
@@ -680,8 +716,7 @@ export function searchSourceKeyword(
       extension: entry.extension,
       contentKind: entry.contentKind,
       mime: entry.mime,
-    }, compiled)
-    const typeGate = matchTypeFilter(analysis, profile, compiled, indexed.combinedLower)
+    }, compiled), compiled, indexed.combinedLower) : UNFILTERED_TYPE_MATCH
     if (!typeGate.matched) continue
     if (!passesSubstantiveGate(analysis, indexed.combinedLower, indexed)) continue
     let hit = scoreIndexedKeywordFields(indexed, plan)
@@ -693,7 +728,11 @@ export function searchSourceKeyword(
         snippet: buildSnippet(entry.body, analysis.filters[0]?.alias ?? ''),
       }
     }
-    const keywordScore = hit.score + typeGate.metadataMatchedTypes.length * TYPE_FILTER_MATCH_BOOST
+    const keywordScore = coverageAdjustedScore(hit.score, analysis, indexed) + typeGate.metadataMatchedTypes.length * TYPE_FILTER_MATCH_BOOST
+    const providerSignal = maxBm25 > 0 ? (entry.bm25Score ?? 0) / maxBm25 : Math.max(0, Math.min(1, entry.providerScore ?? 0))
+    const rankScore = hasProviderScore || maxBm25 > 0
+      ? 0.65 * (1 - Math.exp(-keywordScore / 60)) + 0.35 * providerSignal
+      : keywordScore
     const matchedTerms = analysis.substantiveTerms.filter(term => termMatchedForGate(term, indexed.combinedLower, indexed))
     out.push({
       id: `doc:${entry.id}`,
@@ -703,14 +742,14 @@ export function searchSourceKeyword(
       source: 'Source',
       channels: ['source'],
       snippet: hit.snippet,
-      score: keywordScore,
+      score: rankScore,
       keywordScore,
       knowledgeBaseId: entry.knowledgeBaseId,
       ...(matchedTerms.length === 0 ? {} : { matchedTerms }),
       ...(typeGate.matchedTypes.length === 0 ? {} : { matchedTypes: typeGate.matchedTypes }),
     })
   }
-  out.sort((a, b) => (b.keywordScore ?? 0) - (a.keywordScore ?? 0) || a.id.localeCompare(b.id))
+  out.sort((a, b) => b.score - a.score || (b.keywordScore ?? 0) - (a.keywordScore ?? 0) || a.id.localeCompare(b.id))
   return out.slice(0, Math.max(0, limit))
 }
 
@@ -788,6 +827,25 @@ function extractRelatedFrontmatter(content: string): string[] {
 interface WikiGraph {
   pages: Map<string, WikiPageRecord>
   adjacency: Map<string, Set<string>>
+}
+
+/** Reuse graph parsing only for an identical ordered Wiki snapshot. */
+export class WikiGraphCache {
+  private snapshot: WikiPageRecord[] = []
+  private graph: WikiGraph | undefined
+
+  get(pages: readonly WikiPageRecord[]): WikiGraph {
+    const unchanged = this.graph !== undefined && pages.length === this.snapshot.length && pages.every((page, index) => {
+      const previous = this.snapshot[index]!
+      return page.slug === previous.slug && page.kbId === previous.kbId && page.title === previous.title
+        && page.contentMd === previous.contentMd && page.summary === previous.summary
+        && page.status === previous.status && page.citationsJson === previous.citationsJson
+    })
+    if (unchanged) return this.graph!
+    this.snapshot = pages.map(page => ({ ...page }))
+    this.graph = buildWikiGraph(this.snapshot)
+    return this.graph
+  }
 }
 
 function buildWikiGraph(pages: readonly WikiPageRecord[]): WikiGraph {
@@ -889,20 +947,66 @@ export function searchWikiGraph(pages: readonly WikiPageRecord[], query: string,
     .slice(0, Math.max(0, limit))
 }
 
+interface SourceCopyProof {
+  title: string
+  body: string
+  wikiContent: string
+  summary: string
+  matched: boolean
+}
+
+/** Match only full-source Wiki copies with explicit, unambiguous provenance. */
+export function sourceCopyFusionKeys(pages: readonly WikiKeywordPage[], entries: readonly SourceKeywordEntry[], proofCache?: Map<string, SourceCopyProof>): Map<string, string> {
+  const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim().toLowerCase()
+  const byTitle = new Map<string, SourceKeywordEntry[]>()
+  for (const entry of entries) {
+    const key = `${entry.knowledgeBaseId}\0${normalize(entry.title)}`
+    const same = byTitle.get(key) ?? []
+    same.push(entry)
+    byTitle.set(key, same)
+  }
+  const keys = new Map<string, string>()
+  for (const page of pages) {
+    const matching = byTitle.get(`${page.kbId}\0${normalize(page.title)}`) ?? []
+    if (matching.length !== 1 || !page.contentMd || !page.summary) continue
+    const entry = matching[0]!
+    const id = wikiReferenceId(page)
+    const cacheKey = `${id}\0${entry.id}`
+    const previous = proofCache?.get(cacheKey)
+    if (previous && previous.title === entry.title && previous.body === entry.body && previous.wikiContent === page.contentMd && previous.summary === page.summary) {
+      if (previous.matched) keys.set(id, `doc:${entry.id}`)
+      continue
+    }
+    const sources = extractFrontmatterSourceRefs(page.contentMd)
+    const inlineTitle = `sources: [${entry.title}]`
+    const exactInline = page.contentMd.replace(/\r\n/gu, '\n').split('\n---', 1)[0]?.split('\n').includes(inlineTitle)
+    const summary = normalize(page.summary)
+    const lastParagraph = entry.body.split(/\n\s*\n/u).map(normalize).filter(text => text.length >= 50).at(-1)
+    const declared = (sources.length === 1 && (sources[0] === entry.id || normalize(sources[0]!) === normalize(entry.title))) || exactInline === true
+    const matched = declared && summary.length >= 40 && normalize(entry.body).includes(summary)
+      && !!lastParagraph && normalize(page.contentMd).includes(lastParagraph.slice(0, 90))
+    proofCache?.set(cacheKey, { title: entry.title, body: entry.body, wikiContent: page.contentMd, summary: page.summary, matched })
+    if (proofCache && proofCache.size > 2_000) proofCache.delete(proofCache.keys().next().value!)
+    if (matched) keys.set(id, `doc:${entry.id}`)
+  }
+  return keys
+}
+
 /** RRF：只看名次，score(d) = Σ 1/(60 + rank_i(d))。 */
-export function rrfFuse(channels: Array<{ channel: 'wiki' | 'source'; refs: readonly RetrievalReference[] }>, k = RRF_K): RetrievalReference[] {
+export function rrfFuse(channels: Array<{ channel: 'wiki' | 'source'; refs: readonly RetrievalReference[] }>, k = RRF_K, fusionKeys: ReadonlyMap<string, string> = new Map()): RetrievalReference[] {
   const merged = new Map<string, RetrievalReference>()
   for (const { channel, refs } of channels) {
     const seen = new Set<string>()
     let rank = 0
     for (const ref of refs) {
-      if (seen.has(ref.id)) continue
-      seen.add(ref.id)
+      const identity = fusionKeys.get(ref.id) ?? ref.id
+      if (seen.has(identity)) continue
+      seen.add(identity)
       rank += 1
-      const current = merged.get(ref.id)
+      const current = merged.get(identity)
       const contribution = 1 / (k + rank)
       if (current === undefined) {
-        merged.set(ref.id, {
+        merged.set(identity, {
           ...ref,
           channels: [channel],
           source: channel === 'wiki' ? 'Wiki' : 'Source',
@@ -911,6 +1015,7 @@ export function rrfFuse(channels: Array<{ channel: 'wiki' | 'source'; refs: read
       } else {
         current.score += contribution
         if (!current.channels.includes(channel)) current.channels.push(channel)
+        if (current.kind === 'wiki' && ref.kind === 'document' && current.id !== ref.id) current.sourceReadId = ref.readId
         current.keywordScore = Math.max(current.keywordScore ?? 0, ref.keywordScore ?? 0)
         if ((ref.snippet?.length ?? 0) > (current.snippet?.length ?? 0)) current.snippet = ref.snippet
         if (ref.matchedTerms !== undefined && ref.matchedTerms.length > 0) {
@@ -934,11 +1039,14 @@ export const HYBRID_RANK_WEIGHT = 0.4
  * 混合检索置信度：关键词/页面置信度（0..1）+ 最终 RRF/图谱得分（归一化到 0..1）的加权和。
  * minConfidence 阈值用这个值，而不是只看关键词分，也不是只看名次分。
  */
-export function hybridConfidence(ref: Pick<RetrievalReference, 'score' | 'confidence' | 'keywordScore'>): number {
+export function hybridConfidence(ref: Pick<RetrievalReference, 'score' | 'confidence' | 'keywordScore'> & Partial<Pick<RetrievalReference, 'channels'>>): number {
   const lexical = typeof ref.confidence === 'number' && Number.isFinite(ref.confidence)
     ? Math.max(0, Math.min(1, ref.confidence))
     : (ref.keywordScore !== undefined && ref.keywordScore > 0 ? 1 - Math.exp(-ref.keywordScore / 60) : 0)
-  const rank = Math.max(0, Math.min(1, (Number.isFinite(ref.score) ? ref.score : 0) / MAX_RRF_SCORE))
+  // 单通道的首位也应得到完整的排名置信度；双通道仍使用其真实 RRF 上限。
+  const keywordChannels = ref.channels?.filter(channel => channel === 'wiki' || channel === 'source').length
+  const rankCeiling = keywordChannels === 1 && !ref.channels?.includes('graph') ? MAX_RRF_SCORE / 2 : MAX_RRF_SCORE
+  const rank = Math.max(0, Math.min(1, (Number.isFinite(ref.score) ? ref.score : 0) / rankCeiling))
   return Math.round((HYBRID_LEXICAL_WEIGHT * lexical + HYBRID_RANK_WEIGHT * rank) * 1000) / 1000
 }
 
@@ -959,11 +1067,12 @@ export function blendGraphNeighbors(
   pages: readonly WikiPageRecord[],
   ranked: readonly RetrievalReference[],
   limit: number,
+  cachedGraph?: WikiGraph,
 ): { references: RetrievalReference[]; graphHits: number } {
   if (limit < 2 || ranked.length === 0 || pages.length === 0) {
     return { references: ranked.slice(0, Math.max(0, limit)), graphHits: 0 }
   }
-  const graph = buildWikiGraph(pages)
+  const graph = cachedGraph ?? buildWikiGraph(pages)
   const top = ranked.slice(0, Math.min(limit, MAX_GRAPH_SEEDS))
   const seeds: Array<{ id: string; weight: number }> = []
   const seedIds = new Set<string>()
@@ -1046,8 +1155,9 @@ export function buildRelationStructure(
   pages: readonly WikiPageRecord[],
   references: readonly RetrievalReference[],
   maxNodes = 18,
+  cachedGraph?: WikiGraph,
 ): RetrievalRelationStructure {
-  const graph = buildWikiGraph(pages)
+  const graph = cachedGraph ?? buildWikiGraph(pages)
   const nodes = new Map<string, RetrievalRelationNode>()
   const edges = new Map<string, RetrievalRelationEdge>()
   const refIdByTitle = new Map<string, string>()
@@ -1139,9 +1249,11 @@ export function formatReferences(
     const primaryConfidence = ref.hybridConfidence ?? ref.confidence
     const confidence = primaryConfidence === undefined ? '' : ` | 置信度: ${primaryConfidence.toFixed(2)}${ref.hybridConfidence !== undefined && ref.confidence !== undefined && Math.abs(ref.hybridConfidence - ref.confidence) >= 0.005 ? `（关键词 ${ref.confidence.toFixed(2)}）` : ''}`
     const isCompactRow = meta.compact === true || index >= detailLimit
-    lines.push(isCompactRow
-      ? `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}`
-      : `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}\n    ${snippet}`)
+    const header = `[${start}] ${ref.title} | id: \`${ref.readId}\` | 来源: ${referenceSourceLabel(ref)} | 类型: ${where}${confidence}${relations}`
+    if (isCompactRow) lines.push(header)
+    else if (ref.evidencePassages?.length) {
+      lines.push(header, ...ref.evidencePassages.map(passage => `    [证据 id=\`${passage.readId}\` offset=${passage.offset} end=${passage.endOffset}${passage.heading ? ` | ${passage.heading.replace(/\s+/gu, ' ')}` : ''}] ${passage.text.replace(/\s+/gu, ' ').trim()}`))
+    } else lines.push(`${header}\n    ${snippet}`)
   }
   const paging = [
     (meta.startIndex ?? 0) > 0 ? `从第 ${(meta.startIndex ?? 0) + 1} 条开始` : '',

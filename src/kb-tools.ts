@@ -38,6 +38,7 @@ export function registerMinimalKbTools(
       properties: {
         id: { type: 'string', description: 'kb_search 返回的 id（如 wiki:xxx 或文档 ID），原样传入，不要自行构造。' },
         maxChars: { type: 'integer', description: '最多返回字符数，默认 12000，最大 40000。' },
+        offset: { type: 'integer', description: '正文 Unicode 码点起始位置，可使用 kb_search 证据返回的 offset，默认 0。' },
         includeHistory: { type: 'boolean', description: '是否附带该文档的人与 Agent 修改树摘要，默认 false。' },
       },
       required: ['id'],
@@ -51,21 +52,25 @@ export function registerMinimalKbTools(
       const maxChars = typeof args.maxChars === 'number' && Number.isFinite(args.maxChars)
         ? Math.max(500, Math.min(40_000, Math.round(args.maxChars)))
         : 12_000
+      const offset = typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.max(0, Math.trunc(args.offset)) : 0
+      const readRange = (text: string): string => {
+        const chars = Array.from(text)
+        const start = Math.min(offset, chars.length)
+        const end = Math.min(start + maxChars, chars.length)
+        const excerpt = chars.slice(start, end).join('')
+        return `${offset > 0 ? `> 正文范围 ${start}–${end} / ${chars.length}\n\n` : ''}${excerpt}${end < chars.length ? `\n\n…（已截断，共 ${chars.length} 字；下一位置 ${end}）` : ''}`
+      }
 
       const wikiSlug = id.startsWith('wiki:') ? id.slice(5).trim() : id
       const wikiPage = await provider.getWikiPage?.(wikiSlug, exec.signal)
       if (wikiPage !== undefined) {
-        const body = wikiPage.contentMd.length > maxChars
-          ? `${wikiPage.contentMd.slice(0, maxChars)}\n\n…（已截断，共 ${wikiPage.contentMd.length} 字）`
-          : wikiPage.contentMd
+        const body = readRange(wikiPage.contentMd)
         return `# ${wikiPage.title} (Wiki: ${wikiPage.slug})\n\n${body}`
       }
 
       const entry = await provider.get(id, exec.signal)
       if (entry !== undefined) {
-        const body = entry.body.length > maxChars
-          ? `${entry.body.slice(0, maxChars)}\n\n…（已截断，共 ${entry.body.length} 字）`
-          : entry.body
+        const body = readRange(entry.body)
         const folder = entry.group ? ` | 文件夹: ${entry.group}` : ''
         let historyBlock = ''
         if (args.includeHistory === true) {
