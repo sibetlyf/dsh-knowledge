@@ -11,8 +11,9 @@
  * - 批量打包下载与导出清单：POST /documents/batch-download、GET /documents/export?format=csv|xlsx
  * - 列表组合筛选与分页排序：GET /documents/v14（含已归档视图、多维筛选、4 档状态与 180 天可归档提示）
  */
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { extname, join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import type { LocalKnowledgeProvider } from './local-provider.js'
 import { extOfFileName, mediaTypeForV14File, type V14SourceKind } from './v14-store.js'
@@ -286,14 +287,93 @@ export async function handleV14Http(
         const linkedArtifactIds = Array.isArray(body.linkedArtifactIds)
           ? body.linkedArtifactIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
           : []
+        // 自动提取回答中的内嵌 base64 图片（data:image/...）与额外 attachments，按 SHA-256 去重落盘到 artifacts/blobs/
+        let processedContent = content
+        const storedAssets: Array<{ name: string; file: string; sha256: string; isImage: boolean }> = []
+        const storeBlobAsset = async (bytes: Buffer, extRaw: string, displayName: string, isImage: boolean): Promise<string> => {
+          const sha = createHash('sha256').update(bytes).digest('hex')
+          const ext = extRaw.replace(/^\./u, '').toLowerCase().replace(/[^a-z0-9]/gu, '') || (isImage ? 'png' : 'bin')
+          const fileName = `${sha}.${ext}`
+          if (deps.artifactsRoot) {
+            const dir = join(deps.artifactsRoot, 'blobs', sha.slice(0, 2))
+            const dest = join(dir, fileName)
+            const exists = await stat(dest).then(() => true, () => false)
+            if (!exists) {
+              await mkdir(dir, { recursive: true })
+              await writeFile(dest, bytes)
+            }
+          }
+          if (!storedAssets.some(a => a.sha256 === sha)) {
+            storedAssets.push({ name: displayName, file: fileName, sha256: sha, isImage })
+          }
+          return `chat-assets/${fileName}`
+        }
+
+        if (mode === 'full_reply') {
+          // 1) 扫描 Markdown 内嵌 data:image/...;base64,... 图片并替换为永久同源地址
+          const dataImgRe = /!\[([^\]]*)\]\(data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)\)/gu
+          const matches = [...processedContent.matchAll(dataImgRe)]
+          for (const m of matches) {
+            const alt = m[1] || '图片'
+            const mimeSub = (m[2] ?? 'png').toLowerCase()
+            const ext = mimeSub === 'jpeg' ? 'jpg' : mimeSub.includes('svg') ? 'svg' : mimeSub
+            const b64 = (m[3] ?? '').replace(/\s+/gu, '')
+            try {
+              const bytes = Buffer.from(b64, 'base64')
+              if (bytes.byteLength > 0 && bytes.byteLength <= 50 * 1024 * 1024) {
+                const assetRel = await storeBlobAsset(bytes, ext, `${alt}.${ext}`, true)
+                processedContent = processedContent.replace(m[0], `![${alt}](${assetRel})`)
+              }
+            } catch { /* 忽略非法 base64 片段 */ }
+          }
+
+          // 2) 处理随回答一起传入的多张图片/附件（dataUrl / base64 / localPath）
+          const rawAttachments = Array.isArray(body.attachments) ? body.attachments : []
+          const extraLines: string[] = []
+          for (const rawAtt of rawAttachments) {
+            if (!rawAtt || typeof rawAtt !== 'object') continue
+            const att = rawAtt as { name?: unknown; dataUrl?: unknown; base64?: unknown; mediaType?: unknown; localPath?: unknown }
+            const attName = typeof att.name === 'string' && att.name.trim() ? att.name.trim() : '附件'
+            let bytes: Buffer | undefined
+            let ext = extname(attName).replace(/^\./u, '').toLowerCase()
+            const mediaType = typeof att.mediaType === 'string' ? att.mediaType.toLowerCase() : ''
+            if (typeof att.dataUrl === 'string' && att.dataUrl.startsWith('data:')) {
+              const dm = att.dataUrl.match(/^data:([^;]+);base64,(.+)$/su)
+              if (dm) {
+                bytes = Buffer.from(dm[2]!.replace(/\s+/gu, ''), 'base64')
+                if (!ext) ext = dm[1]!.split('/')[1]?.replace('jpeg', 'jpg') ?? 'bin'
+              }
+            } else if (typeof att.base64 === 'string' && att.base64.trim()) {
+              bytes = Buffer.from(att.base64.replace(/\s+/gu, ''), 'base64')
+            } else if (typeof att.localPath === 'string' && att.localPath.trim()) {
+              bytes = await readFile(att.localPath.trim()).catch(() => undefined)
+              if (!ext) ext = extname(att.localPath.trim()).replace(/^\./u, '').toLowerCase()
+            }
+            if (!bytes || bytes.byteLength === 0 || bytes.byteLength > 50 * 1024 * 1024) continue
+            const isImg = mediaType.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext)
+            const assetRel = await storeBlobAsset(bytes, ext || (isImg ? 'png' : 'bin'), attName, isImg)
+            extraLines.push(isImg ? `![${attName}](${assetRel})` : `- 📎 [${attName}](${assetRel}?download=1)`)
+          }
+          if (extraLines.length > 0) {
+            processedContent = `${processedContent}\n\n### 随附图片与文件\n\n${extraLines.join('\n\n')}`
+          }
+        }
+
         const bases = await provider.listKnowledgeBases()
         const targetBase = bases.find(b => b.name === BASE_MY_MATERIALS) ?? bases[0]
         if (!targetBase) return fail(500, '未找到可用资料库')
 
         const headerLines: string[] = []
         if (sessionId) headerLines.push(`> 来源对话：\`${sessionId}\`（${mode === 'selection' ? '圈选文字沉淀' : '整条回答沉淀'}）`)
-        if (linkedArtifactIds.length > 0) headerLines.push(`> 关联生成产物（不重复占容量）：${linkedArtifactIds.map(id => `\`${id}\``).join('、')}`)
-        const fullBody = headerLines.length > 0 ? `${headerLines.join('\n')}\n\n${content}` : content
+        if (linkedArtifactIds.length > 0) {
+          const linkedLabels: string[] = []
+          for (const lid of linkedArtifactIds) {
+            const linkedEntry = await provider.get(lid).catch(() => undefined)
+            linkedLabels.push(linkedEntry ? `《${linkedEntry.title}》（\`${lid}\`）` : `\`${lid}\``)
+          }
+          headerLines.push(`> 关联生成产物（不重复占容量）：${linkedLabels.join('、')}`)
+        }
+        const fullBody = headerLines.length > 0 ? `${headerLines.join('\n')}\n\n${processedContent}` : processedContent
 
         const created = await provider.create(normalizeDraft({
           knowledgeBaseId: targetBase.id,
@@ -322,7 +402,14 @@ export async function handleV14Http(
           after: { title: uniqueTitle, mode, sessionId, linkedArtifactIds },
         })
         deps.eventBus?.publish('doc.created', { entryId: created.id, title: uniqueTitle, folderId: folder?.id ?? '', sourceKind: 'chat_note' })
-        return ok({ deduplicated: false, entryId: created.id, title: uniqueTitle, message: '已加入资料库' }, 201)
+        return ok({
+          deduplicated: false,
+          entryId: created.id,
+          title: uniqueTitle,
+          savedAssets: storedAssets.length,
+          linkedArtifacts: linkedArtifactIds.length,
+          message: '已加入资料库',
+        }, 201)
       }
 
       // 批量打包下载 ZIP（不写回资料库）

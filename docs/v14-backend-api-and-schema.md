@@ -223,8 +223,9 @@
 | `GET /documents/upload/:jobId` | 查询上传与解析任务进度 | 返回 `{ status, progress, result, error }` |
 | `DELETE /documents/upload/:jobId` | 取消上传任务 | 返回 `{ cancelled, jobId }` |
 | `POST /docs/:id/reparse` | 解析失败手动重试 | 返回 `{ ok, status }` |
-| `POST /web-clip` | 粘贴链接网页剪藏 | Body `{ url, knowledgeBaseId?, group? }` |
-| `POST /documents/from-chat` | 对话沉淀（整条回答 / 圈选文字，支持 AI 自动命名） | Body `{ mode: 'full_reply'\|'selection', content, title?, sessionId?, chatMessageId?, folderId?, linkedArtifactIds?: string[] }`；未传 `title` 时自动调用默认模型生成简明标题（5s 超时自动回退正文截取），支持 `chatMessageId` 幂等防重与已入库产物关联去重 |
+| `POST /web-clip` | 内置 Defuddle 网页剪藏（无需外部插件） | Body `{ url, knowledgeBaseId?, group?, folderId? }`；清洗为 Markdown 并写 `source_kind = 'web_clip'`、`source_url`，同 URL 原地更新；失败保留链接条目（`parseStatus = 'failed'`）支持 `POST /docs/:id/reparse` 重试；同时注册内置 Agent 工具 `kb_clip_url` |
+| `POST /documents/from-chat` | 对话沉淀（整条回答 / 圈选文字，AI 自动命名 + 多图/附件去重落盘） | Body `{ mode: 'full_reply'\|'selection', content, title?, sessionId?, chatMessageId?, folderId?, linkedArtifactIds?: string[], attachments?: Array<{ name, dataUrl?\|base64?\|localPath?, mediaType? }> }`；自动提取正文 `data:image/...` 与 `attachments` 按 SHA-256 落盘去重并改写为永久同源地址 `chat-assets/<sha>.<ext>` |
+| `GET /chat-assets/:file` | 对话沉淀内嵌图片与附件永久访问（同源免自定义头） | Query `?download=1` 触发单独下载，按 SHA-256 读取 `artifacts/blobs/`，原对话删除后仍可永久预览与下载 |
 
 ### 3.6 预览、在线编辑、OCR 更正、引用反查、审计与导出
 | 方法与路径 | 功能说明 | 关键参数 / 返回 |

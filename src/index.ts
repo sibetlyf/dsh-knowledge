@@ -1137,6 +1137,115 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     })
   }
   runtime.effect(() => () => disposeKbTools(), 'dsh-knowledge.minimal-kb-tools')
+  // 内置 Defuddle 网页正文抓取工具（无需外部 dsh-defuddle 插件，对话中发链接即可一键抓取清洗为 Markdown 并入库）
+  if (managementProvider !== undefined && runtime.tools?.register) {
+    const mp = managementProvider
+    const disposeClipTool = runtime.tools.register({
+      name: 'kb_clip_url',
+      description: '使用内置 Defuddle 引擎抓取 http(s) 网页正文并清洗为结构化 Markdown 存入用户资料库。当用户在对话中给出网页链接并希望收藏、保存或归档该文章时调用；同 URL 重复抓取会原地更新。',
+      output: {
+        schema: { type: 'string' },
+        render: (_args: unknown, value: unknown) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+      },
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          url: { type: 'string', description: '需要抓取的 http:// 或 https:// 网页地址' },
+          folderId: { type: 'string', description: '可选：目标文件夹 ID，留空归入未分类' },
+        },
+        required: ['url'],
+      },
+      execute: async (rawArgs: Record<string, unknown>) => {
+        const rawUrl = typeof rawArgs.url === 'string' ? rawArgs.url.trim() : ''
+        if (!rawUrl) return '请提供有效的 http(s) 网页链接。'
+        const folderId = typeof rawArgs.folderId === 'string' ? rawArgs.folderId.trim() : ''
+        const folder = folderId ? mp.v14.getFolder(folderId) : undefined
+        const bases = await mp.listKnowledgeBases()
+        const targetBase = bases.find(b => b.name === BASE_MY_MATERIALS) ?? bases[0]
+        if (!targetBase) return '未找到可用资料库。'
+        try {
+          const clip = await clipWebPage({ url: rawUrl })
+          const sourceLines = [
+            `> 来源：${clip.url}`,
+            ...clip.site === undefined ? [] : [`> 站点：${clip.site}`],
+            ...clip.byline === undefined ? [] : [`> 作者：${clip.byline}`],
+            ...clip.published === undefined ? [] : [`> 发布：${clip.published}`],
+          ]
+          const section = `${sourceLines.join('\n')}\n\n${clip.markdown}`
+          const existingDocs = await mp.listDocuments(targetBase.id).catch(() => [])
+          const existingDoc = existingDocs.find(doc => doc.content.includes(`> 来源：${clip.url}`))
+          let saved = existingDoc ? await mp.get(existingDoc.id) : undefined
+          if (saved) {
+            saved = await mp.update(saved.id, {
+              ...saved,
+              knowledgeBaseId: targetBase.id,
+              group: folder?.path ?? saved.group ?? FOLDER_WEB_CLIP,
+              title: clip.title,
+              body: section,
+              tags: [...new Set([...saved.tags, '网页剪藏'])],
+            }, undefined, saved.version)
+          } else {
+            saved = await mp.create({
+              knowledgeBaseId: targetBase.id,
+              group: folder?.path ?? FOLDER_WEB_CLIP,
+              title: clip.title,
+              body: section,
+              type: 'fact',
+              tags: ['网页剪藏'],
+              scope: { kind: 'global' },
+              confidence: 0.9,
+              source: { evidence: 'explicit', origin: 'web-clip' },
+            })
+          }
+          mp.v14.upsertEntryMeta(saved.id, {
+            ...(folder ? { folderId: folder.id } : {}),
+            parseStatus: 'ready',
+            parseStage: '已完成',
+            parseProgress: 100,
+            parseError: '',
+            charCount: clip.markdown.length,
+            sourceKind: 'web_clip',
+            sourceUrl: clip.url,
+            updatedBy: 'AI 助手',
+          })
+          mp.v14.appendAuditLog({ entryId: saved.id, actor: 'AI 助手', action: 'web_clip', after: { url: clip.url, title: saved.title } })
+          eventBus.publish('doc.created', { entryId: saved.id, title: saved.title, sourceKind: 'web_clip', url: clip.url })
+          return `已使用内置 Defuddle 抓取并存入资料库：《${saved.title}》（id: \`${saved.id}\`，共 ${clip.wordCount} 字）。`
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err)
+          // 按 v1.4 规范 6.2：抓取失败保留链接与标题，标记为解析失败以便用户稍后重试
+          let hostTitle = rawUrl
+          try { hostTitle = new URL(rawUrl).hostname } catch {}
+          const failedEntry = await mp.create({
+            knowledgeBaseId: targetBase.id,
+            group: folder?.path ?? FOLDER_WEB_CLIP,
+            title: hostTitle,
+            body: `> 来源：${rawUrl}\n\n> 未能抓取正文（${reason}），请稍后在资料库中点击「重试解析」。`,
+            type: 'fact',
+            tags: ['网页剪藏'],
+            scope: { kind: 'global' },
+            confidence: 0.5,
+            source: { evidence: 'explicit', origin: 'web-clip' },
+          })
+          mp.v14.upsertEntryMeta(failedEntry.id, {
+            ...(folder ? { folderId: folder.id } : {}),
+            parseStatus: 'failed',
+            parseStage: '未能抓取正文',
+            parseProgress: 0,
+            parseError: `未能抓取正文：${reason}`,
+            sourceKind: 'web_clip',
+            sourceUrl: rawUrl,
+            updatedBy: 'AI 助手',
+          })
+          mp.removeEntryFromFts(failedEntry.id)
+          eventBus.publish('doc.progress', { entryId: failedEntry.id, parseStatus: 'failed', parseProgress: 0, parseError: `未能抓取正文：${reason}` })
+          return `未能抓取正文（${reason}），已为你保留链接条目《${failedEntry.title}》（id: \`${failedEntry.id}\`），可在资料库中随时点击「重试解析」。`
+        }
+      },
+    })
+    runtime.effect(() => () => { if (typeof disposeClipTool === 'function') disposeClipTool() }, 'dsh-knowledge.builtin-defuddle-tool')
+  }
   if (cloudSync !== undefined) runtime.on('agent/turn-stopping', () => cloudSync.scheduleSoon())
   if (artifactArchiver !== undefined) {
     const archive = artifactArchiver
@@ -1811,9 +1920,44 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
             reparseDocument: async (entryId: string) => {
               const entry = await managementProvider.get(entryId)
               if (!entry) throw Object.assign(new Error('资料不存在'), { status: 404 })
+              const existingMeta = managementProvider.v14.getEntryMeta(entryId)
               managementProvider.v14.upsertEntryMeta(entryId, { parseStatus: 'parsing', parseProgress: 25, parseStage: '正在重新解析…', parseError: '' })
               eventBus.publish('doc.progress', { entryId, parseStatus: 'parsing', parseProgress: 25, parseStage: '正在重新解析…' })
               try {
+                // 若是网页剪藏，自动调用内置 Defuddle 重新抓取正文
+                if (existingMeta?.sourceKind === 'web_clip' && existingMeta.sourceUrl) {
+                  const clip = await clipWebPage({ url: existingMeta.sourceUrl })
+                  const sourceLines = [
+                    `> 来源：${clip.url}`,
+                    ...clip.site === undefined ? [] : [`> 站点：${clip.site}`],
+                    ...clip.byline === undefined ? [] : [`> 作者：${clip.byline}`],
+                    ...clip.published === undefined ? [] : [`> 发布：${clip.published}`],
+                  ]
+                  const section = `${sourceLines.join('\n')}\n\n${clip.markdown}`
+                  await managementProvider.update(entryId, normalizeDraft({
+                    knowledgeBaseId: entry.knowledgeBaseId,
+                    ...(entry.group ? { group: entry.group } : {}),
+                    title: clip.title || entry.title,
+                    body: section,
+                    type: entry.type,
+                    tags: entry.tags,
+                    scope: entry.scope,
+                    confidence: entry.confidence,
+                  }), undefined, entry.version)
+                  await managementProvider.rebuildEntryFts(entryId)
+                  managementProvider.v14.upsertEntryMeta(entryId, {
+                    parseStatus: 'ready',
+                    parseProgress: 100,
+                    parseStage: '已完成',
+                    parseError: '',
+                    charCount: clip.markdown.length,
+                    sourceKind: 'web_clip',
+                    sourceUrl: clip.url,
+                  })
+                  eventBus.publish('doc.progress', { entryId, parseStatus: 'ready', parseProgress: 100, parseStage: '已完成' })
+                  eventBus.publish('doc.updated', { action: 'reparse_web_clip', entryId })
+                  return { ok: true, status: 'ready', message: '网页重新抓取完成' }
+                }
                 let sourcePath = await managementProvider.linkedSourcePath(entryId)
                 if (!sourcePath && artifactsRoot) {
                   try {
@@ -1966,8 +2110,24 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   tags: ['网页剪藏'],
                   scope: { kind: 'global' },
                   confidence: 0.9,
-                  source: { evidence: 'explicit' },
+                  source: { evidence: 'explicit', origin: 'web-clip' },
                 })
+                managementProvider?.v14.upsertEntryMeta(created.id, {
+                  parseStatus: 'ready',
+                  parseStage: '已完成',
+                  parseProgress: 100,
+                  parseError: '',
+                  charCount: clip.markdown.length,
+                  sourceKind: 'web_clip',
+                  sourceUrl: clip.url,
+                  updatedBy: '当前账号',
+                })
+                managementProvider?.v14.appendAuditLog({
+                  entryId: created.id,
+                  action: 'web_clip',
+                  after: { url: clip.url, title: created.title },
+                })
+                eventBus.publish(saved === undefined ? 'doc.created' : 'doc.updated', { entryId: created.id, title: created.title, sourceKind: 'web_clip', url: clip.url })
                 taskStore.update(task.id, {
                   status: 'done',
                   progress: 1,
@@ -1975,7 +2135,41 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   result: { entryId: created.id, mode: saved === undefined ? 'create' : 'update', title: created.title, knowledgeBaseId: created.knowledgeBaseId, words: clip.wordCount },
                 })
               } catch (error) {
-                taskStore.update(task.id, { status: 'failed', error: error instanceof Error ? error.message : String(error), detail: '抓取失败' })
+                const reason = error instanceof Error ? error.message : String(error)
+                // 按 v1.4 规范 6.2：无法抓取正文时仍保留链接与标题，标记解析失败且移出搜索索引，支持点击重试
+                if (managementProvider !== undefined && input.appendTo === undefined) {
+                  try {
+                    const bases = await managementProvider.listKnowledgeBases()
+                    const targetBase = bases.find(item => item.name === (input.knowledgeBaseName ?? BASE_MY_MATERIALS)) ?? bases[0]
+                    if (targetBase) {
+                      let hostTitle = input.url
+                      try { hostTitle = new URL(input.url).hostname } catch {}
+                      const failedEntry = await managementProvider.create({
+                        knowledgeBaseId: input.knowledgeBaseId ?? targetBase.id,
+                        group: input.group ?? FOLDER_WEB_CLIP,
+                        title: hostTitle,
+                        body: `> 来源：${input.url}\n\n> 未能抓取正文（${reason}），请稍后点击「重试解析」。`,
+                        type: 'fact',
+                        tags: ['网页剪藏'],
+                        scope: { kind: 'global' },
+                        confidence: 0.5,
+                        source: { evidence: 'explicit', origin: 'web-clip' },
+                      })
+                      managementProvider.v14.upsertEntryMeta(failedEntry.id, {
+                        parseStatus: 'failed',
+                        parseStage: '未能抓取正文',
+                        parseProgress: 0,
+                        parseError: `未能抓取正文：${reason}`,
+                        sourceKind: 'web_clip',
+                        sourceUrl: input.url,
+                        updatedBy: '当前账号',
+                      })
+                      managementProvider.removeEntryFromFts(failedEntry.id)
+                      eventBus.publish('doc.progress', { entryId: failedEntry.id, parseStatus: 'failed', parseProgress: 0, parseError: `未能抓取正文：${reason}` })
+                    }
+                  } catch {}
+                }
+                taskStore.update(task.id, { status: 'failed', error: reason, detail: '未能抓取正文（已保留链接，可重试）' })
               }
             })()
             return { taskId: task.id, status: task.status }

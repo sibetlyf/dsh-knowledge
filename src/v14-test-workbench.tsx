@@ -112,7 +112,7 @@ function highlightInline(escaped: string, keyword: string): string {
 }
 
 /** 完整且安全的 Markdown 富文本渲染（支持剥离 YAML 头、H1-H6、分隔线、任务列表、嵌套列表、表格、代码块、图片下载、链接与文内搜索高亮） */
-function renderMarkdownHtml(source: string, searchKeyword: string): { html: string; hits: number } {
+function renderMarkdownHtml(source: string, searchKeyword: string, apiBase = ''): { html: string; hits: number } {
   // 剥离顶部 YAML frontmatter，避免原文把 --- 渲染成杂乱段落
   const cleaned = source.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/u, '')
   const lines = cleaned.replace(/\r\n/gu, '\n').split('\n')
@@ -131,9 +131,9 @@ function renderMarkdownHtml(source: string, searchKeyword: string): { html: stri
     if (tableRows.length === 0) return
     const [head, ...rest] = tableRows
     const body = rest.filter(r => !r.every(c => /^[-:\s]+$/u.test(c)))
-    out.push('<table><thead><tr>' + (head ?? []).map(c => `<th>${formatInline(c, searchKeyword)}</th>`).join('') + '</tr></thead>')
+    out.push('<table><thead><tr>' + (head ?? []).map(c => `<th>${formatInline(c, searchKeyword, apiBase)}</th>`).join('') + '</tr></thead>')
     if (body.length > 0) {
-      out.push('<tbody>' + body.map(r => '<tr>' + r.map(c => `<td>${formatInline(c, searchKeyword)}</td>`).join('') + '</tr>').join('') + '</tbody>')
+      out.push('<tbody>' + body.map(r => '<tr>' + r.map(c => `<td>${formatInline(c, searchKeyword, apiBase)}</td>`).join('') + '</tr>').join('') + '</tbody>')
     }
     out.push('</table>')
     tableRows = []
@@ -178,12 +178,12 @@ function renderMarkdownHtml(source: string, searchKeyword: string): { html: stri
     if (h) {
       flushLists()
       const level = Math.min(6, h[1]!.length)
-      out.push(`<h${level}>${formatInline(h[2]!, searchKeyword)}</h${level}>`)
+      out.push(`<h${level}>${formatInline(h[2]!, searchKeyword, apiBase)}</h${level}>`)
       continue
     }
     if (trimmed.startsWith('>')) {
       flushLists()
-      out.push(`<blockquote>${formatInline(trimmed.replace(/^>\s?/u, ''), searchKeyword)}</blockquote>`)
+      out.push(`<blockquote>${formatInline(trimmed.replace(/^>\s?/u, ''), searchKeyword, apiBase)}</blockquote>`)
       continue
     }
     const ul = raw.match(/^\s*[-*+]\s+(.+)$/u)
@@ -194,9 +194,9 @@ function renderMarkdownHtml(source: string, searchKeyword: string): { html: stri
       const task = itemText.match(/^\[([ xX])\]\s+(.+)$/u)
       if (task) {
         const checked = task[1]!.toLowerCase() === 'x'
-        out.push(`<li style="list-style:none;margin-left:-16px">${checked ? '☑' : '☐'} ${formatInline(task[2]!, searchKeyword)}</li>`)
+        out.push(`<li style="list-style:none;margin-left:-16px">${checked ? '☑' : '☐'} ${formatInline(task[2]!, searchKeyword, apiBase)}</li>`)
       } else {
-        out.push(`<li>${formatInline(itemText, searchKeyword)}</li>`)
+        out.push(`<li>${formatInline(itemText, searchKeyword, apiBase)}</li>`)
       }
       continue
     }
@@ -204,11 +204,11 @@ function renderMarkdownHtml(source: string, searchKeyword: string): { html: stri
     if (ol) {
       if (inUl) { out.push('</ul>'); inUl = false }
       if (!inOl) { out.push('<ol>'); inOl = true }
-      out.push(`<li>${formatInline(ol[1]!, searchKeyword)}</li>`)
+      out.push(`<li>${formatInline(ol[1]!, searchKeyword, apiBase)}</li>`)
       continue
     }
     flushLists()
-    out.push(`<p>${formatInline(trimmed, searchKeyword)}</p>`)
+    out.push(`<p>${formatInline(trimmed, searchKeyword, apiBase)}</p>`)
   }
   if (inCode) out.push(`<pre><code>${highlightInline(escapeHtml(codeLines.join('\n')), searchKeyword)}</code></pre>`)
   flushLists()
@@ -219,10 +219,11 @@ function renderMarkdownHtml(source: string, searchKeyword: string): { html: stri
   return { html, hits }
 }
 
-function formatInline(raw: string, keyword: string): string {
+function formatInline(raw: string, keyword: string, apiBase = ''): string {
   const parts: string[] = []
   let idx = 0
-  const tokenRe = /(!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\(https?:\/\/[^)]+\)|`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\s][^*]*\*)/gu
+  const resolveAsset = (u: string): string => (u.startsWith('chat-assets/') && apiBase ? `${apiBase}/${u}` : u)
+  const tokenRe = /(!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\((?:https?:\/\/|chat-assets\/)[^)]+\)|`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\s][^*]*\*)/gu
   for (const m of raw.matchAll(tokenRe)) {
     const start = m.index ?? 0
     if (start > idx) parts.push(highlightInline(escapeHtml(raw.slice(idx, start)), keyword))
@@ -231,13 +232,13 @@ function formatInline(raw: string, keyword: string): string {
       const im = tok.match(/^!\[([^\]]*)\]\(([^)]+)\)$/u)
       if (im) {
         const alt = escapeHtml(im[1] ?? '')
-        const url = escapeHtml(im[2] ?? '')
-        parts.push(`<span style="display:inline-flex;flex-direction:column;gap:4px;margin:6px 0"><img src="${url}" alt="${alt}" style="max-width:100%;border-radius:8px;border:1px solid #e2e8f0" /><a href="${url}" download style="font-size:11.5px;color:#4f46e5">⬇ 下载图片</a></span>`)
+        const url = escapeHtml(resolveAsset(im[2] ?? ''))
+        parts.push(`<span style="display:inline-flex;flex-direction:column;gap:4px;margin:6px 0"><img src="${url}" alt="${alt}" style="max-width:100%;border-radius:8px;border:1px solid #e2e8f0" /><a href="${url}${url.includes('?') ? '&' : '?'}download=1" download style="font-size:11.5px;color:#4f46e5">⬇ 下载图片</a></span>`)
       }
     } else if (tok.startsWith('[')) {
-      const lm = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/u)
+      const lm = tok.match(/^\[([^\]]+)\]\(((?:https?:\/\/|chat-assets\/)[^)]+)\)$/u)
       if (lm) {
-        parts.push(`<a href="${escapeHtml(lm[2]!)}" target="_blank" rel="noreferrer" style="color:#4f46e5;text-decoration:underline">${highlightInline(escapeHtml(lm[1]!), keyword)}</a>`)
+        parts.push(`<a href="${escapeHtml(resolveAsset(lm[2]!))}" target="_blank" rel="noreferrer" style="color:#4f46e5;text-decoration:underline">${highlightInline(escapeHtml(lm[1]!), keyword)}</a>`)
       }
     } else if (tok.startsWith('`')) {
       parts.push(`<code>${highlightInline(escapeHtml(tok.slice(1, -1)), keyword)}</code>`)
@@ -858,7 +859,7 @@ export function V14TestWorkbench(props: {
   const hasNativeFrame = isPdf || isOffice || isHtml
   const canSearchText = Boolean(activeDoc && !isAudio && !isVideo && (previewMode === 'text' || (!hasNativeFrame && !isImage) || activeDoc.isOcr))
 
-  const renderedMd = useMemo(() => renderMarkdownHtml(previewText, docSearch), [previewText, docSearch])
+  const renderedMd = useMemo(() => renderMarkdownHtml(previewText, docSearch, apiBase), [previewText, docSearch, apiBase])
 
   // 默认两栏全宽；点击资料或对话才展开右栏；全屏时右栏占满
   const gridCols = rightOpen

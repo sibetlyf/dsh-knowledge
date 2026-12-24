@@ -345,6 +345,18 @@ async function dispatch(
     ? authenticateSameOrigin(req, isBrowserMediaGet)
     : authenticateBearer(provider, req)
 
+  // 对话沉淀提取的内嵌图片/附件永久访问路由（按 SHA-256 寻址，同源免自定义头）
+  if (method === 'GET' && segments.length === 2 && segments[0] === 'chat-assets' && segments[1]) {
+    requirePermission(actor.permissions, 'read')
+    if (options.artifactsRoot === undefined) throw httpError(404, 'artifacts are not configured')
+    const fileName = segments[1]
+    if (!/^[a-f0-9]{64}\.[a-z0-9]{1,10}$/u.test(fileName)) throw httpError(400, 'invalid asset name')
+    const blobPath = join(options.artifactsRoot, 'blobs', fileName.slice(0, 2), fileName)
+    const bytes = await readFile(blobPath).catch(() => undefined)
+    if (bytes === undefined) throw httpError(404, 'asset was not found')
+    return sendOpaqueFile(res, fileName, mediaTypeForV14File(fileName), bytes, url.searchParams.get('download') === '1')
+  }
+
   // 全局 SSE 实时事件流：推送上传解析进度、文档编辑/归档/引用变更与 Wiki 编译状态
   if (method === 'GET' && segments.length === 1 && segments[0] === 'events') {
     requirePermission(actor.permissions, 'read')
@@ -2108,6 +2120,7 @@ function authenticateBearer(provider: LocalKnowledgeProvider, req: IncomingMessa
 function isSameOriginBrowserMediaGet(method: string, segments: readonly string[]): boolean {
   if (method !== 'GET') return false
   if (segments.length === 1 && segments[0] === 'events') return true
+  if (segments.length === 2 && segments[0] === 'chat-assets') return true
   if (segments[0] === 'docs' && segments.length === 3 && (segments[2] === 'file' || segments[2] === 'office-preview')) return true
   if (segments[0] === 'documents' && segments.length === 2 && segments[1] === 'export') return true
   if (segments[0] === 'artifacts' && segments.length === 3 && (segments[2] === 'raw' || segments[2] === 'office-preview')) return true
