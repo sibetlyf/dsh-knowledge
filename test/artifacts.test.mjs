@@ -367,6 +367,32 @@ test('presented deliverables and file-tool writes both reject unsupported format
   assert.deepEqual(await archiver.list(), [])
 })
 
+test('presented generated images (PNG and SVG) are archived instead of skipped', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-artifacts-images-'))
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace, { recursive: true })
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=', 'base64')
+  await writeFile(join(workspace, '架构图.png'), png)
+  await writeFile(join(workspace, '架构图.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#2563eb"/></svg>', 'utf8')
+  const provider = new LocalKnowledgeProvider(join(root, 'knowledge.sqlite'))
+  const archiver = archiverFor(root, provider, { extensions: ['md', 'png', 'svg'] })
+  t.after(async () => {
+    await archiver.close()
+    await provider.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const summary = await archiver.ingest([
+    { path: '架构图.png', source: 'presented' },
+    { path: '架构图.svg', source: 'presented' },
+  ], { sessionId: 's-images', cwd: workspace, turn: 1 })
+  assert.equal(summary.captured, 2)
+  assert.equal(summary.skipped, 0)
+  const records = await archiver.list()
+  assert.deepEqual(new Set(records.map(record => record.extension)), new Set(['png', 'svg']))
+  assert.equal(records.find(record => record.extension === 'png')?.mediaType, 'image/png')
+  assert.equal(records.find(record => record.extension === 'svg')?.mediaType, 'image/svg+xml')
+})
+
 test('archive copies remain readable after the source file is deleted', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-artifacts-copy-'))
   const workspace = join(root, 'workspace')

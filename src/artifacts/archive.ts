@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteFile } from '../atomic-file.js'
 import { isRepositoryExtension } from '../repository-files.js'
-import { isV14SupportedFileName, MAX_AV_BYTES } from '../v14-store.js'
+import { isAudioVideoExt, isV14SupportedFileName, MAX_AV_BYTES, MAX_IMAGE_BYTES } from '../v14-store.js'
 import type { KnowledgeDraft, KnowledgeEntry, KnowledgeScope } from '../domain.js'
 import type { KnowledgeProvider } from '../provider.js'
 import type { SessionLike } from '../runtime.js'
@@ -479,14 +479,20 @@ export class ArtifactArchiver {
       }
     }
     const extension = normalizeExtension(absolute)
-    const allowedByV14Upload = candidate.source === 'upload' && isV14SupportedFileName(`f.${extension}`)
-    if (!isRepositoryExtension(extension) && !allowedByV14Upload) return skipped('仅归档 Markdown、PDF、Office 及支持的多媒体资料')
+    const allowedByV14 = isV14SupportedFileName(`f.${extension}`)
+    // presented 的 SVG 也是可交付图片（设计要求上传白名单不含 SVG，但生成产物应保留）。
+    const allowedSvgDeliverable = extension === 'svg' && candidate.source === 'presented'
+    if (!isRepositoryExtension(extension) && !allowedByV14 && !allowedSvgDeliverable) return skipped('仅归档 Markdown、PDF、Office 及支持的多媒体资料')
     // Configuration may further narrow files discovered through file tools.
     if (candidate.source === 'file-tool' && this.extensions !== 'all' && !this.extensions.has(extension)) return skipped('扩展名不在归档白名单')
     if (this.patterns.some(pattern => pattern.test(display))) return skipped('命中排除规则')
     const info = await stat(absolute).catch(() => undefined)
     if (info === undefined || !info.isFile()) return skipped('不是可读文件')
-    const effectiveMaxBytes = allowedByV14Upload ? Math.max(this.options.maxFileBytes, MAX_AV_BYTES) : this.options.maxFileBytes
+    const effectiveMaxBytes = isAudioVideoExt(extension)
+      ? Math.max(this.options.maxFileBytes, MAX_AV_BYTES)
+      : artifactCategory(extension) === '图片'
+        ? Math.max(this.options.maxFileBytes, MAX_IMAGE_BYTES)
+        : this.options.maxFileBytes
     if (info.size > effectiveMaxBytes) return skipped('超过单文件大小上限')
     const bytes = await readFile(absolute)
     // An Office document is a ZIP container. A text body under an Office name
