@@ -38,9 +38,11 @@ const STATIC_ASSETS = new Map<string, Asset>([
   ['styles.css', loadAsset('../web/styles.css', 'text/css; charset=utf-8')],
   ['interaction-theme.css', loadAsset('../web/interaction-theme.css', 'text/css; charset=utf-8')],
   ['discard-confirmation.css', loadAsset('../web/discard-confirmation.css', 'text/css; charset=utf-8')],
+  ['interact-bridge.js', loadAsset('../web/interact-bridge.js', 'text/javascript; charset=utf-8')],
 ])
 const ASSET_VERSION = assetVersion(STATIC_ASSETS.values())
 const INDEX_TEMPLATE = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8')
+const INTERACT_TEMPLATE = readFileSync(new URL('../web/interact.html', import.meta.url), 'utf8')
 
 export function registerKnowledgeWeb(
   ctx: RuntimeContextLike,
@@ -54,10 +56,11 @@ export function registerKnowledgeWeb(
   let cachedPrefix: string | undefined
   let cachedStandalone: Buffer | undefined
   let cachedEmbedded: Buffer | undefined
-  const renderIndexes = (): { standaloneIndex: Buffer; embeddedIndex: Buffer } => {
+  let cachedInteract: Buffer | undefined
+  const renderIndexes = (): { standaloneIndex: Buffer; embeddedIndex: Buffer; interactHtml: Buffer } => {
     const publicBasePath = resolveHostBasePath(ctx)
-    if (cachedPrefix === publicBasePath && cachedStandalone && cachedEmbedded) {
-      return { standaloneIndex: cachedStandalone, embeddedIndex: cachedEmbedded }
+    if (cachedPrefix === publicBasePath && cachedStandalone && cachedEmbedded && cachedInteract) {
+      return { standaloneIndex: cachedStandalone, embeddedIndex: cachedEmbedded, interactHtml: cachedInteract }
     }
     const publicApiPrefix = withBasePath(apiPrefix, publicBasePath)
     const publicWebPath = withBasePath(webPath, publicBasePath)
@@ -66,17 +69,21 @@ export function registerKnowledgeWeb(
       .replaceAll('__DSH_KNOWLEDGE_AUTH_MODE__', escapeHtmlAttribute(authMode))
       .replaceAll('__DSH_KNOWLEDGE_WEB_PATH__', escapeHtmlAttribute(publicWebPath))
       .replaceAll('__DSH_KNOWLEDGE_ASSET_VERSION__', ASSET_VERSION)
+    const interactTemplate = INTERACT_TEMPLATE
+      .replaceAll('__DSH_KNOWLEDGE_API_PREFIX__', escapeHtmlAttribute(publicApiPrefix))
+      .replaceAll('__DSH_KNOWLEDGE_ASSET_VERSION__', ASSET_VERSION)
     cachedPrefix = publicBasePath
     cachedStandalone = Buffer.from(indexTemplate.replaceAll('__DSH_KNOWLEDGE_EMBED_MODE__', 'standalone'))
     cachedEmbedded = Buffer.from(indexTemplate.replaceAll('__DSH_KNOWLEDGE_EMBED_MODE__', 'embedded'))
-    return { standaloneIndex: cachedStandalone, embeddedIndex: cachedEmbedded }
+    cachedInteract = Buffer.from(interactTemplate)
+    return { standaloneIndex: cachedStandalone, embeddedIndex: cachedEmbedded, interactHtml: cachedInteract }
   }
   return webServer.register({
     kind: 'prefix',
     path: webPath,
     handler: (req, res) => {
-      const { standaloneIndex, embeddedIndex } = renderIndexes()
-      serveWeb(req, res, webPath, standaloneIndex, embeddedIndex, embedToken)
+      const { standaloneIndex, embeddedIndex, interactHtml } = renderIndexes()
+      serveWeb(req, res, webPath, standaloneIndex, embeddedIndex, interactHtml, embedToken)
     },
   })
 }
@@ -87,6 +94,7 @@ function serveWeb(
   webPath: string,
   standaloneIndex: Buffer,
   embeddedIndex: Buffer,
+  interactHtml: Buffer,
   embedToken?: string,
 ): void {
   const method = req.method ?? 'GET'
@@ -97,6 +105,19 @@ function serveWeb(
   }
   const pathname = new URL(req.url ?? '/', 'http://knowledge.local').pathname
   const relative = pathname.slice(webPath.length).replace(/^\/+|\/+$/g, '')
+  if (relative === 'interact' || relative === 'interact.html') {
+    const policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; frame-src 'self' blob: data:; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+    res.writeHead(200, {
+      'content-security-policy': policy,
+      'x-frame-options': 'SAMEORIGIN',
+      'x-content-type-options': 'nosniff',
+      'content-type': 'text/html; charset=utf-8',
+      'content-length': interactHtml.byteLength,
+      'cache-control': 'no-store',
+    })
+    res.end(method === 'HEAD' ? undefined : interactHtml)
+    return
+  }
   if (relative.length === 0 || relative.startsWith('cite/')) {
     const embedded = embedToken !== undefined && hasValidEmbedToken(req.url, embedToken)
     sendAsset(res, method, { body: embedded ? embeddedIndex : standaloneIndex, contentType: 'text/html; charset=utf-8' }, embedded)
