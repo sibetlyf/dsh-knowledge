@@ -160,7 +160,47 @@
     }
   }
 
-  // 覆写预览渲染：真实加载 PDF/Office Blob URL、HTML srcDoc、图片 Blob、音视频 Range 206、Markdown/正文 + 在线编辑
+  // 保留 interact.html 100% 原生 preview() / dock() / renderHead() / #docFind 交互，仅注入真实后端数据与媒体 Blob URL
+  const origRenderHead = renderHead
+  renderHead = function realRenderHead() {
+    origRenderHead()
+    const d = pane()
+    const actEl = $('#previewHead .act')
+    if (!d || !actEl) return
+    const fmt = d.fmt.toUpperCase()
+    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
+    const isTextEditable = !isOffice && fmt !== 'PDF' && !isImg(fmt) && !media(fmt)
+    if (isOffice) {
+      actEl.insertAdjacentHTML('afterbegin',
+        ib('realToggleText', 'FileText', d._showText ? '返回版式预览' : '查看提取正文', d.id, d._showText ? 'on' : '', 18) +
+        ib('realUniverEdit', 'Pencil', 'Univer 编辑', d.id, '', 17))
+    } else if (isTextEditable) {
+      actEl.insertAdjacentHTML('afterbegin', ib('realInlineEdit', 'Pencil', '在线编辑', d.id, '', 17))
+    } else if (fmt === 'PDF') {
+      actEl.insertAdjacentHTML('afterbegin', ib('realToggleText', 'FileText', d._showText ? '返回 PDF 原件' : '查看提取正文', d.id, d._showText ? 'on' : '', 18))
+    }
+  }
+
+  function splitTextToPages(rawText) {
+    const cleaned = (rawText || '').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/u, '').trim()
+    if (!cleaned) return [['（暂无可展示文本内容）']]
+    const blocks = cleaned.split(/\r?\n{2,}/u).map(s => s.trim()).filter(Boolean)
+    const pages = []
+    let cur = []
+    let chars = 0
+    for (const blk of blocks) {
+      if (cur.length > 0 && (chars + blk.length > 2200 || /^#\s+/u.test(blk))) {
+        pages.push(cur)
+        cur = []
+        chars = 0
+      }
+      cur.push(blk)
+      chars += blk.length
+    }
+    if (cur.length > 0) pages.push(cur)
+    return pages.length ? pages : [['（暂无可展示文本内容）']]
+  }
+
   const origPreview = preview
   preview = async function realPreview() {
     const d = pane()
@@ -168,25 +208,21 @@
       if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
       return origPreview()
     }
-    renderHead()
-    $('#note').innerHTML = d.state === 3
-      ? '<div class="warn danger"><span>解析失败：' + esc(d.error || '未能提取正文') + '</span>' + btn('retry', '重试解析', d.id, 'link') + '</div>'
-      : d.ocr === '低'
-        ? '<div class="warn"><span>文字识别质量偏低，建议核对识别文字</span>' + btn('ocr', '提交更正', d.id, 'link') + '</div>'
-        : d.old && !d.arch
-          ? '<div class="warn"><span>该资料已超过 180 天未被访问，可归档移出默认列表</span>' + btn('archive', '归档', d.id, 'link') + '</div>'
-          : ''
-
     const base = await resolveApiBase()
+    const fmt = d.fmt.toUpperCase()
+    const isPdf = fmt === 'PDF'
+    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
+    const isHtml = fmt === 'HTML' || fmt === 'HTM'
+
     // 并行拉取正文、引用反查与 180 天操作日志
-    Promise.all([
+    const metaPromise = Promise.all([
       apiJson(`docs/${encodeURIComponent(d.id)}/text`).catch(() => ({ body: '', version: 1 })),
       apiJson(`docs/${encodeURIComponent(d.id)}/citations`).catch(() => ({ items: [] })),
       apiJson(`docs/${encodeURIComponent(d.id)}/audit-logs`).catch(() => ({ items: [] })),
     ]).then(([t, c, a]) => {
       d._bodyText = t.body || ''
       d._version = typeof t.version === 'number' ? t.version : 1
-      d.pages = d._bodyText ? [d._bodyText.split(/\n{2,}/u).filter(Boolean)] : []
+      d.pages = splitTextToPages(d._bodyText)
       d.citations = c.items || []
       d.citationCount = d.citations.length
       d.log = (a.items || []).map(x => ({
@@ -195,101 +231,71 @@
         to: '',
         when: Date.parse(x.createdAt) || Date.now(),
       }))
-      if (pane()?.id === d.id && !isPdf && !isOffice && !isHtml && !isImg(d.fmt) && !media(d.fmt)) {
-        renderTextDoc(d)
-      }
     })
 
-    const fmt = d.fmt.toUpperCase()
-    const isPdf = fmt === 'PDF'
-    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
-    const isHtml = fmt === 'HTML' || fmt === 'HTM'
-    const docEl = $('#doc')
-    $('#dock').innerHTML = ''
+    // 1. 音视频：直接设 d.url 交给原型原生 preview() 渲染（含 Range 206）
+    if (media(fmt)) {
+      d.url = `${base}/docs/${encodeURIComponent(d.id)}/file`
+      origPreview()
+      void metaPromise
+      return
+    }
 
+    // 2. 用户主动切到「提取正文」或纯文本文档：等正文拉完直接走原型原生 .page + #dock + #docFind！
+    if (d._showText || (!isPdf && !isOffice && !isHtml && !isImg(fmt))) {
+      const savedUrl = d.url
+      d.url = ''
+      origPreview()
+      await metaPromise
+      if (pane()?.id !== d.id) { d.url = savedUrl; return }
+      origPreview()
+      return
+    }
+
+    // 3. 图片 / PDF / Office(PDF) / HTML：通过 fetch 拉取 Blob URL 绕开 CSP sandbox，再按原型容器渲染
+    origPreview()
     if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
-
-    if (isAudio(fmt)) {
-      docEl.innerHTML = `<div class="page" style="padding:28px"><h3 style="margin-bottom:14px">${esc(d.name)}</h3><audio controls src="${base}/docs/${encodeURIComponent(d.id)}/file" style="width:100%"></audio><p class="muted" style="margin-top:12px;font-size:12.5px">音视频本期支持存储与在线拖动播放预览，不生成文字稿。</p></div>`
-      return
-    }
-    if (isVideo(fmt)) {
-      docEl.innerHTML = `<div class="page" style="padding:18px"><video controls src="${base}/docs/${encodeURIComponent(d.id)}/file" style="width:100%;max-height:72vh;border-radius:8px;background:#000"></video></div>`
-      return
-    }
-    if (isImg(fmt)) {
-      docEl.innerHTML = '<div class="page" style="text-align:center;padding:36px;color:var(--hint)">正在加载图片…</div>'
-      try {
-        const res = await fetch(`${base}/docs/${encodeURIComponent(d.id)}/file`, { credentials: 'include', headers: HEADERS })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        activeBlobUrl = URL.createObjectURL(await res.blob())
-        if (pane()?.id !== d.id) return
-        docEl.innerHTML = `<div class="page" style="text-align:center;padding:20px"><img src="${activeBlobUrl}" alt="${esc(d.name)}" style="max-width:100%;max-height:74vh;object-fit:contain;border-radius:8px" /></div>`
-      } catch (err) {
-        docEl.innerHTML = `<div class="page" style="padding:28px;color:var(--red)">图片加载失败：${esc(err.message)}</div>`
-      }
-      return
-    }
-    if (isPdf || isOffice || isHtml) {
-      docEl.innerHTML = `<div class="page" style="text-align:center;padding:48px;color:var(--hint)">正在加载${isOffice ? ' Office 版式' : isPdf ? ' PDF ' : ' HTML '}预览…</div>`
-      const ep = isOffice ? `docs/${encodeURIComponent(d.id)}/office-preview` : `docs/${encodeURIComponent(d.id)}/file`
-      try {
-        const res = await fetch(`${base}/${ep}`, { credentials: 'include', headers: { ...HEADERS, accept: (isPdf || isOffice) ? 'application/pdf' : '*/*' } })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        if (isHtml) {
-          const htmlText = await res.text()
-          if (pane()?.id !== d.id) return
-          docEl.innerHTML = ''
-          const ifr = document.createElement('iframe')
-          ifr.sandbox = 'allow-same-origin allow-scripts'
-          ifr.srcdoc = htmlText
-          ifr.style.cssText = 'width:100%;height:calc(100vh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff'
-          docEl.appendChild(ifr)
-        } else {
-          const buf = await res.arrayBuffer()
-          activeBlobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/pdf' }))
-          if (pane()?.id !== d.id) return
-          docEl.innerHTML = `<iframe src="${activeBlobUrl}" title="${esc(d.name)}" style="width:100%;height:calc(100vh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff"></iframe>`
-        }
-        $('#dock').innerHTML = `<div class="row g4" style="background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px 8px;box-shadow:var(--shadow)">` +
-          `<button type="button" class="link" id="btnShowText">查看提取正文</button>` +
-          (isOffice ? `<button type="button" class="link" id="btnUniverEdit">Univer 编辑</button>` : '') +
-          `</div>`
-        $('#btnShowText')?.addEventListener('click', () => renderTextDoc(d))
-        $('#btnUniverEdit')?.addEventListener('click', () => {
-          window.parent?.postMessage({ type: 'dsh-interact-action', action: 'open-editor', docId: d.id }, '*')
-        })
-      } catch (err) {
-        docEl.innerHTML = `<div class="page" style="padding:28px"><div style="color:var(--red);margin-bottom:10px">原件版式预览不可用：${esc(err.message)}</div><button type="button" class="btn primary" id="btnFallbackText">查看提取正文</button></div>`
-        $('#btnFallbackText')?.addEventListener('click', () => renderTextDoc(d))
-      }
-      return
-    }
-
-    docEl.innerHTML = '<div class="page" style="text-align:center;padding:40px;color:var(--hint)">正在读取正文…</div>'
-  }
-
-  function renderTextDoc(d) {
-    const text = (d._bodyText || '').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/u, '')
-    const base = API_BASE
-    const escaped = esc(text)
-      .replace(/!\[([^\]]*)\]\((chat-assets\/[^)]+|https?:\/\/[^)]+)\)/gu, (_, alt, u) => {
-        const url = u.startsWith('chat-assets/') ? `${base}/${u}` : u
-        return `<div style="margin:10px 0"><img src="${url}" alt="${alt}" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" /><div><a href="${url}?download=1" download style="font-size:12px">⬇ 下载图片</a></div></div>`
+    const ep = isOffice ? `docs/${encodeURIComponent(d.id)}/office-preview` : `docs/${encodeURIComponent(d.id)}/file`
+    try {
+      const res = await fetch(`${base}/${ep}`, {
+        credentials: 'include',
+        headers: { ...HEADERS, accept: (isPdf || isOffice) ? 'application/pdf' : '*/*' },
       })
-      .replace(/^### (.+)$/gmu, '<h4 style="margin:14px 0 6px">$1</h4>')
-      .replace(/^## (.+)$/gmu, '<h3 style="margin:16px 0 8px">$1</h3>')
-      .replace(/^# (.+)$/gmu, '<h2 style="margin:16px 0 10px">$1</h2>')
-      .replace(/\*\*([^*]+)\*\*/gu, '<strong>$1</strong>')
-      .replace(/`([^`]+)`/gu, '<code style="background:var(--fill);padding:1px 5px;border-radius:4px">$1</code>')
-      .replace(/\n/gu, '<br>')
-    $('#doc').innerHTML = `<div class="page" style="padding:28px 34px;line-height:1.75;font-size:${Math.round(14 * zoom / 100)}px">${escaped || '<span class="muted">（暂无正文内容）</span>'}</div>`
-    $('#dock').innerHTML = `<div class="row g4" style="background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px 8px;box-shadow:var(--shadow)">` +
-      `<button type="button" class="link" id="btnInlineEdit">✎ 在线编辑</button>` +
-      `<button type="button" class="link" id="btnCopyText">复制正文</button>` +
-      `</div>`
-    $('#btnCopyText')?.addEventListener('click', () => { navigator.clipboard?.writeText(d._bodyText || ''); toast('已复制正文文字') })
-    $('#btnInlineEdit')?.addEventListener('click', () => openInlineEditor(d))
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      if (isHtml) {
+        const htmlText = await res.text()
+        if (pane()?.id !== d.id) return
+        $('#doc').innerHTML = ''
+        const ifr = document.createElement('iframe')
+        ifr.sandbox = 'allow-same-origin allow-scripts'
+        ifr.srcdoc = htmlText
+        ifr.style.cssText = 'width:100%;height:calc(100dvh - 140px);border:0;border-radius:10px;background:#fff'
+        $('#doc').appendChild(ifr)
+        $('#dock').innerHTML = ''
+      } else {
+        const buf = await res.arrayBuffer()
+        const mime = (isPdf || isOffice) ? 'application/pdf' : (res.headers.get('content-type') || 'application/octet-stream')
+        activeBlobUrl = URL.createObjectURL(new Blob([buf], { type: mime }))
+        if (pane()?.id !== d.id) return
+        if (isImg(fmt)) {
+          d.url = activeBlobUrl
+          origPreview()
+        } else {
+          // PDF 与 Office(PDF) 走原型同样的 iframe 预览容器
+          $('#doc').innerHTML = `<iframe title="${esc(d.name)}" src="${activeBlobUrl}" style="width:100%;height:calc(100dvh - 140px);border:0;border-radius:10px;background:#fff"></iframe>`
+          $('#dock').innerHTML = ''
+        }
+      }
+      void metaPromise
+    } catch (err) {
+      await metaPromise
+      if (pane()?.id !== d.id) return
+      // 版式预览失败自动平滑降级到原型提取正文页
+      d._showText = true
+      d.url = ''
+      origPreview()
+      toast(`版式预览暂不可用（${err.message}），已切换为提取正文`)
+    }
   }
 
   function openInlineEditor(d) {
@@ -305,7 +311,8 @@
         }).then(saved => {
           d._bodyText = saved.body
           d._version = saved.version
-          renderTextDoc(d)
+          d.pages = splitTextToPages(saved.body)
+          origPreview()
           toast(`已保存（v${saved.version}）`)
           void syncFromBackend(true)
         }).catch(err => toast('保存失败：' + err.message))
@@ -314,15 +321,15 @@
     )
   }
 
-  // 资料信息弹窗：补充「文件位置 + 复制路径 + 定位文件」以及真实引用反查
+  // 资料信息弹窗：以标准 .kv 全宽行展示「文件位置 + 复制路径 + 定位文件」，完全对齐原型网格
   const origMetaContent = metadataContent
   metadataContent = function realMetaContent(d) {
     let html = origMetaContent(d)
     const loc = d.filePath || d.link || '仅存储在数据库（纯文本 / 对话沉淀）'
-    const locBlock = `<div class="tray" style="margin-top:8px"><small style="font-weight:600">文件位置</small><div style="word-break:break-all;font-size:12px;margin-top:4px">${esc(loc)}</div>` +
-      (d.filePath ? `<div class="row g4" style="margin-top:6px"><button type="button" class="link" data-real="copyPath" data-id="${esc(d.id)}">复制路径</button><button type="button" class="link" data-real="revealPath" data-id="${esc(d.id)}">定位文件</button></div>` : '') +
+    const locRow = `<span>文件位置</span><div style="min-width:0"><div style="word-break:break-all;font-size:12px;color:var(--txt)">${esc(loc)}</div>` +
+      (d.filePath ? `<div class="row g4" style="margin-top:4px"><button type="button" class="link" data-real="copyPath" data-id="${esc(d.id)}">复制路径</button><button type="button" class="link" data-real="revealPath" data-id="${esc(d.id)}">定位文件</button></div>` : '') +
       `</div>`
-    return html.replace('</div><details>', locBlock + '</div><details>')
+    return html.replace('</div><details>', locRow + '</div><details>')
   }
 
   document.addEventListener('click', e => {
@@ -651,6 +658,22 @@
           .then(() => { d._bodyText = text; toast('已保存更正并重建索引'); void syncFromBackend(true) })
           .catch(err => toast(err.message))
       }, 600)
+      return
+    }
+    if (doName === 'realToggleText') {
+      const d = get(id)
+      if (!d) return
+      d._showText = !d._showText
+      void preview()
+      return
+    }
+    if (doName === 'realInlineEdit') {
+      const d = get(id)
+      if (d) openInlineEditor(d)
+      return
+    }
+    if (doName === 'realUniverEdit') {
+      window.parent?.postMessage({ type: 'dsh-interact-action', action: 'open-editor', docId: id }, '*')
       return
     }
     if (doName === 'openWiki') {
