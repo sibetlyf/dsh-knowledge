@@ -108,6 +108,11 @@
     }
   }
 
+  // 扩充音视频与图片格式判断，与后端白名单保持一致
+  isAudio = f => ['MP3', 'WAV', 'M4A', 'AAC', 'OGG', 'FLAC', 'OPUS', 'WMA'].includes(String(f || '').toUpperCase())
+  isVideo = f => ['MOV', 'MP4', 'WEBM', 'MKV', 'AVI', 'M4V'].includes(String(f || '').toUpperCase())
+  isImg = f => ['PNG', 'JPG', 'JPEG', 'BMP', 'WEBP', 'GIF', 'SVG', 'TIF', 'TIFF', 'ICO'].includes(String(f || '').toUpperCase())
+
   // 覆写总空间计算，使用服务端真实 20GB 配额统计
   total = () => realQuotaBytes || docs.reduce((a, d) => a + d.bytes, 0)
   lengthOf = d => {
@@ -169,15 +174,36 @@
     if (!d || !actEl) return
     const fmt = d.fmt.toUpperCase()
     const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
+    const isHtml = fmt === 'HTML' || fmt === 'HTM'
     const isTextEditable = !isOffice && fmt !== 'PDF' && !isImg(fmt) && !media(fmt)
     if (isOffice) {
       actEl.insertAdjacentHTML('afterbegin',
-        ib('realToggleText', 'FileText', d._showText ? '返回版式预览' : '查看提取正文', d.id, d._showText ? 'on' : '', 18) +
-        ib('realUniverEdit', 'Pencil', 'Univer 编辑', d.id, '', 17))
+        btn('realToggleText', d._showText ? '版式预览' : '提取正文', d.id, 'link') +
+        btn('realUniverEdit', 'Univer 编辑', d.id, 'link', 'Pencil'))
+    } else if (isHtml) {
+      actEl.insertAdjacentHTML('afterbegin',
+        btn('realToggleText', d._showText ? '网页预览' : '查看源码', d.id, 'link') +
+        btn('realInlineEdit', '编辑', d.id, 'link', 'Pencil'))
     } else if (isTextEditable) {
-      actEl.insertAdjacentHTML('afterbegin', ib('realInlineEdit', 'Pencil', '在线编辑', d.id, '', 17))
+      actEl.insertAdjacentHTML('afterbegin', btn('realInlineEdit', '编辑', d.id, 'link', 'Pencil'))
     } else if (fmt === 'PDF') {
-      actEl.insertAdjacentHTML('afterbegin', ib('realToggleText', 'FileText', d._showText ? '返回 PDF 原件' : '查看提取正文', d.id, d._showText ? 'on' : '', 18))
+      actEl.insertAdjacentHTML('afterbegin', btn('realToggleText', d._showText ? 'PDF 原件' : '提取正文', d.id, 'link'))
+    }
+  }
+
+  // 在行内更多菜单（⋯）中也补齐「编辑 / Univer 编辑」
+  const origActions = actions
+  actions = function realActions(anchor, id) {
+    origActions(anchor, id)
+    const d = get(id)
+    if (!d || pop.hidden) return
+    const fmt = d.fmt.toUpperCase()
+    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
+    const isEditableText = !isOffice && fmt !== 'PDF' && !isImg(fmt) && !media(fmt)
+    if (isOffice) {
+      pop.insertAdjacentHTML('afterbegin', menu('realUniverEdit', 'Pencil', 'Univer 在线编辑', d.id))
+    } else if (isEditableText) {
+      pop.insertAdjacentHTML('afterbegin', menu('realInlineEdit', 'Pencil', '在线编辑', d.id))
     }
   }
 
@@ -233,10 +259,23 @@
       }))
     })
 
-    // 1. 音视频：直接设 d.url 交给原型原生 preview() 渲染（含 Range 206）
+    // 1. 音视频：直接设 d.url 交给原型原生 preview() 渲染（含 Range 206），并在直链失败时自动回退 Blob URL
     if (media(fmt)) {
-      d.url = `${base}/docs/${encodeURIComponent(d.id)}/file`
+      const fileUrl = `${base}/docs/${encodeURIComponent(d.id)}/file`
+      d.url = fileUrl
       origPreview()
+      const mediaEl = $('#doc audio, #doc video')
+      if (mediaEl) {
+        mediaEl.onerror = async () => {
+          try {
+            const res = await fetch(fileUrl, { credentials: 'include', headers: HEADERS })
+            if (!res.ok) return
+            if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl)
+            activeBlobUrl = URL.createObjectURL(await res.blob())
+            if (pane()?.id === d.id) mediaEl.src = activeBlobUrl
+          } catch {}
+        }
+      }
       void metaPromise
       return
     }
@@ -265,11 +304,12 @@
       if (isHtml) {
         const htmlText = await res.text()
         if (pane()?.id !== d.id) return
+        $('#doc').style.maxWidth = '1120px'
         $('#doc').innerHTML = ''
         const ifr = document.createElement('iframe')
         ifr.sandbox = 'allow-same-origin allow-scripts'
         ifr.srcdoc = htmlText
-        ifr.style.cssText = 'width:100%;height:calc(100dvh - 140px);border:0;border-radius:10px;background:#fff'
+        ifr.style.cssText = 'width:100%;height:calc(100dvh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff'
         $('#doc').appendChild(ifr)
         $('#dock').innerHTML = ''
       } else {
@@ -281,8 +321,9 @@
           d.url = activeBlobUrl
           origPreview()
         } else {
-          // PDF 与 Office(PDF) 走原型同样的 iframe 预览容器
-          $('#doc').innerHTML = `<iframe title="${esc(d.name)}" src="${activeBlobUrl}" style="width:100%;height:calc(100dvh - 140px);border:0;border-radius:10px;background:#fff"></iframe>`
+          // PDF 与 Office(PDF) 宽幅展示
+          $('#doc').style.maxWidth = '1120px'
+          $('#doc').innerHTML = `<iframe title="${esc(d.name)}" src="${activeBlobUrl}" style="width:100%;height:calc(100dvh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff"></iframe>`
           $('#dock').innerHTML = ''
         }
       }
