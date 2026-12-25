@@ -148,11 +148,13 @@ export async function handleDocsHttp(
     const input = await body()
     if (typeof input.body !== 'string') return fail(400, 'body must be a string')
     if (typeof input.expectedVersion !== 'number') return fail(400, 'expectedVersion is required')
+    if (input.body.trim().length === 0) return fail(400, '正文内容不能为空')
+    if (entry.status !== 'active') return fail(409, '已归档资料请先取消归档后再编辑')
     const draft = {
       knowledgeBaseId: entry.knowledgeBaseId,
       title: typeof input.title === 'string' && input.title.trim().length > 0 ? input.title.trim() : entry.title,
       body: input.body,
-      ...(entry.group === undefined ? {} : { group: entry.group }),
+      ...(entry.group !== undefined && entry.group.trim().length > 0 ? { group: entry.group } : {}),
       type: entry.type,
       tags: entry.tags,
       scope: entry.scope,
@@ -160,32 +162,42 @@ export async function handleDocsHttp(
     }
     try {
       // 若首次人工编辑前修改树尚空，先记录编辑前的基线版本，确保可直接对比 v1 -> v2
-      if (deps.provider.revisionTree.latestNode(entry.id) === undefined) {
-        deps.provider.revisionTree.record({
-          entryId: entry.id,
-          parentId: null,
-          version: entry.version,
-          actor: 'human',
-          action: 'create',
-          summary: '初始版本',
-          body: entry.body,
-        })
-      }
+      try {
+        if (deps.provider.revisionTree.latestNode(entry.id) === undefined) {
+          deps.provider.revisionTree.record({
+            entryId: entry.id,
+            parentId: null,
+            version: entry.version,
+            actor: 'human',
+            action: 'create',
+            summary: '初始版本',
+            body: entry.body,
+          })
+        }
+      } catch { /* 修改树记录失败不阻断正文保存 */ }
       const updated = await deps.provider.update(entry.id, draft, signal, input.expectedVersion)
-      deps.provider.revisionTree.record({
-        entryId: updated.id,
-        version: updated.version,
-        actor: 'human',
-        action: 'edit',
-        summary: typeof input.summary === 'string' && input.summary.trim() ? input.summary.trim() : '人工编辑保存',
-        body: updated.body,
-      })
+      try {
+        deps.provider.revisionTree.record({
+          entryId: updated.id,
+          version: updated.version,
+          actor: 'human',
+          action: 'edit',
+          summary: typeof input.summary === 'string' && input.summary.trim() ? input.summary.trim() : '人工编辑保存',
+          body: updated.body,
+        })
+      } catch { /* 修改树记录失败不阻断正文保存 */ }
+      try {
+        deps.provider.v14?.upsertEntryMeta(updated.id, {
+          charCount: updated.body.length,
+          updatedBy: '当前账号',
+        })
+      } catch {}
       return ok({ id: updated.id, version: updated.version, body: updated.body })
     } catch (error) {
       const code = (error as { code?: string }).code
       const message = error instanceof Error ? error.message : 'write failed'
-      if (code === 'CONFLICT' || /已被修改/.test(message)) return fail(409, message)
-      throw error
+      if (code === 'CONFLICT' || /已被修改|finalized|archived/iu.test(message)) return fail(409, message)
+      return fail(400, message)
     }
   }
 
