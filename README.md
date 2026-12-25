@@ -119,7 +119,7 @@ moma 是团队 npm 镜像：`http://36.138.53.195:4873/`，它上面的包名与
 dsh plugin --profile web add @cmjt/dsh-knowledge --registry http://36.138.53.195:4873/
 ```
 
-需要固定版本时写 `@cmjt/dsh-knowledge@2.62.1`（当前最新 `2.62.1`）。
+需要固定版本时写 `@cmjt/dsh-knowledge@2.62.2`（当前最新 `2.62.2`）。
 
 > 配置说明：仓库根目录的 `.npmrc` 已把 `@cmjt` 作用域指向 moma，`package.json` 的 `publishConfig` 也声明了同一 registry + `access: public`；但 `dsh plugin add` 是在 DSH Profile 目录下执行的，读不到仓库的 `.npmrc`，所以命令里仍要显式带 `--registry`（或在 Profile 的 `.npmrc` 里配置 `@cmjt:registry` 与 `_authToken`）。
 
@@ -129,7 +129,7 @@ dsh plugin --profile web add @cmjt/dsh-knowledge --registry http://36.138.53.195
 dsh plugin --profile web list
 ```
 
-输出里必须有 `@cmjt/dsh-knowledge`，版本号为刚安装的版本（例如 `2.62.1`）。重启后打开侧栏「知识库」创建知识库，在「项目与会话挂载」选择使用范围和写入模式。
+输出里必须有 `@cmjt/dsh-knowledge`，版本号为刚安装的版本（例如 `2.62.2`）。重启后打开侧栏「知识库」创建知识库，在「项目与会话挂载」选择使用范围和写入模式。
 
 #### 从旧包名迁移
 
@@ -152,8 +152,8 @@ git clone https://github.com/sibetlyf/dsh-knowledge.git
 cd dsh-knowledge
 git checkout feat/native-repo      # 不切则会停在旧的 main（2.22 线）
 npm ci
-npm pack                           # 生成 cmjt-dsh-knowledge-2.62.1.tgz
-dsh plugin --profile web add .\cmjt-dsh-knowledge-2.62.1.tgz
+npm pack                           # 生成 cmjt-dsh-knowledge-2.62.2.tgz
+dsh plugin --profile web add .\cmjt-dsh-knowledge-2.62.2.tgz
 ```
 
 注意 tarball 文件名是 **`cmjt-dsh-knowledge-<version>.tgz`**（包名带 `@cmjt/` 作用域），不是旧文档里的 `dsh-knowledge-<version>.tgz`。用通配符安装也可以：
@@ -165,7 +165,7 @@ dsh plugin --profile web add .\cmjt-dsh-knowledge-*.tgz
 如果 DSH 报 `Cannot find module ...\@cmjt\dsh-knowledge\lib\index.js`（或报在旧的 `@sibetlyf` 路径下），说明装到的是没有 `lib/` 的源码。重新 `npm ci && npm pack` 后先确认 tarball 里有产物：
 
 ```powershell
-tar -tzf .\cmjt-dsh-knowledge-2.62.1.tgz |
+tar -tzf .\cmjt-dsh-knowledge-2.62.2.tgz |
   Select-String 'package/lib/index.js'
 ```
 
@@ -179,7 +179,7 @@ dsh plugin --profile web add github:sibetlyf/dsh-knowledge#feat/native-repo
 
 必须带分支：默认分支 `main` 是 2.22 定制线（包名还是 `@sibetlyf/dsh-knowledge`），不是 moma 上发布的 2.62 线。
 
-GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.62.1`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
+GitHub 源码安装会执行 `prepare`，pnpm 默认会拦截构建；如果报 `allowBuilds`、`bad indentation of a mapping entry` 或 `@...@2.62.2`，先修 Profile 的 `pnpm-workspace.yaml`，而不是反复重试。
 
 ### 修复 pnpm-workspace.yaml（源码安装构建被拦截时）
 
