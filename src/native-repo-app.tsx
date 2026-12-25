@@ -2469,7 +2469,7 @@ export function KnowledgeNativeRepo({
         <V14TestWorkbench
           apiBase={apiBase}
           onExit={() => setV14Workbench(false)}
-          onOpenWiki={() => { setWikiView(true); setConfigView(false); setSidebarCollapsed(false) }}
+          onOpenWiki={() => { setWikiView(true); setConfigView(false); setSidebarCollapsed(false); setWikiReloadToken(v => v + 1) }}
           onOpenConfig={() => { setConfigInitialTab('general'); setConfigView(true); setWikiView(false) }}
           onOpenEditor={doc => {
             const matched = homeDocs.find(item => item.id === doc.id)
@@ -2550,7 +2550,7 @@ export function KnowledgeNativeRepo({
             onRowMenu={(doc, event) => openRowMenu(doc, event)}
             onFolderMenu={(folderPath, docs, event) => setRowMenu({ kind: 'folder', folderPath, docs, x: event.clientX, y: event.clientY })}
             onAreaMenu={event => setRowMenu({ kind: 'home', x: event.clientX, y: event.clientY })}
-            onOpenWiki={() => { setWikiView(true); setConfigView(false); setSidebarCollapsed(false) }}
+            onOpenWiki={() => { setWikiView(true); setConfigView(false); setSidebarCollapsed(false); setWikiReloadToken(v => v + 1) }}
             onOpenConfig={tab => { setConfigInitialTab(tab ?? 'general'); setConfigView(true); setWikiView(false) }}
             onNewFile={kind => {
               const targetBase = bases.find(b => b.name === '我的上传') ?? bases[0]

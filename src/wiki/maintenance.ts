@@ -163,31 +163,49 @@ export interface CascadeDeletePlan {
  *  3. 匹配 citationsJson 中的 documentId 前缀。
  * 若页面被多个源共享，仅剔除被删源，保护共享实体页不被误删，并同步清理其余页面中的死链。
  */
+function expandSourceNeedles(values: readonly (string | undefined)[]): Set<string> {
+  const out = new Set<string>()
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim().toLowerCase()
+    if (!trimmed) continue
+    out.add(trimmed)
+    const strippedExt = trimmed.replace(/\.(?:md|markdown|txt|pdf|docx?|pptx?|xlsx?|html?|csv|json|png|jpe?g|webp)$/iu, '').trim()
+    if (strippedExt) out.add(strippedExt)
+  }
+  return out
+}
+
 export function planCascadeSourceDelete(
   pages: readonly WikiPageRecord[],
-  target: { sourceFileName?: string; documentId?: string; sourceSummarySlug?: string },
+  target: { sourceFileName?: string; originalFilename?: string; documentId?: string; sourceSummarySlug?: string },
 ): CascadeDeletePlan {
-  const needles = new Set(
-    [target.sourceFileName, target.documentId, target.sourceSummarySlug]
-      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      .map((v) => v.trim().toLowerCase()),
-  )
+  const needles = expandSourceNeedles([target.sourceFileName, target.originalFilename, target.documentId, target.sourceSummarySlug])
   const deleteSlugs: string[] = []
   const stripSourceUpdates: CascadeDeletePlan['stripSourceUpdates'] = []
 
+  const matchesNeedle = (src: string): boolean => {
+    const norm = src.trim().toLowerCase()
+    if (!norm) return false
+    if (needles.has(norm)) return true
+    const noExt = norm.replace(/\.(?:md|markdown|txt|pdf|docx?|pptx?|xlsx?|html?|csv|json|png|jpe?g|webp)$/iu, '').trim()
+    return noExt.length > 0 && needles.has(noExt)
+  }
+
   for (const page of pages) {
+    if (page.slug === 'index' || page.slug === 'log' || page.slug.startsWith('overview-')) continue
     const fm = extractWikiFrontmatter(page.contentMd)
     const isExactSummary = Boolean(
       target.sourceSummarySlug && page.slug.toLowerCase() === target.sourceSummarySlug.toLowerCase(),
     )
-    const matchedFmSources = fm.sources.filter((s) => needles.has(s.trim().toLowerCase()))
+    const matchedFmSources = fm.sources.filter(matchesNeedle)
     const hasCitationMatch = Boolean(
       target.documentId && page.citationsJson.toLowerCase().includes(target.documentId.toLowerCase()),
     )
 
     if (!isExactSummary && matchedFmSources.length === 0 && !hasCitationMatch) continue
 
-    const remainingSources = fm.sources.filter((s) => !needles.has(s.trim().toLowerCase()))
+    const remainingSources = fm.sources.filter((s) => !matchesNeedle(s))
     if (isExactSummary || remainingSources.length === 0) {
       deleteSlugs.push(page.slug)
     } else {

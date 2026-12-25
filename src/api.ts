@@ -1488,6 +1488,9 @@ async function dispatch(
       const cascadeWiki = body.cascadeWiki !== false
       const deleted = await provider.deleteEntriesBatch({ ids, cascadeWiki })
       options.eventBus?.publish('doc.deleted', { ids })
+      if (cascadeWiki) {
+        options.eventBus?.publish('wiki.updated', { action: 'cascade_delete', ids, deletedWikiPages: deleted.deletedWikiPages })
+      }
       return sendJson(res, 200, deleted)
     }
     if (method === 'POST' && segments[1] === 'cleanup' && segments.length === 2 && options.documentCleanup !== undefined) {

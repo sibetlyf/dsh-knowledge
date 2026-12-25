@@ -2739,6 +2739,105 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     return { deletedCount, cleanedDeadLinks }
   }
 
+  /**
+   * 对账并自动清理孤儿 Wiki 页：
+   *  1. 已删除知识库或活跃文档数为 0 的知识库下残留的 Wiki 页（含空库 overview）；
+   *  2. frontmatter `sources[]` 中所有引用文档均已不存在的孤立页，并同步清理其余页面中的死链。
+   */
+  async reconcileWikiWithDocuments(): Promise<{ deletedWikiPages: number; updatedWikiPages: number }> {
+    const wiki = this.wikiServiceInstance().wiki
+    const allPages = wiki.listAllPages()
+    if (allPages.length === 0) return { deletedWikiPages: 0, updatedWikiPages: 0 }
+
+    const validKbIds = new Set(
+      (this.db.prepare('SELECT id FROM knowledge_bases').all() as SqlRow[]).map(r => String(r.id ?? '')),
+    )
+    const docRows = this.db.prepare(`
+      SELECT d.id, d.knowledge_base_id, d.title, m.original_filename
+      FROM knowledge_documents d
+      LEFT JOIN knowledge_entry_meta m ON m.entry_id = d.id
+      WHERE COALESCE(m.archived, 0) = 0
+    `).all() as SqlRow[]
+
+    const activeDocCountByKb = new Map<string, number>()
+    const activeNeedles = new Set<string>()
+    const addNeedle = (raw: unknown): void => {
+      if (typeof raw !== 'string') return
+      const v = raw.trim().toLowerCase()
+      if (!v) return
+      activeNeedles.add(v)
+      const noExt = v.replace(/\.(?:md|markdown|txt|pdf|docx?|pptx?|xlsx?|html?|csv|json|png|jpe?g|webp)$/iu, '').trim()
+      if (noExt) activeNeedles.add(noExt)
+    }
+    for (const row of docRows) {
+      const kbId = String(row.knowledge_base_id ?? '')
+      activeDocCountByKb.set(kbId, (activeDocCountByKb.get(kbId) ?? 0) + 1)
+      addNeedle(row.id)
+      addNeedle(row.title)
+      addNeedle(row.original_filename)
+    }
+
+    const isSourceAlive = (src: string): boolean => {
+      const norm = src.trim().toLowerCase()
+      if (!norm) return false
+      if (activeNeedles.has(norm)) return true
+      const noExt = norm.replace(/\.(?:md|markdown|txt|pdf|docx?|pptx?|xlsx?|html?|csv|json|png|jpe?g|webp)$/iu, '').trim()
+      return noExt.length > 0 && activeNeedles.has(noExt)
+    }
+
+    const deleteSlugs: string[] = []
+    const stripUpdates: Array<{ slug: string; content: string }> = []
+    for (const page of allPages) {
+      if (page.slug === 'index' || page.slug === 'log') continue
+      // 知识库已删除或库内已无任何活跃文档：连同 overview 一起清理
+      if (!validKbIds.has(page.kbId) || (activeDocCountByKb.get(page.kbId) ?? 0) === 0) {
+        deleteSlugs.push(page.slug)
+        continue
+      }
+      if (page.slug.startsWith('overview-')) continue
+      const sourcesMatch = /^sources:\s*\[([^\]]*)\]/mu.exec(page.contentMd)
+      if (!sourcesMatch) continue
+      const listed = sourcesMatch[1]
+        ? sourcesMatch[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+        : []
+      if (listed.length === 0) continue
+      const alive = listed.filter(isSourceAlive)
+      if (alive.length === 0) {
+        deleteSlugs.push(page.slug)
+      } else if (alive.length < listed.length) {
+        const rendered = `[${alive.map(v => (/[,:[\]{}#]/.test(v) ? JSON.stringify(v) : v)).join(', ')}]`
+        const updated = page.contentMd.replace(/^sources:\s*\[[^\]]*\]/mu, `sources: ${rendered}`)
+        stripUpdates.push({ slug: page.slug, content: updated })
+      }
+    }
+
+    let deletedWikiPages = 0
+    let updatedWikiPages = 0
+    if (deleteSlugs.length > 0) {
+      deletedWikiPages = wiki.deletePages(deleteSlugs)
+    }
+    for (const upd of stripUpdates) {
+      wiki.patchPageContent(upd.slug, upd.content, 'lint-fix')
+      updatedWikiPages += 1
+    }
+    if (deletedWikiPages > 0) {
+      const deletedSet = new Set(deleteSlugs)
+      for (const page of wiki.listAllPages()) {
+        const { content, removed } = stripDeadWikilinks(page.contentMd, deletedSet)
+        if (removed.length > 0) {
+          wiki.patchPageContent(page.slug, content, 'lint-fix')
+          updatedWikiPages += 1
+        }
+      }
+    }
+    if (deletedWikiPages > 0 || updatedWikiPages > 0) {
+      this.wikiGraphCache.clear()
+      await this.projectWikiFiles().catch(() => undefined)
+      this.appendWikiLog('prune', `文档变动自动同步 Wiki（清理 ${deletedWikiPages} 页，更新 ${updatedWikiPages} 页）`, '')
+    }
+    return { deletedWikiPages, updatedWikiPages }
+  }
+
   /** 批量删除原始知识文档，并可选级联清理被删文档独占的 Wiki 页面（保护共享实体页）。 */
   async deleteEntriesBatch(input: { ids: readonly string[]; cascadeWiki?: boolean }): Promise<{ deletedCount: number; deletedWikiPages: number; failedIds: string[] }> {
     const uniqueIds = [...new Set(input.ids.map((id) => id.trim()).filter(Boolean))]
@@ -2751,11 +2850,13 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       try {
         const entry = await this.get(id)
         if (entry === undefined) continue
+        const meta = this.v14?.getEntryMeta(id)
         await this.delete(id)
         deletedCount += 1
         if (input.cascadeWiki !== false) {
-          const plan = planCascadeSourceDelete(wiki.listPages(entry.knowledgeBaseId, 1000), {
+          const plan = planCascadeSourceDelete(wiki.listAllPages(), {
             sourceFileName: entry.title,
+            ...(meta?.originalFilename ? { originalFilename: meta.originalFilename } : {}),
             documentId: entry.id,
           })
           if (plan.deleteSlugs.length > 0) {
@@ -2772,7 +2873,11 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         failedIds.push(id)
       }
     }
-    if (deletedWikiPages > 0) {
+    if (input.cascadeWiki !== false) {
+      const reconciled = await this.reconcileWikiWithDocuments().catch(() => ({ deletedWikiPages: 0, updatedWikiPages: 0 }))
+      deletedWikiPages += reconciled.deletedWikiPages
+    }
+    if (deletedWikiPages > 0 || deletedCount > 0) {
       this.wikiGraphCache.clear()
       await this.projectWikiFiles().catch(() => undefined)
     }

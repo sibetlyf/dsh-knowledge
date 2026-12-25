@@ -593,6 +593,26 @@ export function NativeWikiView(props: NativeWikiViewProps): ReactElement {
 
   useEffect(() => { void loadAll() }, [loadAll, props.reloadToken])
 
+  // 订阅 SSE 实时事件：文档删除或 Wiki 更新时自动刷新图谱与侧边栏
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return
+    let es: EventSource | undefined
+    let timer: number | undefined
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      timer = window.setTimeout(() => { timer = undefined; void loadAll() }, 300)
+    }
+    try {
+      es = new EventSource(`${props.apiBase.replace(/\/+$/u, '')}/events`, { withCredentials: true })
+      es.addEventListener('wiki.updated', schedule)
+      es.addEventListener('doc.deleted', schedule)
+    } catch {}
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      es?.close()
+    }
+  }, [props.apiBase, loadAll])
+
   // 当队列中有运行中或排队中的任务时，每 2 秒自动静默刷新进度与图谱，无需手动点刷新
   useEffect(() => {
     const active = queue.stats.running + queue.stats.pending
