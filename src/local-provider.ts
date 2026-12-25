@@ -2756,7 +2756,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       SELECT d.id, d.knowledge_base_id, d.title, m.original_filename
       FROM knowledge_documents d
       LEFT JOIN knowledge_entry_meta m ON m.entry_id = d.id
-      WHERE COALESCE(m.archived, 0) = 0
+      WHERE COALESCE(d.document_state, 'active') = 'active'
     `).all() as SqlRow[]
 
     const activeDocCountByKb = new Map<string, number>()
