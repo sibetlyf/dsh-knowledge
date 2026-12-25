@@ -17,6 +17,7 @@ export function V14TestWorkbench(props: {
   apiBase: string
   onExit: () => void
   onOpenWiki: () => void
+  onOpenConfig?: (() => void) | undefined
   onOpenEditor?: ((doc: V14Doc) => void) | undefined
   renderChatPane?: ((doc: V14Doc | undefined, overrideSessionId?: string) => ReactNode) | undefined
 }): ReactElement {
@@ -24,18 +25,27 @@ export function V14TestWorkbench(props: {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; action?: string; docId?: string } | null
+      const data = event.data as {
+        type?: string
+        action?: string
+        docId?: string
+        title?: string
+        originalFilename?: string
+        format?: string
+      } | null
       if (!data || data.type !== 'dsh-interact-action') return
       if (data.action === 'open-wiki') {
         props.onOpenWiki()
+      } else if (data.action === 'open-settings') {
+        props.onOpenConfig?.()
       } else if (data.action === 'exit-legacy') {
         props.onExit()
       } else if (data.action === 'open-editor' && data.docId && props.onOpenEditor) {
         props.onOpenEditor({
           id: data.docId,
-          title: data.docId,
-          originalFilename: data.docId,
-          format: 'docx',
+          title: data.title || data.docId,
+          originalFilename: data.originalFilename || data.title || data.docId,
+          format: (data.format || 'md').toLowerCase(),
         })
       }
     }

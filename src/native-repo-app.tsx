@@ -2469,7 +2469,8 @@ export function KnowledgeNativeRepo({
         <V14TestWorkbench
           apiBase={apiBase}
           onExit={() => setV14Workbench(false)}
-          onOpenWiki={() => { setV14Workbench(false); setWikiView(true); setConfigView(false); setSidebarCollapsed(false) }}
+          onOpenWiki={() => { setWikiView(true); setConfigView(false); setSidebarCollapsed(false) }}
+          onOpenConfig={() => { setConfigInitialTab('general'); setConfigView(true); setWikiView(false) }}
           onOpenEditor={doc => {
             const matched = homeDocs.find(item => item.id === doc.id)
             if (matched) {

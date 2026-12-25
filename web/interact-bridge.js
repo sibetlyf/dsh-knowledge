@@ -16,9 +16,24 @@
   refs = []
   turns = []
   let activeBlobUrl = null
+  let editingDocId = ''
   let realQuotaBytes = 0
   let realLimitBytes = 20 * 1024 * 1024 * 1024
   const tagIdByName = new Map()
+
+  // 在左侧 #storage 下方挂载低调的次要入口：「我的 Wiki」与「设置」（不作为主要内容）
+  function mountAuxFooter() {
+    const storageEl = $('#storage')
+    if (!storageEl || $('#dshAuxFooter')) return
+    const bar = document.createElement('div')
+    bar.id = 'dshAuxFooter'
+    bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px var(--rail-start, 16px) 10px;border-top:1px solid var(--line);font-size:12px;color:var(--hint);flex:none'
+    bar.innerHTML =
+      `<button type="button" class="link" ${act('openWiki')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Sparkles', 14)}<span>我的 Wiki</span></button>` +
+      `<button type="button" class="link" ${act('openSettings')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Settings', 14)}<span>设置</span></button>`
+    storageEl.insertAdjacentElement('afterend', bar)
+  }
+  mountAuxFooter()
 
   async function resolveApiBase() {
     if (API_BASE) return API_BASE
@@ -176,22 +191,28 @@
     const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
     const isHtml = fmt === 'HTML' || fmt === 'HTM'
     const isTextEditable = !isOffice && fmt !== 'PDF' && !isImg(fmt) && !media(fmt)
+    if (editingDocId && editingDocId === d.id) {
+      actEl.insertAdjacentHTML('afterbegin',
+        btn('realCancelEdit', '退出编辑', d.id, 'link') +
+        btn('realSaveEdit', '保存', d.id, 'btn primary', 'Check'))
+      return
+    }
     if (isOffice) {
       actEl.insertAdjacentHTML('afterbegin',
         btn('realToggleText', d._showText ? '版式预览' : '提取正文', d.id, 'link') +
-        btn('realUniverEdit', 'Univer 编辑', d.id, 'link', 'Pencil'))
+        btn('realUniverEdit', 'Univer 编辑', d.id, 'btn', 'Pencil'))
     } else if (isHtml) {
       actEl.insertAdjacentHTML('afterbegin',
         btn('realToggleText', d._showText ? '网页预览' : '查看源码', d.id, 'link') +
-        btn('realInlineEdit', '编辑', d.id, 'link', 'Pencil'))
+        btn('realInlineEdit', '编辑', d.id, 'btn', 'Pencil'))
     } else if (isTextEditable) {
-      actEl.insertAdjacentHTML('afterbegin', btn('realInlineEdit', '编辑', d.id, 'link', 'Pencil'))
+      actEl.insertAdjacentHTML('afterbegin', btn('realInlineEdit', '编辑', d.id, 'btn', 'Pencil'))
     } else if (fmt === 'PDF') {
       actEl.insertAdjacentHTML('afterbegin', btn('realToggleText', d._showText ? 'PDF 原件' : '提取正文', d.id, 'link'))
     }
   }
 
-  // 在行内更多菜单（⋯）中也补齐「编辑 / Univer 编辑」
+  // 在行内更多菜单（⋯）中也补齐「编辑 / Univer 编辑 / 高级编辑器」
   const origActions = actions
   actions = function realActions(anchor, id) {
     origActions(anchor, id)
@@ -203,7 +224,9 @@
     if (isOffice) {
       pop.insertAdjacentHTML('afterbegin', menu('realUniverEdit', 'Pencil', 'Univer 在线编辑', d.id))
     } else if (isEditableText) {
-      pop.insertAdjacentHTML('afterbegin', menu('realInlineEdit', 'Pencil', '在线编辑', d.id))
+      pop.insertAdjacentHTML('afterbegin',
+        menu('realInlineEdit', 'Pencil', '在线编辑', d.id) +
+        menu('realHostEdit', 'FileText', '在高级编辑器中打开', d.id))
     }
   }
 
@@ -231,8 +254,16 @@
   preview = async function realPreview() {
     const d = pane()
     if (!d) {
+      editingDocId = ''
       if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
       return origPreview()
+    }
+    if (editingDocId && editingDocId !== d.id) {
+      editingDocId = ''
+    }
+    if (editingDocId === d.id) {
+      await renderInlineEditor(d)
+      return
     }
     const base = await resolveApiBase()
     const fmt = d.fmt.toUpperCase()
@@ -339,27 +370,85 @@
     }
   }
 
-  function openInlineEditor(d) {
-    modal('编辑资料：' + esc(d.name),
-      `<textarea id="realEditArea" rows="16" class="field" style="width:100%;padding:10px;border:1px solid var(--line2);border-radius:8px;font-family:monospace;font-size:13px;line-height:1.6">${esc(d._bodyText || '')}</textarea>`,
-      '保存修改',
-      () => {
-        const nextBody = $('#realEditArea').value
-        if (!nextBody.trim()) return error('正文内容不能为空')
-        apiJson(`docs/${encodeURIComponent(d.id)}/text`, {
-          method: 'PUT',
-          body: JSON.stringify({ body: nextBody, expectedVersion: d._version || 1, summary: '在线编辑保存' }),
-        }).then(saved => {
-          d._bodyText = saved.body
-          d._version = saved.version
-          d.pages = splitTextToPages(saved.body)
-          origPreview()
-          toast(`已保存（v${saved.version}）`)
-          void syncFromBackend(true)
-        }).catch(err => toast('保存失败：' + err.message))
-      },
-      680,
-    )
+  async function renderInlineEditor(d) {
+    if (d._bodyText === undefined) {
+      $('#doc').style.maxWidth = '960px'
+      $('#doc').innerHTML = '<div class="empty">正在加载文档正文…</div>'
+      $('#dock').innerHTML = ''
+      try {
+        const t = await apiJson(`docs/${encodeURIComponent(d.id)}/text`)
+        d._bodyText = t.body || ''
+        d._version = typeof t.version === 'number' ? t.version : 1
+      } catch (err) {
+        editingDocId = ''
+        toast('加载正文失败：' + (err.message || err))
+        void preview()
+        return
+      }
+    }
+    if (pane()?.id !== d.id || editingDocId !== d.id) return
+    renderHead()
+    $('#dock').innerHTML = ''
+    $('#doc').style.maxWidth = '960px'
+    $('#doc').innerHTML =
+      `<div style="display:flex;flex-direction:column;gap:10px;height:calc(100dvh - 140px);background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px;box-sizing:border-box">` +
+        `<div class="between" style="flex:none;font-size:12px;color:var(--hint)">` +
+          `<span>正在编辑：<strong>${esc(d.name)}</strong>（v${d._version || 1}）</span>` +
+          `<span id="realEditCount">${(d._bodyText || '').length} 字 · Ctrl+S 快速保存</span>` +
+        `</div>` +
+        `<textarea id="realEditArea" style="flex:1;width:100%;min-height:0;resize:none;border:1px solid var(--line2);border-radius:8px;padding:14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13.5px;line-height:1.7;color:var(--txt);background:var(--paper);outline:none;box-sizing:border-box">${esc(d._bodyText || '')}</textarea>` +
+      `</div>`
+    const ta = $('#realEditArea')
+    if (ta) {
+      ta.focus()
+      ta.addEventListener('input', () => {
+        const cnt = $('#realEditCount')
+        if (cnt) cnt.textContent = `${ta.value.length} 字 · Ctrl+S 快速保存`
+      })
+      ta.addEventListener('keydown', ev => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+          ev.preventDefault()
+          void saveInlineEditor(d)
+        }
+      })
+    }
+  }
+
+  async function saveInlineEditor(d) {
+    const ta = $('#realEditArea')
+    if (!ta) return
+    const nextBody = ta.value
+    if (!nextBody.trim()) {
+      toast('正文内容不能为空')
+      return
+    }
+    try {
+      const saved = await apiJson(`docs/${encodeURIComponent(d.id)}/text`, {
+        method: 'PUT',
+        body: JSON.stringify({ body: nextBody, expectedVersion: d._version || 1, summary: '在线编辑保存' }),
+      })
+      d._bodyText = saved.body
+      d._version = saved.version
+      d.pages = splitTextToPages(saved.body)
+      d.charCount = saved.body.length
+      editingDocId = ''
+      toast(`已保存（v${saved.version}）`)
+      renderHead()
+      void preview()
+      void syncFromBackend(true)
+    } catch (err) {
+      toast('保存失败：' + (err.message || err))
+    }
+  }
+
+  function enterInlineEdit(d) {
+    closePop()
+    if (current !== d.id) {
+      current = d.id
+      list()
+    }
+    editingDocId = d.id
+    void renderInlineEditor(d)
   }
 
   // 资料信息弹窗：以标准 .kv 全宽行展示「文件位置 + 复制路径 + 定位文件」，完全对齐原型网格
@@ -710,17 +799,45 @@
     }
     if (doName === 'realInlineEdit') {
       const d = get(id)
-      if (d) openInlineEditor(d)
+      if (d) enterInlineEdit(d)
       return
     }
-    if (doName === 'realUniverEdit') {
-      window.parent?.postMessage({ type: 'dsh-interact-action', action: 'open-editor', docId: id }, '*')
+    if (doName === 'realSaveEdit') {
+      const d = get(id) || pane()
+      if (d) void saveInlineEditor(d)
+      return
+    }
+    if (doName === 'realCancelEdit') {
+      editingDocId = ''
+      renderHead()
+      void preview()
+      return
+    }
+    if (doName === 'realUniverEdit' || doName === 'realHostEdit') {
+      closePop()
+      const d = get(id)
+      window.parent?.postMessage({
+        type: 'dsh-interact-action',
+        action: 'open-editor',
+        docId: id,
+        title: d?.name || id,
+        originalFilename: d?.original || d?.name || id,
+        format: (d?.fmt || 'md').toLowerCase(),
+      }, '*')
       return
     }
     if (doName === 'openWiki') {
       closePop()
       window.parent?.postMessage({ type: 'dsh-interact-action', action: 'open-wiki' }, '*')
       return
+    }
+    if (doName === 'openSettings' || doName === 'settings') {
+      closePop()
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'dsh-interact-action', action: 'open-settings' }, '*')
+        return
+      }
+      return origExec('settings', id, el)
     }
     if (doName === 'exitLegacy') {
       closePop()
