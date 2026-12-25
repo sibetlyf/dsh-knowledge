@@ -21,6 +21,147 @@
   let realLimitBytes = 20 * 1024 * 1024 * 1024
   const tagIdByName = new Map()
 
+  // 注入 Markdown 纸张渲染与可视化编辑分栏样式
+  if (!$('#dshBridgeStyle')) {
+    const st = document.createElement('style')
+    st.id = 'dshBridgeStyle'
+    st.textContent = `
+      .dsh-md-paper{background:#fff;border:1px solid var(--line);border-radius:12px;padding:30px 36px;color:var(--txt);font-size:14.5px;line-height:1.8;word-break:break-word;box-shadow:0 2px 10px rgba(9,36,40,.03)}
+      .dsh-md-paper h1{font-size:24px;font-weight:700;margin:0 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line);color:var(--ti);line-height:1.35}
+      .dsh-md-paper h2{font-size:19px;font-weight:650;margin:24px 0 10px;color:var(--ti);line-height:1.4}
+      .dsh-md-paper h3{font-size:16px;font-weight:600;margin:18px 0 8px;color:var(--ti)}
+      .dsh-md-paper h4,.dsh-md-paper h5,.dsh-md-paper h6{font-size:14.5px;font-weight:600;margin:14px 0 6px;color:var(--ti)}
+      .dsh-md-paper p{margin:0 0 12px}
+      .dsh-md-paper ul,.dsh-md-paper ol{margin:0 0 12px;padding-left:22px}
+      .dsh-md-paper li{margin:4px 0}
+      .dsh-md-paper blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid var(--brand);background:var(--paper);color:var(--mut);border-radius:0 8px 8px 0}
+      .dsh-md-paper code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;background:var(--fill);padding:2px 5px;border-radius:5px;color:#0f4c6c}
+      .dsh-md-paper pre{margin:12px 0;padding:14px 16px;background:#f6f8fa;border:1px solid var(--line);border-radius:8px;overflow:auto}
+      .dsh-md-paper pre code{background:transparent;padding:0;color:var(--txt);font-size:12.5px;line-height:1.6}
+      .dsh-md-paper table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+      .dsh-md-paper th,.dsh-md-paper td{border:1px solid var(--line2);padding:8px 10px;text-align:left}
+      .dsh-md-paper th{background:var(--paper);font-weight:600;color:var(--ti)}
+      .dsh-md-paper hr{border:none;border-top:1px solid var(--line);margin:20px 0}
+      .dsh-md-paper a{color:var(--brand);text-decoration:underline}
+      .dsh-md-paper img{max-width:100%;border-radius:8px;margin:8px 0}
+      .dsh-ed-shell{display:flex;flex-direction:column;gap:10px;height:calc(100dvh - 140px);background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px;box-sizing:border-box}
+      .dsh-ed-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--line);flex:none}
+      .dsh-ed-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+      .dsh-ed-btn{padding:3px 8px;border:1px solid var(--line2);border-radius:6px;background:#fff;color:var(--txt);font-size:12px;cursor:pointer}
+      .dsh-ed-btn:hover{background:var(--fill)}
+      .dsh-ed-btn.active{border-color:var(--brand);color:var(--brand);background:var(--light)}
+      .dsh-ed-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;min-height:0}
+      .dsh-ed-grid.single{grid-template-columns:1fr}
+      .dsh-ed-pane{height:100%;min-height:0;overflow:auto;border:1px solid var(--line2);border-radius:8px;box-sizing:border-box}
+    `
+    document.head.appendChild(st)
+  }
+
+  function renderInlineMd(text) {
+    return esc(text)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img alt="$1" src="$2">')
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+      .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+  }
+
+  function renderMarkdownHtml(raw) {
+    const cleaned = String(raw || '').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/u, '')
+    if (!cleaned.trim()) return '<p class="muted">（暂无内容）</p>'
+    const lines = cleaned.replace(/\r\n/g, '\n').split('\n')
+    const out = []
+    let i = 0
+    while (i < lines.length) {
+      const line = lines[i]
+      if (!line.trim()) { i++; continue }
+      // 代码块
+      const fence = line.match(/^```(\w*)/)
+      if (fence) {
+        const codeLines = []
+        i++
+        while (i < lines.length && !/^```/.test(lines[i])) { codeLines.push(lines[i]); i++ }
+        if (i < lines.length) i++
+        out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`)
+        continue
+      }
+      // 标题
+      const hd = line.match(/^(#{1,6})\s+(.+)$/)
+      if (hd) {
+        const lv = hd[1].length
+        out.push(`<h${lv}>${renderInlineMd(hd[2].trim())}</h${lv}>`)
+        i++
+        continue
+      }
+      // 分割线
+      if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) {
+        out.push('<hr>')
+        i++
+        continue
+      }
+      // 引用块
+      if (/^>\s?/.test(line)) {
+        const qLines = []
+        while (i < lines.length && /^>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^>\s?/, ''))
+          i++
+        }
+        out.push(`<blockquote>${qLines.map(renderInlineMd).join('<br>')}</blockquote>`)
+        continue
+      }
+      // GFM 表格
+      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const splitRow = r => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim())
+        const headers = splitRow(line)
+        i += 2
+        const rows = []
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          rows.push(splitRow(lines[i]))
+          i++
+        }
+        out.push(
+          '<table><thead><tr>' + headers.map(h => `<th>${renderInlineMd(h)}</th>`).join('') + '</tr></thead><tbody>' +
+          rows.map(r => '<tr>' + headers.map((_, idx) => `<td>${renderInlineMd(r[idx] || '')}</td>`).join('') + '</tr>').join('') +
+          '</tbody></table>',
+        )
+        continue
+      }
+      // 无序列表
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = []
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          const itemTxt = lines[i].replace(/^\s*[-*+]\s+/, '')
+            .replace(/^\[x\]\s+/i, '☑ ')
+            .replace(/^\[ \]\s+/, '☐ ')
+          items.push(`<li>${renderInlineMd(itemTxt)}</li>`)
+          i++
+        }
+        out.push(`<ul>${items.join('')}</ul>`)
+        continue
+      }
+      // 有序列表
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const items = []
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`)
+          i++
+        }
+        out.push(`<ol>${items.join('')}</ol>`)
+        continue
+      }
+      // 普通段落
+      const pLines = []
+      while (i < lines.length && lines[i].trim() && !/^(```|#{1,6}\s|>\s?|\s*[-*+]\s+|\s*\d+\.\s+|\s*(?:[-*_]\s*){3,}$)/.test(lines[i])) {
+        pLines.push(lines[i])
+        i++
+      }
+      out.push(`<p>${pLines.map(renderInlineMd).join('<br>')}</p>`)
+    }
+    return out.join('\n')
+  }
+
   // 在左侧 #storage 下方挂载低调的次要入口：「我的 Wiki」与「设置」（不作为主要内容）
   function mountAuxFooter() {
     const storageEl = $('#storage')
@@ -311,10 +452,22 @@
       return
     }
 
-    // 2. 用户主动切到「提取正文」或纯文本文档：等正文拉完直接走原型原生 .page + #dock + #docFind！
+    // 2. 用户主动切到「提取正文」或纯文本/Markdown 文档
+    const isMdLike = ['MD', 'MARKDOWN', 'WEB', 'RICH'].includes(fmt)
     if (d._showText || (!isPdf && !isOffice && !isHtml && !isImg(fmt))) {
       const savedUrl = d.url
       d.url = ''
+      if (isMdLike && !d._showText) {
+        $('#doc').style.maxWidth = '880px'
+        $('#doc').innerHTML = '<div class="empty">正在渲染文档…</div>'
+        $('#dock').innerHTML = ''
+        await metaPromise
+        if (pane()?.id !== d.id) { d.url = savedUrl; return }
+        $('#doc').style.maxWidth = '880px'
+        $('#doc').innerHTML = `<article class="dsh-md-paper">${renderMarkdownHtml(d._bodyText || '')}</article>`
+        $('#dock').innerHTML = ''
+        return
+      }
       origPreview()
       await metaPromise
       if (pane()?.id !== d.id) { d.url = savedUrl; return }
@@ -370,9 +523,14 @@
     }
   }
 
+  let editViewMode = 'split' // 'split' | 'visual' | 'source'
+
   async function renderInlineEditor(d) {
+    const fmt = d.fmt.toUpperCase()
+    const isHtml = fmt === 'HTML' || fmt === 'HTM'
+    const isMdLike = ['MD', 'MARKDOWN', 'WEB', 'RICH'].includes(fmt)
     if (d._bodyText === undefined) {
-      $('#doc').style.maxWidth = '960px'
+      $('#doc').style.maxWidth = '1120px'
       $('#doc').innerHTML = '<div class="empty">正在加载文档正文…</div>'
       $('#dock').innerHTML = ''
       try {
@@ -387,23 +545,96 @@
       }
     }
     if (pane()?.id !== d.id || editingDocId !== d.id) return
+    if (!isHtml && !isMdLike) editViewMode = 'source'
     renderHead()
     $('#dock').innerHTML = ''
-    $('#doc').style.maxWidth = '960px'
+    $('#doc').style.maxWidth = editViewMode === 'source' ? '920px' : '1160px'
+
+    const modeTabs = isHtml
+      ? `<button type="button" class="dsh-ed-btn ${editViewMode === 'split' ? 'active' : ''}" data-edmode="split">双栏实时预览</button>` +
+        `<button type="button" class="dsh-ed-btn ${editViewMode === 'visual' ? 'active' : ''}" data-edmode="visual">可视化编辑</button>` +
+        `<button type="button" class="dsh-ed-btn ${editViewMode === 'source' ? 'active' : ''}" data-edmode="source">纯源码</button>`
+      : isMdLike
+        ? `<button type="button" class="dsh-ed-btn ${editViewMode === 'split' ? 'active' : ''}" data-edmode="split">双栏实时渲染</button>` +
+          `<button type="button" class="dsh-ed-btn ${editViewMode === 'source' ? 'active' : ''}" data-edmode="source">纯源码</button>` +
+          `<button type="button" class="dsh-ed-btn" ${act('realHostEdit', d.id)}>BlockNote 富文本</button>`
+        : ''
+
+    const mdToolbar = isMdLike && editViewMode !== 'visual'
+      ? `<div class="dsh-ed-tools">` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="h1">H1</button>` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="h2">H2</button>` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="bold"><strong>B</strong></button>` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="italic"><em>I</em></button>` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="list">列表</button>` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="quote">引用</button>` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="code">代码</button>` +
+          `<button type="button" class="dsh-ed-btn" data-mdins="table">表格</button>` +
+        `</div>`
+      : ''
+
+    const showSource = editViewMode === 'split' || editViewMode === 'source'
+    const showPreview = (isHtml || isMdLike) && (editViewMode === 'split' || editViewMode === 'visual')
+
     $('#doc').innerHTML =
-      `<div style="display:flex;flex-direction:column;gap:10px;height:calc(100dvh - 140px);background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px;box-sizing:border-box">` +
-        `<div class="between" style="flex:none;font-size:12px;color:var(--hint)">` +
-          `<span>正在编辑：<strong>${esc(d.name)}</strong>（v${d._version || 1}）</span>` +
-          `<span id="realEditCount">${(d._bodyText || '').length} 字 · Ctrl+S 快速保存</span>` +
+      `<div class="dsh-ed-shell">` +
+        `<div class="dsh-ed-bar">` +
+          `<div class="dsh-ed-tools">${modeTabs}${mdToolbar}</div>` +
+          `<span id="realEditCount" style="font-size:12px;color:var(--hint)">${(d._bodyText || '').length} 字 · v${d._version || 1} · Ctrl+S 保存</span>` +
         `</div>` +
-        `<textarea id="realEditArea" style="flex:1;width:100%;min-height:0;resize:none;border:1px solid var(--line2);border-radius:8px;padding:14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13.5px;line-height:1.7;color:var(--txt);background:var(--paper);outline:none;box-sizing:border-box">${esc(d._bodyText || '')}</textarea>` +
+        `<div class="dsh-ed-grid ${showSource && showPreview ? '' : 'single'}">` +
+          (showSource
+            ? `<textarea id="realEditArea" class="dsh-ed-pane" style="width:100%;resize:none;padding:14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13.5px;line-height:1.7;color:var(--txt);background:var(--paper);outline:none">${esc(d._bodyText || '')}</textarea>`
+            : '') +
+          (showPreview
+            ? (isHtml
+                ? `<iframe id="realHtmlLiveFrame" class="dsh-ed-pane" sandbox="allow-same-origin allow-scripts" style="width:100%;background:#fff"></iframe>`
+                : `<article id="realMdLivePreview" class="dsh-ed-pane dsh-md-paper" style="padding:20px 24px">${renderMarkdownHtml(d._bodyText || '')}</article>`)
+            : '') +
+        `</div>` +
       `</div>`
+
     const ta = $('#realEditArea')
+    const htmlFrame = $('#realHtmlLiveFrame')
+    const mdLive = $('#realMdLivePreview')
+    let htmlTimer = null
+
+    const syncHtmlFrame = (code, editable) => {
+      if (!htmlFrame) return
+      htmlFrame.onload = () => {
+        try {
+          const doc = htmlFrame.contentDocument
+          if (!doc) return
+          if (editable) {
+            doc.designMode = 'on'
+            doc.addEventListener('input', () => {
+              const serialized = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML
+              d._bodyText = serialized
+              if (ta) ta.value = serialized
+              const cnt = $('#realEditCount')
+              if (cnt) cnt.textContent = `${serialized.length} 字 · v${d._version || 1} · 可视化已修改 · Ctrl+S 保存`
+            })
+          }
+        } catch {}
+      }
+      htmlFrame.srcdoc = code
+    }
+
+    if (isHtml && htmlFrame) {
+      syncHtmlFrame(d._bodyText || '', editViewMode === 'visual')
+    }
+
     if (ta) {
       ta.focus()
       ta.addEventListener('input', () => {
+        d._bodyText = ta.value
         const cnt = $('#realEditCount')
-        if (cnt) cnt.textContent = `${ta.value.length} 字 · Ctrl+S 快速保存`
+        if (cnt) cnt.textContent = `${ta.value.length} 字 · v${d._version || 1} · Ctrl+S 保存`
+        if (mdLive) mdLive.innerHTML = renderMarkdownHtml(ta.value)
+        if (isHtml && htmlFrame) {
+          if (htmlTimer) clearTimeout(htmlTimer)
+          htmlTimer = setTimeout(() => syncHtmlFrame(ta.value, false), 220)
+        }
       })
       ta.addEventListener('keydown', ev => {
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
@@ -412,12 +643,49 @@
         }
       })
     }
+
+    // 模式切换 & Markdown 快捷插入按钮事件
+    $$('[data-edmode]').forEach(b => {
+      b.addEventListener('click', () => {
+        if (ta) d._bodyText = ta.value
+        editViewMode = b.dataset.edmode
+        void renderInlineEditor(d)
+      })
+    })
+    $$('[data-mdins]').forEach(b => {
+      b.addEventListener('click', () => {
+        if (!ta) return
+        const start = ta.selectionStart
+        const end = ta.selectionEnd
+        const sel = ta.value.slice(start, end) || '文本'
+        const map = {
+          h1: `# ${sel}`,
+          h2: `## ${sel}`,
+          bold: `**${sel}**`,
+          italic: `*${sel}*`,
+          list: `\n- ${sel}\n- 列表项`,
+          quote: `\n> ${sel}`,
+          code: `\n\`\`\`\n${sel}\n\`\`\`\n`,
+          table: `\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n`,
+        }
+        const ins = map[b.dataset.mdins] || sel
+        ta.setRangeText(ins, start, end, 'end')
+        ta.focus()
+        ta.dispatchEvent(new Event('input'))
+      })
+    })
   }
 
   async function saveInlineEditor(d) {
     const ta = $('#realEditArea')
-    if (!ta) return
-    const nextBody = ta.value
+    const htmlFrame = $('#realHtmlLiveFrame')
+    let nextBody = ta ? ta.value : (d._bodyText || '')
+    if (!ta && htmlFrame) {
+      try {
+        const doc = htmlFrame.contentDocument
+        if (doc?.documentElement) nextBody = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML
+      } catch {}
+    }
     if (!nextBody.trim()) {
       toast('正文内容不能为空')
       return
@@ -447,6 +715,8 @@
       current = d.id
       list()
     }
+    const fmt = d.fmt.toUpperCase()
+    editViewMode = (fmt === 'HTML' || fmt === 'HTM') ? 'visual' : 'split'
     editingDocId = d.id
     void renderInlineEditor(d)
   }
@@ -476,8 +746,10 @@
     }
   })
 
-  // 覆写上传：走真实 preflight + 同名冲突三选一 + POST /documents/upload
+  // 覆写上传：立刻关闭添加窗口，走真实 preflight + 同名冲突三选一 + POST /documents/upload
   uploadFiles = async function realUploadFiles(files, targetFolder = '') {
+    closePop()
+    if (!$('#shade').hidden) closeModal()
     const base = await resolveApiBase()
     for (const file of files) {
       try {
@@ -532,8 +804,27 @@
     }
   }
 
-  // 覆写贴链接：走内置 Defuddle POST /web-clip
+  // 覆写贴链接：若已在「添加资料」弹窗里输入了链接则直接抓取并关闭窗口，否则弹窗输入
   pasteLink = function realPasteLink(targetFolder = '') {
+    const inlineInputs = $$('input[id^="uploadLink"]')
+    const inlineUrls = inlineInputs.map(el => el.value.trim()).filter(Boolean)
+    if (inlineInputs.length > 0 && inlineUrls.length > 0) {
+      closePop()
+      if (!$('#shade').hidden) closeModal()
+      void (async () => {
+        for (const u of inlineUrls) {
+          try {
+            await apiJson('web-clip', { method: 'POST', body: JSON.stringify({ url: u, ...(targetFolder ? { folderId: targetFolder } : {}) }) })
+            toast('已提交网页剪藏：' + u)
+          } catch (err) {
+            toast('剪藏失败：' + (err.message || err))
+          }
+        }
+        setTimeout(() => void syncFromBackend(true), 1000)
+      })()
+      return
+    }
+    closePop()
     modal('粘贴网页链接',
       '<label><span class="fieldLabel">网页地址（内置 Defuddle 自动清洗正文）</span><input id="realClipUrl" class="field" placeholder="https://..." autofocus style="width:100%;padding:8px 10px;border:1px solid var(--line2);border-radius:8px"></label>',
       '抓取并保存',
