@@ -229,6 +229,14 @@
     const fmt = (item.format || 'md').toUpperCase()
     const created = Date.parse(item.createdAt || item.updatedAt) || Date.now()
     const updated = Date.parse(item.updatedAt || item.createdAt) || Date.now()
+    const nextState = mapParseState(item.parseStatus)
+    const staleBody = Boolean(
+      prev && (
+        (prev.state !== 0 && nextState === 0) ||
+        (typeof prev._bodyText === 'string' && prev._bodyText.includes('正在解析文件内容')) ||
+        (prev.updated && updated > prev.updated)
+      ),
+    )
     return {
       id: item.id,
       name: item.title || item.originalFilename || '未命名资料',
@@ -238,13 +246,13 @@
       bytes: Number(item.sizeBytes || 0),
       folder: item.folderId || '',
       tags: Array.isArray(item.tags) ? [...item.tags] : [],
-      pages: prev?.pages?.length ? prev.pages : (item.charCount ? [['']] : []),
+      pages: !staleBody && prev?.pages?.length ? prev.pages : (item.charCount ? [['']] : []),
       pageCount: item.pageCount || null,
       charCount: item.charCount || 0,
       created,
       updated,
       arch: Boolean(item.archived),
-      state: mapParseState(item.parseStatus),
+      state: nextState,
       progress: Number(item.parseProgress ?? 100),
       phase: item.parseStage || '',
       error: item.parseError || '',
@@ -259,8 +267,9 @@
       ocr: item.isOcr ? (item.ocrQuality === 'high' ? '高' : item.ocrQuality === 'low' ? '低' : '中') : '',
       old: Boolean(item.suggestArchive),
       asset: item.id,
-      _bodyText: prev?._bodyText,
+      _bodyText: staleBody ? undefined : prev?._bodyText,
       _version: prev?._version || 1,
+      _needsRefresh: staleBody,
     }
   }
 
@@ -311,8 +320,13 @@
         refs = []
       }
       list()
-      if (pane()) {
+      const activeDoc = pane()
+      if (activeDoc) {
         renderHead()
+        if (activeDoc._needsRefresh && editingDocId !== activeDoc.id) {
+          activeDoc._needsRefresh = false
+          void preview()
+        }
       }
     } catch (err) {
       if (!silent) toast('同步资料库失败：' + (err.message || err))

@@ -1236,7 +1236,7 @@ function artifactBody(input: {
   if (input.content.note !== undefined && input.content.note.trim().length > 0) {
     return oneLine(input.content.note)
   }
-  return ''
+  return `> 已归档文件：${input.display}`
 }
 
 const KEYWORD_STOPWORDS = new Set([

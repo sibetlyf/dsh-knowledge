@@ -1749,16 +1749,22 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
               const targetBaseName = input.baseName?.trim() || BASE_MY_MATERIALS
               const targetGroup = folderObj?.path || input.group?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || undefined
               const extLower = extname(input.name).replace(/^\./u, '').toLowerCase()
+              const isDirectTextUpload = ['md', 'markdown', 'txt', 'html', 'htm', 'json', 'csv', 'yaml', 'yml', 'xml', 'log'].includes(extLower)
+              const directTextBody = isDirectTextUpload
+                ? Buffer.from(input.bytes).toString('utf8').replace(/^\uFEFF/u, '')
+                : ''
               const initialPdfPages = extLower === 'pdf' ? countPdfPages(Buffer.from(input.bytes)) : 0
-              const initialStage = extLower === 'pdf'
-                ? '正在自动解析 PDF 页码与正文…'
-                : ['docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls'].includes(extLower)
-                  ? '正在解析 Office 文档正文…'
-                  : ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(extLower)
-                    ? '正在归档图片并准备文字识别…'
-                    : '正在解析文件内容…'
+              const initialStage = isDirectTextUpload
+                ? '正在写入索引…'
+                : extLower === 'pdf'
+                  ? '正在自动解析 PDF 页码与正文…'
+                  : ['docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls'].includes(extLower)
+                    ? '正在解析 Office 文档正文…'
+                    : ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(extLower)
+                      ? '正在归档图片并准备文字识别…'
+                      : '正在解析文件内容…'
 
-              // 阶段一：立刻写入占位记录（parsing 状态）并实时推送给前端，列表秒显
+              // 阶段一：立刻写入记录并实时推送给前端（纯文本文件直接写入真实正文，秒开秒看）
               let placeholderId: string | undefined
               try {
                 const bases = await managementProvider.listKnowledgeBases()
@@ -1768,7 +1774,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                     knowledgeBaseId: targetBase.id,
                     group: targetGroup || '上传文件',
                     title: input.name,
-                    body: `# ${input.name}\n\n（正在解析文件内容，请稍候…）`,
+                    body: directTextBody.trim().length > 0 ? directTextBody : `# ${input.name}\n\n（正在解析文件内容，请稍候…）`,
                     type: 'fact',
                     tags: ['upload'],
                     scope: { kind: 'global' },
@@ -1778,10 +1784,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
                   placeholderId = placeholder.id
                   managementProvider.v14.upsertEntryMeta(placeholderId, {
                     folderId,
-                    parseStatus: 'parsing',
-                    parseStage: initialStage,
-                    parseProgress: 15,
+                    parseStatus: isDirectTextUpload ? 'ready' : 'parsing',
+                    parseStage: isDirectTextUpload ? '已完成' : initialStage,
+                    parseProgress: isDirectTextUpload ? 100 : 15,
                     parseError: '',
+                    ...(directTextBody.length > 0 ? { charCount: directTextBody.length } : {}),
                     ...(initialPdfPages > 0 ? { pageCount: initialPdfPages } : {}),
                     sourceKind: 'upload',
                     originalFilename: input.name,
