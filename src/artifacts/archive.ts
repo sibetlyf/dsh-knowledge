@@ -1218,61 +1218,25 @@ function artifactBody(input: {
   storeContent: boolean
   context: ArtifactIngestContext
 }): string {
+  // 元数据（源文件、路径、大小、SHA-256、来源、会话等）已统一存入 knowledge_entry_meta 与
+  // knowledge_document_sources，正文只保存干净的文档内容本身，避免预览和编辑时出现技术清单头。
+  if (input.content.text.length > 0) {
+    const body = input.content.truncated
+      ? `${input.content.text}\n\n> 内容超长已截断，完整内容见归档原文件。`
+      : input.content.text
+    return body.length <= MAX_BODY_CHARS ? body : `${body.slice(0, MAX_BODY_CHARS)}\n\n…（已截断）`
+  }
   const paper = input.paper
-  const extracted = paper === undefined ? extractArtifactKeywords(`${input.display}\n${input.content.text}`, 12) : []
-  const keywords = [...new Set([...(paper?.keywords ?? []), ...extracted])].slice(0, 20)
-  const lines = [
-    `# ${input.title}`,
-    '',
-    `- 源文件：\`${input.display}\``,
-    `- 归档副本：\`${input.blob}\``,
-    `- 文件路径：\`${input.archivePath}\``,
-    `- 大小：${formatBytes(input.size)}`,
-    `- 类型：${input.mediaType}`,
-    `- SHA-256：\`${input.sha256}\``,
-    `- 来源：${sourceLabel(input.source)}`,
-    `- 会话：\`${input.context.sessionId}\` · 第 ${input.context.turn} 轮`,
-    ...paper === undefined ? [] : [
-      `- 论文分类：${paper.categories.join(' / ')}`,
-      ...paper.year === undefined ? [] : [`- 年份：${paper.year}`],
-      ...paper.arxivId === undefined ? [] : [`- arXiv：\`${paper.arxivId}\``],
-      ...paper.doi === undefined ? [] : [`- DOI：\`${paper.doi}\``],
-    ],
-    `- 关键词：${keywords.length > 0 ? keywords.join('、') : '无'}`,
-    ...input.description === undefined ? [] : [`- 说明：${oneLine(input.description)}`],
-    ...input.storeContent
-      ? []
-      : [
-          '',
-          '> 数据库保存文件链接、元数据、摘要与关键词；完整内容保存在归档目录中的文件里。',
-          '',
-        ],
-  ]
   if (paper?.abstract) {
-    lines.push('## 摘要', '', paper.abstract, '')
+    return paper.abstract
   }
-  if (!input.storeContent) {
-    lines.push(
-      '## 使用',
-      '',
-      `使用 read 工具读取 \`${input.archivePath}\` 获取完整内容。`,
-    )
+  if (input.description !== undefined && input.description.trim().length > 0) {
+    return oneLine(input.description)
   }
-  if (input.storeContent) {
-    lines.push('', '## 内容')
-    if (input.content.text.length > 0) {
-      lines.push('', input.content.text)
-      if (input.content.truncated) lines.push('', '> 内容超长已截断，完整内容见归档副本。')
-    } else if (input.content.note !== undefined) {
-      lines.push('', `> ${oneLine(input.content.note)}`)
-    } else if (input.content.kind === 'image') {
-      lines.push('', `> 图片制品已归档（${input.mediaType}）；知识库保留元数据，原始像素见归档副本。`)
-    } else {
-      lines.push('', '> 二进制制品已归档；知识库保留元数据，原始字节见归档副本。')
-    }
+  if (input.content.note !== undefined && input.content.note.trim().length > 0) {
+    return oneLine(input.content.note)
   }
-  const body = lines.join('\n')
-  return body.length <= MAX_BODY_CHARS ? body : `${body.slice(0, MAX_BODY_CHARS)}\n\n…（已截断）`
+  return ''
 }
 
 const KEYWORD_STOPWORDS = new Set([

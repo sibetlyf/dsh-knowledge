@@ -7,6 +7,8 @@
  *  · 改写必须给出选区（target），否则拒绝——不整篇重写用户文档。
  */
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { extname } from 'node:path'
 import type { LocalKnowledgeProvider } from '../local-provider.js'
 import type { ExternalDocConnectorManager } from '../connectors.js'
 import { ExternalConnectorNotReadyError } from '../connectors.js'
@@ -49,6 +51,48 @@ async function resolveRoute(
   return deps.fallbackRoute
 }
 
+const DIRECT_TEXT_EXTS = new Set(['.md', '.markdown', '.txt', '.html', '.htm', '.json', '.csv', '.yaml', '.yml', '.xml', '.log'])
+
+function isLegacyArtifactManifestBody(body: string): boolean {
+  return /^- 源文件：/mu.test(body) && /^- 归档副本：/mu.test(body)
+}
+
+function resolveCleanDocumentBody(provider: LocalKnowledgeProvider, entry: { id: string; body: string }): string {
+  const raw = entry.body || ''
+  if (!isLegacyArtifactManifestBody(raw)) return raw
+
+  // 1. 优先从已登记的本地原始文本文件（或旧清单里的文件路径）读取真实正文
+  const linkedPath = provider.getDocumentSourcePath(entry.id)
+  const manifestPath = raw.match(/^- 文件路径：`([^`]+)`/mu)?.[1]
+  for (const candidate of [linkedPath, manifestPath]) {
+    if (!candidate) continue
+    const ext = extname(candidate).toLowerCase()
+    if (!DIRECT_TEXT_EXTS.has(ext)) continue
+    try {
+      if (existsSync(candidate) && statSync(candidate).size <= 2 * 1024 * 1024) {
+        const text = readFileSync(candidate, 'utf8')
+        if (text.trim().length > 0) return text
+      }
+    } catch { /* 忽略不可读路径 */ }
+  }
+
+  // 2. 若旧正文里已有 "## 内容" 段，则直接提取真实正文部分
+  const contentIdx = raw.indexOf('\n## 内容\n')
+  if (contentIdx >= 0) {
+    const extracted = raw.slice(contentIdx + '\n## 内容\n'.length).trim()
+    if (extracted.length > 0) return extracted
+  }
+
+  // 3. 剥离旧版技术元信息清单与 "## 使用" 占位段
+  const cleaned = raw
+    .replace(/^#\s+[^\r\n]+\r?\n+/u, '')
+    .replace(/^(?:- (?:源文件|归档副本|文件路径|大小|类型|SHA-256|来源|会话|论文分类|年份|arXiv|DOI|关键词|说明)：[^\r\n]*\r?\n?)+/gmu, '')
+    .replace(/^> 数据库保存文件链接、元数据、摘要与关键词；完整内容保存在归档目录中的文件里。\r?\n*/gmu, '')
+    .replace(/\r?\n*## 使用\r?\n+使用 read 工具读取 `[^`]+` 获取完整内容。\r?\n*/gmu, '')
+    .trim()
+  return cleaned || raw
+}
+
 export async function handleDocsHttp(
   deps: DocsHttpDeps,
   method: string,
@@ -73,7 +117,7 @@ export async function handleDocsHttp(
       title: entry.title,
       knowledgeBaseId: entry.knowledgeBaseId,
       version: entry.version,
-      body: entry.body,
+      body: resolveCleanDocumentBody(deps.provider, entry),
       editable: true,
       ...(sourceSessionId ? { sourceSessionId } : {}),
       ...(entry.source?.origin ? { sourceOrigin: entry.source.origin } : {}),
@@ -191,6 +235,13 @@ export async function handleDocsHttp(
           charCount: updated.body.length,
           updatedBy: '当前账号',
         })
+      } catch {}
+      // 若关联了纯文本原文件（如 .md/.txt/.html），同步写回磁盘，保证下载/HTML预览与编辑内容一致
+      try {
+        const linkedPath = deps.provider.getDocumentSourcePath(updated.id)
+        if (linkedPath && DIRECT_TEXT_EXTS.has(extname(linkedPath).toLowerCase()) && existsSync(linkedPath)) {
+          writeFileSync(linkedPath, updated.body, 'utf8')
+        }
       } catch {}
       return ok({ id: updated.id, version: updated.version, body: updated.body })
     } catch (error) {

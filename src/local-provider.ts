@@ -2107,6 +2107,12 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
   }
 
+  /** 查询文档关联的本地源文件路径（不区分 linked / archived）。 */
+  getDocumentSourcePath(entryId: string): string | undefined {
+    const row = this.db.prepare('SELECT source_path FROM knowledge_document_sources WHERE entry_id=? LIMIT 1').get(entryId) as SqlRow | undefined
+    return typeof row?.source_path === 'string' && row.source_path.trim().length > 0 ? row.source_path.trim() : undefined
+  }
+
   /** 仅在源文件 mtime/size 变化时刷新；检索和打开前可低成本调用。 */
   async refreshLinkedSourceIfChanged(entryId: string): Promise<LinkedSourceResult | undefined> {
     const readSource = (): SqlRow | undefined => this.db.prepare('SELECT source_path,source_mtime_ms,source_size FROM knowledge_document_sources WHERE entry_id=? AND storage_mode=?').get(entryId, 'linked') as SqlRow | undefined
